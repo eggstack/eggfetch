@@ -2,7 +2,7 @@ name: PQC client adapters
 on:
   push:
     branches: [work/pqc-client-adapters]
-    paths: ["Cargo.lock"]
+    paths: ["crates/eggfetch-cli/**", "crates/eggfetch-python/**", "crates/eggfetch-core/**", "Cargo.lock", "scripts/qualify-pqc-artifacts.py", ".github/workflows/pqc-client-adapters.yml"]
 permissions:
   contents: read
 jobs:
