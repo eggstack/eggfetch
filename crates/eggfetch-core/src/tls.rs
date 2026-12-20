@@ -542,7 +542,17 @@ impl TlsConfig {
         if let Some(provider) = &self.crypto_provider {
             return Ok(provider.clone());
         }
-        process_crypto_provider()
+        // Default builds prefer hybrid without mutating or consulting a
+        // process-wide provider. Embedded clients can still select their own
+        // provider explicitly; reduced builds retain the legacy fallback.
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        {
+            Ok(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        }
+        #[cfg(not(feature = "tls-aws-lc-pqc"))]
+        {
+            process_crypto_provider()
+        }
     }
 
     /// Build a `rustls::ClientConfig` for QUIC (TLS 1.3 only, ALPN `h3`).

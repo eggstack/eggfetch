@@ -16,7 +16,7 @@ categories = ["network-programming", "web-programming", "asynchronous"]
 workspace = true
 
 [features]
-default = ["http1", "tls-rustls", "tls-native-roots"]
+default = ["http1", "tls-rustls", "tls-native-roots", "tls-aws-lc-pqc"]
 # Primitive Hyper protocol slices. Every H1/H2 route (standard and advanced)
 # builds on these; they own only the `hyper`/`hyper-util`/`hyper-rustls`
 # protocol flags.
