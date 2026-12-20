@@ -1609,7 +1609,11 @@ mod tests {
         );
         #[cfg(feature = "tls-rustls")]
         let connector = build_standard_connector_with_resolver(
-            rustls::ClientConfig::builder()
+            rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+                rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_root_certificates(rustls::RootCertStore::empty())
                 .with_no_client_auth(),
             enabler,
@@ -1781,7 +1785,11 @@ mod tests {
     #[cfg(feature = "high-level-url")]
     #[test]
     fn custom_connector_alpn_matches_http_version_policy() {
-        let config = rustls::ClientConfig::builder()
+        let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
         let h2_only = configure_tls_alpn(
