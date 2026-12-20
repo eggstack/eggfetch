@@ -1,7 +1,7 @@
 name: EggFetch hybrid TLS provider qualification
 on:
   push:
-    branches: [work/pqc-provider-qualification]
+    branches: [work/pqc-qualification-integration]
 permissions:
   contents: read
 jobs:
