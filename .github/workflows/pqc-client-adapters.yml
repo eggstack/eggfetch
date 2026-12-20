@@ -1,0 +1,64 @@
+name: PQC client adapters
+on:
+  push:
+    branches: [work/pqc-client-adapters]
+    paths: ["Cargo.lock"]
+permissions:
+  contents: read
+jobs:
+  adapters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: stable
+      - name: Default CLI rejects an unavailable feature
+        run: |
+          cargo build --locked -p eggfetch-cli
+          if target/debug/eggfetch --pqc require-hybrid https://127.0.0.1:1/ >cli.out 2>&1; then exit 1; fi
+          grep 'requires a build with tls-aws-lc-pqc' cli.out
+      - name: Opt-in CLI enforces policy arguments before network I/O
+        run: |
+          cargo build --locked -p eggfetch-cli --features tls-aws-lc-pqc,http3
+          cargo build --locked -p eggfetch-cli --example pqc_release_peer --features tls-aws-lc-pqc
+          target/debug/eggfetch --help | grep -- --pqc
+          if target/debug/eggfetch --pqc require-hybrid --no-verify https://127.0.0.1:1/ >cli.out 2>&1; then exit 1; fi
+          grep -- --no-verify cli.out
+      - name: Build and install candidate wheel without publishing
+        run: |
+          python3 -m venv /tmp/eggfetch-pqc-venv
+          source /tmp/eggfetch-pqc-venv/bin/activate
+          python -m pip install 'maturin>=1.9,<2'
+          repo="$PWD"
+          cd crates/eggfetch-python
+          maturin build --locked --features tls-aws-lc-pqc --interpreter python --out /tmp/wheel
+          python -m pip install /tmp/wheel/*.whl
+          cd /tmp
+          python - <<'PY'
+          import asyncio
+          import eggfetch
+
+          for policy in ("prefer-hybrid", "require-hybrid"):
+              with eggfetch.Client(pqc=policy):
+                  pass
+
+          async def check():
+              for policy in ("prefer-hybrid", "require-hybrid"):
+                  async with eggfetch.AsyncClient(pqc=policy):
+                      pass
+          asyncio.run(check())
+
+          for cls in (eggfetch.Client, eggfetch.AsyncClient):
+              for kwargs in ({"pqc":"invalid"}, {"pqc":"require-hybrid","verify":False}):
+                  try:
+                      cls(**kwargs)
+                  except ValueError:
+                      pass
+                  else:
+                      raise AssertionError("unexpectedly accepted invalid policy: " + str(kwargs))
+          PY
+          python -I "$repo/scripts/qualify-pqc-artifacts.py" "$repo/target/debug/eggfetch" "$repo/target/debug/examples/pqc_release_peer"
