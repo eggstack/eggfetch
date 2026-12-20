@@ -1,0 +1,32 @@
+name: EggFetch private-PKI ML-DSA qualification
+on:
+  push:
+    branches: [work/pqc-private-pki-qualification]
+permissions:
+  contents: read
+jobs:
+  mldsa-private-pki:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Build standalone EggFetch fixture
+        run: cargo build --manifest-path qualification/pqc-private-pki/Cargo.toml
+      - name: Build OpenSSL fixture image
+        run: |
+          docker build -t eggfetch-mldsa-fixture - <<'DOCKER'
+          FROM ubuntu:26.04
+          RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
+          DOCKER
+      - name: Verify both authenticated identities on loopback only
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --user 65534:65534 \
+            --mount "type=bind,src=$PWD/qualification/pqc-private-pki/target/debug,dst=/fixture,readonly" \
+            --mount "type=bind,src=$PWD/qualification/pqc-private-pki/verify.sh,dst=/verify.sh,readonly" \
+            eggfetch-mldsa-fixture bash /verify.sh
