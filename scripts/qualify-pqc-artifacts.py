@@ -37,12 +37,12 @@ def peer(binary, mode):
 
 async def async_request(url, ca, policy):
     async with eggfetch.AsyncClient(verify=ca, pqc=policy, trust_env=False, timeout=4) as client:
-        return (await client.get(url)).text()
+        return (await client.get(url)).text
 
 
 def sync_request(url, ca, policy):
     with eggfetch.Client(verify=ca, pqc=policy, trust_env=False, timeout=4) as client:
-        return client.get(url).text()
+        return client.get(url).text
 
 
 def qualify(cli, server, mode, policy, succeed):
@@ -74,3 +74,17 @@ if __name__ == "__main__":
     qualify(cli, server, "hybrid", "require-hybrid", True)
     qualify(cli, server, "classical", "prefer-hybrid", True)
     qualify(cli, server, "classical", "require-hybrid", False)
+    with peer(server, "hybrid") as (url, _, logs):
+        env = {**os.environ, "NO_PROXY": "*", "no_proxy": "*"}
+        cmd = subprocess.run([cli, "--http1", "--pqc", "require-hybrid", url],
+                             env=env, capture_output=True, text=True, timeout=8)
+        assert cmd.returncode != 0, "CLI accepted untrusted peer"
+        for call in (sync_request, lambda *args: asyncio.run(async_request(*args))):
+            try:
+                call(url, True, "require-hybrid")
+            except eggfetch.EggfetchError:
+                pass
+            else:
+                raise AssertionError("Python client accepted untrusted peer")
+        assert "group=" not in logs.read_text(), "untrusted peer established a session"
+        print("untrusted peer refused by CLI, Client, and AsyncClient", flush=True)
