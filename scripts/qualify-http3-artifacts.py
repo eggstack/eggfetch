@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
+import sys
 import subprocess
 import tempfile
 
@@ -13,7 +14,7 @@ from aioquic.asyncio import QuicConnectionProtocol, serve
 from aioquic.h3.connection import H3_ALPN, H3Connection
 from aioquic.h3.events import HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
-from aioquic.quic.events import ProtocolNegotiated
+from aioquic.quic.events import ConnectionTerminated, HandshakeCompleted, ProtocolNegotiated
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -55,6 +56,8 @@ class H3Peer(QuicConnectionProtocol):
         self.h3 = None
 
     def quic_event_received(self, event):
+        if isinstance(event, (ProtocolNegotiated, HandshakeCompleted, ConnectionTerminated)):
+            print(f'aioquic protocol={id(self)} event={type(event).__name__}', flush=True)
         if isinstance(event, ProtocolNegotiated):
             assert event.alpn_protocol == "h3", event.alpn_protocol
             self.h3 = H3Connection(self._quic)
@@ -66,6 +69,7 @@ class H3Peer(QuicConnectionProtocol):
             headers = dict(request.headers)
             assert headers[b":method"] == b"GET", headers
             REQUESTS.append(headers[b":path"].decode("ascii"))
+            print(f"aioquic protocol={id(self)} request={REQUESTS[-1]}", flush=True)
             body = MARKER.encode("ascii")
             self.h3.send_headers(request.stream_id, [
                 (b":status", b"200"), (b"content-type", b"text/plain"),
@@ -142,4 +146,11 @@ async def main(cli):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("cli", type=Path)
-    asyncio.run(main(parser.parse_args().cli.resolve()))
+    parser.add_argument("--selector", action="store_true")
+    args = parser.parse_args()
+    if args.selector:
+        if sys.platform != "win32":
+            parser.error("--selector is a Windows diagnostic")
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    print(f"fixture event loop policy: {type(asyncio.get_event_loop_policy()).__name__}", flush=True)
+    asyncio.run(main(args.cli.resolve()))
