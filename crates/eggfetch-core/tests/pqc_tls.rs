@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use eggfetch_core::{Client, HttpVersionPolicy, PqcPolicy, TlsConfig};
+use http_body_util::BodyExt;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{NamedGroup, ServerConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -58,9 +59,9 @@ async fn get_https(policy: PqcPolicy, classical: bool) -> Option<NamedGroup> {
         .http_version_policy(HttpVersionPolicy::Http1Only).build();
     let response = client.get_uri(&format!("https://{address}/").parse().unwrap()).unwrap().send().await;
     let group = server.await.unwrap();
-    if let Ok(mut response) = response {
+    if let Ok(response) = response {
         assert_eq!(response.status().as_u16(), 200);
-        assert_eq!(response.text().await.unwrap(), "ok");
+        assert_eq!(response.into_body().collect().await.unwrap().to_bytes().as_ref(), b"ok");
         assert!(group.is_some());
     } else {
         assert!(group.is_none());
@@ -117,9 +118,9 @@ async fn get_http3(classical: bool) {
     } else {
         // A successful request with the server restricted to exactly one group
         // proves hybrid negotiation; Quinn does not expose the group here.
-        let mut response = result.unwrap();
+        let response = result.unwrap();
         assert_eq!(response.status().as_u16(), 200);
-        assert_eq!(response.text().await.unwrap(), "ok");
+        assert_eq!(response.into_body().collect().await.unwrap().to_bytes().as_ref(), b"ok");
         server.abort();
         let _ = server.await;
     }
