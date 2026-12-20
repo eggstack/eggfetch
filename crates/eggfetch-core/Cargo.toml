@@ -68,6 +68,7 @@ tls-rustls = [
     "hyper-rustls/tls12",
 ]
 tls-native-roots = ["tls-rustls", "dep:rustls-native-certs"]
+tls-aws-lc-pqc = ["tls-rustls", "rustls/aws_lc_rs", "rustls/prefer-post-quantum", "quinn?/rustls-aws-lc-rs"]
 http3 = ["http1", "tls-rustls", "dep:quinn", "dep:h3", "dep:h3-quinn", "high-level-url"]
 json = ["dep:serde", "dep:serde_json"]
 compression-gzip = ["dep:async-compression", "async-compression/gzip", "dep:tokio-util", "tokio/io-util", "dep:flate2"]
