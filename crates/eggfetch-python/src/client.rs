@@ -110,7 +110,7 @@ impl PyClient {
         reason = "the parameters are the public `Client(...)` keyword surface, normalized one-for-one while the GIL is held"
     )]
     #[new]
-    #[pyo3(signature = (*, headers=None, timeout=None, follow_redirects=None, max_redirects=None, cookies=None, auth=None, decompress=None, proxy=None, verify=None, cert=None, retries=None, http1=None, http2=None, http3=None, limits=None, trust_env=None, local_address=None, socket_options=None, uds=None, proxy_env=None))]
+    #[pyo3(signature = (*, headers=None, timeout=None, follow_redirects=None, max_redirects=None, cookies=None, auth=None, decompress=None, proxy=None, verify=None, cert=None, retries=None, http1=None, http2=None, http3=None, limits=None, trust_env=None, local_address=None, socket_options=None, uds=None, proxy_env=None, pqc=None))]
     fn new(
         py: Python<'_>,
         headers: Option<&Bound<'_, PyAny>>,
@@ -133,6 +133,7 @@ impl PyClient {
         socket_options: Option<&Bound<'_, PyAny>>,
         uds: Option<&str>,
         proxy_env: Option<&str>,
+        pqc: Option<&str>,
     ) -> PyResult<Self> {
         let prepared = crate::request_preparation::prepare_client_config(
             py,
@@ -156,6 +157,7 @@ impl PyClient {
             socket_options,
             uds,
             proxy_env,
+            pqc,
         )?;
         // `Runtime::new` spawns worker threads and may block: run it with
         // the GIL released so other Python threads are not stalled.

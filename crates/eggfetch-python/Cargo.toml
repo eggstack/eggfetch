@@ -17,6 +17,7 @@ workspace = true
 
 [features]
 default = ["proxy"]
+tls-aws-lc-pqc = ["eggfetch-core/tls-aws-lc-pqc"]
 proxy = ["eggfetch-core/proxy"]
 
 [lib]

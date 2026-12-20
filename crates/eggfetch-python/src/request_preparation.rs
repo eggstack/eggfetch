@@ -73,9 +73,13 @@ pub(crate) fn prepare_client_config(
     socket_options: Option<&Bound<'_, PyAny>>,
     uds: Option<&str>,
     proxy_env: Option<&str>,
+    pqc: Option<&str>,
 ) -> PyResult<PreparedClientConfig> {
     let proxy_env_semantics = proxy::parse_proxy_env_semantics(proxy_env)?;
-    let tls_config = crate::tls::build_tls_config(verify, cert, trust_env)?;
+    let tls_config = match pqc {
+        Some(_) => crate::tls::build_tls_config_with_pqc(verify, cert, trust_env, pqc)?,
+        None => crate::tls::build_tls_config(verify, cert, trust_env)?,
+    };
     if http3 == Some(true) && (http1 == Some(true) || http2 == Some(true)) {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "http3=True is exclusive: pass http1=False and http2=False to select HTTP/3, or omit http3",

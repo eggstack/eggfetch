@@ -7,7 +7,7 @@ conveniences and are not runtime exports.
 
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator, Mapping, Sequence
 import ssl
-from typing import Any, Self, TypeAlias, TypeVar, overload
+from typing import Any, Literal, Self, TypeAlias, TypeVar, overload
 
 BytesLike: TypeAlias = bytes | bytearray | memoryview
 SyncBody: TypeAlias = BytesLike | str | Iterable[BytesLike | str]
@@ -293,7 +293,7 @@ class AsyncStreamingRawBytesIterator(AsyncIterator[bytes]):
 
 
 class Client:
-    def __init__(self, *, headers: HeadersInput | None = ..., timeout: float | Timeout | None = ..., follow_redirects: bool | None = ..., max_redirects: int | None = ..., cookies: Cookies | Mapping[str, str] | None = ..., auth: Auth | None = ..., decompress: bool | None = ..., proxy: str | None = ..., verify: Verify | None = ..., cert: Cert | None = ..., retries: Retry | None = ..., http1: bool | None = ..., http2: bool | None = ..., http3: bool | None = ..., limits: Limits | None = ..., trust_env: bool | None = ..., local_address: str | None = ..., socket_options: Sequence[tuple[int, ...]] | None = ..., uds: str | None = ..., proxy_env: str | None = ...) -> None: ...
+    def __init__(self, *, headers: HeadersInput | None = ..., timeout: float | Timeout | None = ..., follow_redirects: bool | None = ..., max_redirects: int | None = ..., cookies: Cookies | Mapping[str, str] | None = ..., auth: Auth | None = ..., decompress: bool | None = ..., proxy: str | None = ..., verify: Verify | None = ..., cert: Cert | None = ..., retries: Retry | None = ..., http1: bool | None = ..., http2: bool | None = ..., http3: bool | None = ..., limits: Limits | None = ..., trust_env: bool | None = ..., local_address: str | None = ..., socket_options: Sequence[tuple[int, ...]] | None = ..., uds: str | None = ..., proxy_env: str | None = ..., pqc: Literal["prefer-hybrid", "require-hybrid"] | None = ...) -> None: ...
     is_closed: bool
     cookies: Cookies
     def __enter__(self) -> Self: ...
@@ -311,7 +311,7 @@ class Client:
 
 
 class AsyncClient:
-    def __init__(self, *, headers: HeadersInput | None = ..., timeout: float | Timeout | None = ..., follow_redirects: bool | None = ..., max_redirects: int | None = ..., cookies: Cookies | Mapping[str, str] | None = ..., auth: Auth | None = ..., decompress: bool | None = ..., proxy: str | None = ..., verify: Verify | None = ..., cert: Cert | None = ..., retries: Retry | None = ..., http1: bool | None = ..., http2: bool | None = ..., http3: bool | None = ..., limits: Limits | None = ..., trust_env: bool | None = ..., local_address: str | None = ..., socket_options: Sequence[tuple[int, ...]] | None = ..., uds: str | None = ..., proxy_env: str | None = ...) -> None: ...
+    def __init__(self, *, headers: HeadersInput | None = ..., timeout: float | Timeout | None = ..., follow_redirects: bool | None = ..., max_redirects: int | None = ..., cookies: Cookies | Mapping[str, str] | None = ..., auth: Auth | None = ..., decompress: bool | None = ..., proxy: str | None = ..., verify: Verify | None = ..., cert: Cert | None = ..., retries: Retry | None = ..., http1: bool | None = ..., http2: bool | None = ..., http3: bool | None = ..., limits: Limits | None = ..., trust_env: bool | None = ..., local_address: str | None = ..., socket_options: Sequence[tuple[int, ...]] | None = ..., uds: str | None = ..., proxy_env: str | None = ..., pqc: Literal["prefer-hybrid", "require-hybrid"] | None = ...) -> None: ...
     is_closed: bool
     cookies: Cookies
     async def __aenter__(self) -> Self: ...

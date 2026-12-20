@@ -161,6 +161,23 @@ async fn run(cli: Cli) -> Result<()> {
     if let (Some(ref cert_path), Some(ref key_path)) = (&cli.cert, &cli.key) {
         tls_builder = tls_builder.client_cert_path(cert_path, key_path)?;
     }
+    if let Some(policy) = cli.pqc.as_deref() {
+        if cli.no_verify {
+            anyhow::bail!("--pqc requires TLS certificate and hostname verification");
+        }
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        {
+            use eggfetch_core::PqcPolicy;
+            let policy = match policy {
+                "prefer-hybrid" => PqcPolicy::PreferHybrid,
+                "require-hybrid" => PqcPolicy::RequireHybrid,
+                _ => anyhow::bail!("unknown PQC policy: {policy}"),
+            };
+            tls_builder = tls_builder.pqc_policy(policy);
+        }
+        #[cfg(not(feature = "tls-aws-lc-pqc"))]
+        anyhow::bail!("PQC policy {policy} requires a build with tls-aws-lc-pqc");
+    }
     client_builder = client_builder.tls_config(tls_builder.build());
 
     let protocol_count = [cli.http1, cli.http2, cli.http3]
@@ -776,6 +793,7 @@ mod tests {
             proxy_auth: None,
             no_proxy: None,
             no_verify: false,
+            pqc: None,
             cacert: None,
             cert: None,
             key: None,
@@ -831,6 +849,7 @@ mod tests {
             proxy_auth: None,
             no_proxy: None,
             no_verify: false,
+            pqc: None,
             cacert: None,
             cert: None,
             key: None,
@@ -886,6 +905,7 @@ mod tests {
             proxy_auth: None,
             no_proxy: None,
             no_verify: false,
+            pqc: None,
             cacert: None,
             cert: None,
             key: None,
@@ -1064,6 +1084,7 @@ mod tests {
             proxy_auth: None,
             no_proxy: None,
             no_verify: false,
+            pqc: None,
             cacert: None,
             cert: None,
             key: None,

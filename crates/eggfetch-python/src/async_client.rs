@@ -43,7 +43,7 @@ impl PyAsyncClient {
         reason = "the parameters are the public `AsyncClient(...)` keyword surface, normalized one-for-one while the GIL is held"
     )]
     #[new]
-    #[pyo3(signature = (*, headers=None, timeout=None, follow_redirects=None, max_redirects=None, cookies=None, auth=None, decompress=None, proxy=None, verify=None, cert=None, retries=None, http1=None, http2=None, http3=None, limits=None, trust_env=None, local_address=None, socket_options=None, uds=None, proxy_env=None))]
+    #[pyo3(signature = (*, headers=None, timeout=None, follow_redirects=None, max_redirects=None, cookies=None, auth=None, decompress=None, proxy=None, verify=None, cert=None, retries=None, http1=None, http2=None, http3=None, limits=None, trust_env=None, local_address=None, socket_options=None, uds=None, proxy_env=None, pqc=None))]
     fn new(
         py: Python<'_>,
         headers: Option<&Bound<'_, PyAny>>,
@@ -66,6 +66,7 @@ impl PyAsyncClient {
         socket_options: Option<&Bound<'_, PyAny>>,
         uds: Option<&str>,
         proxy_env: Option<&str>,
+        pqc: Option<&str>,
     ) -> PyResult<Self> {
         let prepared = crate::request_preparation::prepare_client_config(
             py,
@@ -89,6 +90,7 @@ impl PyAsyncClient {
             socket_options,
             uds,
             proxy_env,
+            pqc,
         )?;
         let verify_disabled = prepared.verify_disabled;
         let decompress = prepared.decompress;
