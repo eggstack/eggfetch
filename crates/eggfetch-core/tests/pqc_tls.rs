@@ -1,9 +1,8 @@
-#![cfg(feature = "tls-aws-lc-pqc")]
+#![cfg(all(feature = "tls-aws-lc-pqc", feature = "high-level-url"))]
 
 use std::sync::Arc;
 
 use eggfetch_core::{Client, HttpVersionPolicy, PqcPolicy, TlsConfig};
-use http_body_util::BodyExt;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{NamedGroup, ServerConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -57,11 +56,11 @@ async fn get_https(policy: PqcPolicy, classical: bool) -> Option<NamedGroup> {
     });
     let client = Client::builder().tls_config(tls)
         .http_version_policy(HttpVersionPolicy::Http1Only).build();
-    let response = client.get_uri(&format!("https://{address}/").parse().unwrap()).unwrap().send().await;
+    let response = client.get(&format!("https://{address}/")).unwrap().send().await;
     let group = server.await.unwrap();
-    if let Ok(response) = response {
+    if let Ok(mut response) = response {
         assert_eq!(response.status().as_u16(), 200);
-        assert_eq!(response.into_body().collect().await.unwrap().to_bytes().as_ref(), b"ok");
+        assert_eq!(response.text().await.unwrap(), "ok");
         assert!(group.is_some());
     } else {
         assert!(group.is_none());
@@ -111,16 +110,16 @@ async fn get_http3(classical: bool) {
     });
     let client = Client::builder().tls_config(tls)
         .http_version_policy(HttpVersionPolicy::Http3Only).build();
-    let result = client.get_uri(&format!("https://{address}/").parse().unwrap()).unwrap().send().await;
+    let result = client.get(&format!("https://{address}/")).unwrap().send().await;
     if classical {
         assert!(result.is_err());
         server.await.unwrap();
     } else {
         // A successful request with the server restricted to exactly one group
         // proves hybrid negotiation; Quinn does not expose the group here.
-        let response = result.unwrap();
+        let mut response = result.unwrap();
         assert_eq!(response.status().as_u16(), 200);
-        assert_eq!(response.into_body().collect().await.unwrap().to_bytes().as_ref(), b"ok");
+        assert_eq!(response.text().await.unwrap(), "ok");
         server.abort();
         let _ = server.await;
     }
