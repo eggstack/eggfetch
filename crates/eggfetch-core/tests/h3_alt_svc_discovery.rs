@@ -364,9 +364,20 @@ fn h3only_danger_client() -> Client {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn http3only_is_strict_no_fallback() {
-    let hole = Blackhole::bind();
-    let client = h3only_danger_client();
-    let url = format!("https://127.0.0.1:{}/", hole.addr.port());
+    let ca = CertAuthority::new();
+    let h1 = HttpsAltSvcServer::start(&ca, &["127.0.0.1"], None, b"tcp-is-live".to_vec()).await;
+    let _udp_without_server = std::net::UdpSocket::bind(("127.0.0.1", h1.port)).unwrap();
+    let tls = TlsConfig::builder().ca_certificate_pem(&ca.cert_pem()).unwrap().build();
+    let url = h1.url_ip();
+    let h1_client = Client::builder().http_version_policy(HttpVersionPolicy::Http1Only)
+        .tls_config(tls.clone()).build();
+    let mut control = h1_client.get(&url).unwrap().send().await.unwrap();
+    assert_eq!(control.text().await.unwrap(), "tcp-is-live");
+    let client = Client::builder()
+        .http_version_policy(HttpVersionPolicy::Http3Only)
+        .tls_config(tls)
+        .timeout(Timeout::builder().connect(Duration::from_millis(300)).total(Duration::from_secs(3)).build())
+        .build();
     let before = client.transport_metrics().snapshot();
     let err = client
         .get(&url)
