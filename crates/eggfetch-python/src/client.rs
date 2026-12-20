@@ -169,7 +169,20 @@ impl PyClient {
         let decompress = prepared.decompress;
         let redirect_policy = prepared.redirect_policy.clone();
         let proxy_env_semantics = prepared.proxy_env_semantics;
-        let client = crate::request_preparation::apply_client_config(prepared)?;
+        // Quinn creates the UDP endpoint during client construction.
+        // Use the same Tokio runtime that will dispatch HTTP/3 requests.
+        let client = if matches!(
+            prepared.http_version_policy,
+            eggfetch_core::HttpVersionPolicy::Http3Only
+        ) {
+            let handle = runtime.handle().ok_or_else(|| {
+                pyo3::exceptions::PyRuntimeError::new_err("HTTP/3 runtime unavailable")
+            })?;
+            let _entered = handle.enter();
+            crate::request_preparation::apply_client_config(prepared)?
+        } else {
+            crate::request_preparation::apply_client_config(prepared)?
+        };
 
         Ok(Self {
             runtime: std::sync::Mutex::new(Some(runtime)),

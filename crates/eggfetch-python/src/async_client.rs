@@ -96,7 +96,18 @@ impl PyAsyncClient {
         let decompress = prepared.decompress;
         let redirect_policy = prepared.redirect_policy.clone();
         let proxy_env_semantics = prepared.proxy_env_semantics;
-        let client = crate::request_preparation::apply_client_config(prepared)?;
+        // Quinn creates the UDP endpoint during client construction.
+        // Use the same Tokio runtime that will dispatch HTTP/3 requests.
+        let client = if matches!(
+            prepared.http_version_policy,
+            eggfetch_core::HttpVersionPolicy::Http3Only
+        ) {
+            let handle = py.detach(|| pyo3_async_runtimes::tokio::get_runtime().handle().clone());
+            let _entered = handle.enter();
+            crate::request_preparation::apply_client_config(prepared)?
+        } else {
+            crate::request_preparation::apply_client_config(prepared)?
+        };
 
         Ok(Self {
             client: std::sync::Mutex::new(Some(client)),
