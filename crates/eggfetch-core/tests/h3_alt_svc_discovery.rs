@@ -65,7 +65,11 @@ impl HttpsAltSvcServer {
         body: Vec<u8>,
     ) -> Self {
         let (cert_der, key_der) = ca.generate_server_cert(hostnames);
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .expect("cert");
@@ -196,6 +200,7 @@ impl Drop for HttpAltSvcServer {
 struct VerifiedH3Server {
     addr: SocketAddr,
     shutdown: watch::Sender<bool>,
+    committed_posts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl VerifiedH3Server {
@@ -203,6 +208,15 @@ impl VerifiedH3Server {
         cert_der: CertificateDer<'static>,
         key_der: PrivateKeyDer<'static>,
         body: Vec<u8>,
+    ) -> Self {
+        Self::start_with_post_close(cert_der, key_der, body, false).await
+    }
+
+    async fn start_with_post_close(
+        cert_der: CertificateDer<'static>,
+        key_der: PrivateKeyDer<'static>,
+        body: Vec<u8>,
+        close_after_post: bool,
     ) -> Self {
         // Yield once so the async fixture actually awaits (silences
         // `unused_async` without changing behavior).
@@ -228,14 +242,18 @@ impl VerifiedH3Server {
         let addr = endpoint.local_addr().expect("addr");
         let body = bytes::Bytes::from(body);
         let (tx, mut rx) = watch::channel(false);
+        let committed_posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let commits = committed_posts.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     incoming = endpoint.accept() => {
                         let Some(incoming) = incoming else { break };
                         let body = body.clone();
+                        let commits = commits.clone();
                         tokio::spawn(async move {
                             let Ok(conn) = incoming.await else { return };
+                            let close_conn = close_after_post.then(|| conn.clone());
                             let h3_conn = h3_quinn::Connection::new(conn);
                             let Ok(mut server) =
                                 h3::server::Connection::<_, bytes::Bytes>::new(h3_conn).await
@@ -245,10 +263,24 @@ impl VerifiedH3Server {
                             loop {
                                 let Ok(Some(resolver)) = server.accept().await else { break };
                                 let body = body.clone();
-                                let Ok((_req, mut stream)) = resolver.resolve_request().await else {
+                                let Ok((req, mut stream)) = resolver.resolve_request().await else {
                                     continue;
                                 };
-                                while stream.recv_data().await.ok().flatten().is_some() {}
+                                let mut received_post = false;
+                                loop {
+                                    match stream.recv_data().await {
+                                        Ok(Some(_)) => {}
+                                        Ok(None) => { received_post = true; break; }
+                                        Err(_) => break,
+                                    }
+                                }
+                                if received_post && req.method() == http::Method::POST {
+                                    if let Some(conn) = &close_conn {
+                                        commits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                        conn.close(0u32.into(), b"fixture post committed");
+                                        break;
+                                    }
+                                }
                                 let resp = http::Response::builder().status(200).body(()).unwrap();
                                 if stream.send_response(resp).await.is_err() {
                                     break;
@@ -262,7 +294,7 @@ impl VerifiedH3Server {
                 }
             }
         });
-        Self { addr, shutdown: tx }
+        Self { addr, shutdown: tx, committed_posts }
     }
 }
 
@@ -932,4 +964,34 @@ async fn alternative_authority_preserves_origin_auth() {
     // used with origin authentication intact.
     assert_eq!(r2.url().as_str(), h1.url());
     assert_eq!(r2.text().await.expect("body"), "auth-ok");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn committed_http3_post_never_replays_via_tcp() {
+    use std::sync::atomic::Ordering;
+
+    let ca = CertAuthority::new();
+    let (cert, key) = ca.generate_server_cert(&["localhost"]);
+    let h3 = VerifiedH3Server::start_with_post_close(cert, key, b"h3-ok".to_vec(), true).await;
+    let h1 = HttpsAltSvcServer::start(
+        &ca,
+        &["localhost"],
+        Some(format!("h3=\":{}\"; ma=60", h3.addr.port())),
+        b"unexpected-replay".to_vec(),
+    ).await;
+    let client = verified_client_with_timeout(
+        &ca,
+        Timeout::builder().connect(Duration::from_secs(2)).total(Duration::from_secs(6)).build(),
+    );
+    let mut learned = client.get(&h1.url()).unwrap().send().await.unwrap();
+    assert_eq!(learned.text().await.unwrap(), "unexpected-replay");
+    let before = client.transport_metrics().snapshot();
+    let post = client.request(http::Method::POST, &h1.url()).unwrap()
+        .body(eggfetch_core::RequestBody::from("one committed operation"))
+        .send().await;
+    assert!(post.is_err(), "ambiguous committed POST must not silently succeed via replay");
+    let after = client.transport_metrics().snapshot();
+    assert_eq!(h3.committed_posts.load(Ordering::SeqCst), 1);
+    assert!(after.h3_route_attempted > before.h3_route_attempted);
+    assert_eq!(after.h3_fallback_selected, before.h3_fallback_selected);
 }
