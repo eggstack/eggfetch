@@ -1,7 +1,7 @@
 name: Standard PQC artifact qualification
 on:
   push:
-    branches: [work/pqc-default-artifacts]
+    branches: [work/pqc-default-qualification]
     paths: ["crates/eggfetch-cli/**", "crates/eggfetch-python/**", "crates/eggfetch-core/**", "Cargo.lock", "scripts/qualify-pqc-artifacts.py", ".github/workflows/pqc-client-adapters.yml"]
 permissions:
   contents: read

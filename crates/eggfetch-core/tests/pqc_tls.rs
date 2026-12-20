@@ -85,7 +85,7 @@ async fn actual_eggfetch_https_negotiates_hybrid_and_refuses_classical_when_requ
 
 #[cfg(feature = "http3")]
 async fn get_http3(policy: Option<PqcPolicy>, classical: bool) {
-    let (tls, mut server) = client_and_server(policy, classical);
+    let (tls, mut server) = client_and_server(policy, classical, true);
     let reject = policy == Some(PqcPolicy::RequireHybrid) && classical;
     server.alpn_protocols = vec![b"h3".to_vec()];
     let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(server).unwrap();

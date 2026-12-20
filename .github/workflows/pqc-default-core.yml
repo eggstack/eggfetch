@@ -1,7 +1,7 @@
 name: EggFetch default hybrid TLS qualification
 on:
   push:
-    branches: [work/pqc-default-core]
+    branches: [work/pqc-default-qualification]
 permissions:
   contents: read
 jobs:

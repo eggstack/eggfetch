@@ -969,6 +969,7 @@ struct NoVerifier {
     supported_schemes: Vec<rustls::SignatureScheme>,
 }
 
+#[cfg(not(feature = "tls-aws-lc-pqc"))]
 pub(crate) fn process_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
     if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
         return Ok(provider.clone());
