@@ -56,7 +56,7 @@ async fn get_https(policy: PqcPolicy, classical: bool) -> Option<NamedGroup> {
     });
     let client = Client::builder().tls_config(tls)
         .http_version_policy(HttpVersionPolicy::Http1Only).build();
-    let response = client.get_uri(format!("https://{address}/").parse().unwrap()).unwrap().send().await;
+    let response = client.get_uri(&format!("https://{address}/").parse().unwrap()).unwrap().send().await;
     let group = server.await.unwrap();
     if let Ok(mut response) = response {
         assert_eq!(response.status().as_u16(), 200);
@@ -110,7 +110,7 @@ async fn get_http3(classical: bool) {
     });
     let client = Client::builder().tls_config(tls)
         .http_version_policy(HttpVersionPolicy::Http3Only).build();
-    let result = client.get_uri(format!("https://{address}/").parse().unwrap()).unwrap().send().await;
+    let result = client.get_uri(&format!("https://{address}/").parse().unwrap()).unwrap().send().await;
     if classical {
         assert!(result.is_err());
         server.await.unwrap();
