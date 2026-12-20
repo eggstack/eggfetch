@@ -16,19 +16,21 @@ async fn main() -> anyhow::Result<()> {
     let dir = PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!("directory required"))?);
     let mut provider = default_provider();
     provider.kx_groups = match args.next().as_deref().and_then(|s| s.to_str()) {
+        Some("mixed") => vec![kx_group::X25519MLKEM768, kx_group::X25519],
         Some("hybrid") => vec![kx_group::X25519MLKEM768],
         Some("classical") => vec![kx_group::X25519],
         _ => anyhow::bail!("peer mode required"),
     };
     let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     std::fs::write(dir.join("ca.pem"), certificate.cert.pem())?;
-    let server = ServerConfig::builder_with_provider(Arc::new(provider))
+    let mut server = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(
             vec![certificate.cert.der().clone()],
             PrivatePkcs8KeyDer::from(certificate.key_pair.serialize_der()).into(),
         )?;
+    server.ignore_client_order = false;
     let acceptor = TlsAcceptor::from(Arc::new(server));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     std::fs::write(dir.join("port"), listener.local_addr()?.port().to_string())?;

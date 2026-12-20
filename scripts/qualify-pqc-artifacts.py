@@ -36,19 +36,20 @@ def peer(binary, mode):
 
 
 async def async_request(url, ca, policy):
-    async with eggfetch.AsyncClient(verify=ca, pqc=policy, trust_env=False, timeout=4) as client:
+    async with eggfetch.AsyncClient(verify=ca, **({"pqc": policy} if policy else {}), trust_env=False, timeout=4) as client:
         return (await client.get(url)).text
 
 
 def sync_request(url, ca, policy):
-    with eggfetch.Client(verify=ca, pqc=policy, trust_env=False, timeout=4) as client:
+    with eggfetch.Client(verify=ca, **({"pqc": policy} if policy else {}), trust_env=False, timeout=4) as client:
         return client.get(url).text
 
 
 def qualify(cli, server, mode, policy, succeed):
     with peer(server, mode) as (url, ca, logs):
         env = {**os.environ, "NO_PROXY": "*", "no_proxy": "*"}
-        cmd = subprocess.run([cli, "--http1", "--cacert", ca, "--pqc", policy, url],
+        args = [cli, "--cacert", ca] + (["--pqc", policy] if policy else []) + [url]
+        cmd = subprocess.run(args,
                              env=env, capture_output=True, text=True, timeout=8)
         assert (cmd.returncode == 0) == succeed, cmd.stderr
         if succeed:
@@ -61,30 +62,48 @@ def qualify(cli, server, mode, policy, succeed):
                     raise
             else:
                 assert succeed and body == "ok", body
-        group = "X25519MLKEM768" if mode == "hybrid" else "X25519"
+        group = "X25519MLKEM768" if mode != "classical" else "X25519"
         expected = [f"group={group}"] * (3 if succeed else 0)
         observed = [line for line in logs.read_text().splitlines() if line.startswith("group=")]
         assert observed == expected, observed
-        print(f"{mode}/{policy}: {observed or 'no session established'}", flush=True)
+        print(f"{mode}/{policy or 'default'}: {observed or 'no session established'}", flush=True)
 
 
 if __name__ == "__main__":
-    cli, server = sys.argv[1:]
+    cli, server = map(str, map(lambda p: Path(p).resolve(), sys.argv[1:]))
+    qualify(cli, server, "mixed", None, True)
+    qualify(cli, server, "classical", None, True)
     qualify(cli, server, "hybrid", "prefer-hybrid", True)
     qualify(cli, server, "hybrid", "require-hybrid", True)
     qualify(cli, server, "classical", "prefer-hybrid", True)
     qualify(cli, server, "classical", "require-hybrid", False)
     with peer(server, "hybrid") as (url, _, logs):
         env = {**os.environ, "NO_PROXY": "*", "no_proxy": "*"}
-        cmd = subprocess.run([cli, "--http1", "--pqc", "require-hybrid", url],
+        cmd = subprocess.run([cli, url],
                              env=env, capture_output=True, text=True, timeout=8)
         assert cmd.returncode != 0, "CLI accepted untrusted peer"
         for call in (sync_request, lambda *args: asyncio.run(async_request(*args))):
             try:
-                call(url, True, "require-hybrid")
+                call(url, True, None)
             except eggfetch.EggfetchError:
                 pass
             else:
                 raise AssertionError("Python client accepted untrusted peer")
         assert "group=" not in logs.read_text(), "untrusted peer established a session"
         print("untrusted peer refused by CLI, Client, and AsyncClient", flush=True)
+
+    with peer(server, "hybrid") as (url, ca, logs):
+        wrong_name = url.replace("localhost", "127.0.0.1")
+        env = {**os.environ, "NO_PROXY": "*", "no_proxy": "*"}
+        cmd = subprocess.run([cli, "--cacert", ca, wrong_name], env=env,
+                             capture_output=True, text=True, timeout=8)
+        assert cmd.returncode != 0, "CLI accepted the wrong certificate name"
+        for call in (sync_request, lambda *args: asyncio.run(async_request(*args))):
+            try:
+                call(wrong_name, ca, None)
+            except eggfetch.EggfetchError:
+                pass
+            else:
+                raise AssertionError("Python client accepted the wrong certificate name")
+        assert "group=" not in logs.read_text(), "wrong-name peer established a session"
+        print("wrong-name peer refused by CLI, Client, and AsyncClient", flush=True)
