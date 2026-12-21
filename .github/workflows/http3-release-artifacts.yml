@@ -49,7 +49,3 @@ jobs:
       - name: Verify actual artifacts against independent loopback aioquic server
         run: |
           python -I scripts/qualify-http3-artifacts.py target/release/eggfetch${{ matrix.suffix }}
-      - name: Diagnose Windows asyncio backend independently
-        if: ${{ failure() && runner.os == 'Windows' }}
-        run: |
-          python -I scripts/qualify-http3-artifacts.py target/release/eggfetch.exe --selector

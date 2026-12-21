@@ -98,17 +98,45 @@ async def async_request(url, ca):
                                    trust_env=False, timeout=8) as client:
         return await client.get(url)
 
+def assert_cert_error(message, reason):
+    pattern = {
+        "untrusted-root": r"unknown[ _-]?(issuer|ca)|untrusted",
+        "wrong-hostname": r"not[ _-]?valid[ _-]?for[ _-]?name|does not match|certificate.*(hostname|name mismatch)",
+    }[reason]
+    assert re.search(pattern, message, re.IGNORECASE), (reason, message)
+
+async def serve_fixture(root):
+    # The peer has its own process/event loop; on Windows use Selector for
+    # its UDP transport. Python clients keep the host's standard Proactor.
+    certs(root)
+    conf = QuicConfiguration(is_client=False, alpn_protocols=H3_ALPN)
+    conf.load_cert_chain(str(root / "leaf.pem"), str(root / "leaf.key"))
+    server = await serve("127.0.0.1", 0, configuration=conf, create_protocol=H3Peer)
+    try:
+        port = server._transport.get_extra_info("sockname")[1]
+        announce = root / "ready.tmp"
+        announce.write_text(str(port), encoding="ascii")
+        announce.rename(root / "ready")
+        await asyncio.Event().wait()
+    finally:
+        server.close()
+
 async def main(cli):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        certs(root)
         ca = root / "ca.pem"
-        conf = QuicConfiguration(is_client=False, alpn_protocols=H3_ALPN)
-        conf.load_cert_chain(str(root / "leaf.pem"), str(root / "leaf.key"))
-        server = await serve("127.0.0.1", 0, configuration=conf, create_protocol=H3Peer)
+        log_path = root / "peer.log"
+        with log_path.open("w", encoding="utf-8") as log:
+            server = subprocess.Popen(
+                [sys.executable, "-I", str(Path(__file__).resolve()), "--serve", str(root)],
+                stdout=log, stderr=log,
+            )
         try:
-            # aioquic 1.3 does not expose a public bound-address accessor.
-            port = server._transport.get_extra_info("sockname")[1]
+            async with asyncio.timeout(8):
+                while not (root / "ready").exists():
+                    assert server.poll() is None, "aioquic fixture exited before binding"
+                    await asyncio.sleep(0.05)
+            port = int((root / "ready").read_text(encoding="ascii"))
             prefix = f"https://localhost:{port}"
             result = await asyncio.to_thread(cli_request, cli, prefix + "/cli", ca)
             assert result.returncode == 0, result.stderr
@@ -129,28 +157,37 @@ async def main(cli):
                 target = prefix + "/" + reason
                 result = await asyncio.to_thread(cli_request, cli, target, trust)
                 assert result.returncode != 0, f"CLI accepted {reason}"
-                assert not re.search(r"timed out|timeout", result.stderr, re.IGNORECASE), result.stderr
+                assert_cert_error(result.stderr, reason)
                 for invoke in (lambda url, ca: asyncio.to_thread(sync_request, url, ca), async_request):
                     try:
                         await invoke(target, trust)
                     except eggfetch.EggfetchError as exc:
-                        assert "timed out" not in str(exc).lower() and "timeout" not in str(exc).lower(), str(exc)
+                        assert_cert_error(str(exc), reason)
                     else:
                         raise AssertionError(f"Python accepted {reason}")
 
-            assert REQUESTS == ["/cli", "/sync", "/async"], REQUESTS
+            logs = log_path.read_text(encoding="utf-8")
+            observed = re.findall(r"^aioquic protocol=\d+ request=(.*)$", logs, re.MULTILINE)
+            assert observed == ["/cli", "/sync", "/async"], observed
             print("aioquic witness: CLI, installed sync and async HTTP/3 200 exact body; untrusted root and wrong hostname refused", flush=True)
         finally:
-            server.close()
+            if server.poll() is None:
+                server.terminate()
+                server.wait(timeout=5)
+            print(log_path.read_text(encoding="utf-8"), end="", flush=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("cli", type=Path)
-    parser.add_argument("--selector", action="store_true")
+    parser.add_argument("cli", type=Path, nargs="?")
+    parser.add_argument("--serve", type=Path)
     args = parser.parse_args()
-    if args.selector:
-        if sys.platform != "win32":
-            parser.error("--selector is a Windows diagnostic")
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    print(f"fixture event loop policy: {type(asyncio.get_event_loop_policy()).__name__}", flush=True)
-    asyncio.run(main(args.cli.resolve()))
+    if args.serve:
+        if sys.platform == "win32":
+            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+        print(f"peer event loop: {type(asyncio.get_event_loop_policy()).__name__}", flush=True)
+        asyncio.run(serve_fixture(args.serve))
+    else:
+        if args.cli is None:
+            parser.error("an EggFetch CLI path is required")
+        print(f"client event loop: {type(asyncio.get_event_loop_policy()).__name__}", flush=True)
+        asyncio.run(main(args.cli.resolve()))
