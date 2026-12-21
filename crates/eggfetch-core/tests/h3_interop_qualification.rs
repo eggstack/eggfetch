@@ -492,7 +492,11 @@ impl HttpsAltSvcServer {
         body: Vec<u8>,
     ) -> Self {
         let (cert_der, key_der) = ca.generate_server_cert(hostnames);
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .expect("cert");

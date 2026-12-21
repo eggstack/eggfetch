@@ -1,7 +1,7 @@
 name: EggFetch HTTP/3 release artifacts
 on:
   push:
-    branches: [work/http3-release-artifacts]
+    branches: [work/http3-release-qualification]
     paths:
       - .github/workflows/http3-release-artifacts.yml
       - scripts/qualify-http3-artifacts.py
