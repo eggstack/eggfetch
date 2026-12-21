@@ -38,6 +38,7 @@ mod tls_fixtures;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use eggfetch_core::{Client, HttpVersionPolicy, Timeout, TlsConfig};
@@ -55,6 +56,7 @@ use tokio::sync::watch;
 struct HttpsAltSvcServer {
     port: u16,
     shutdown_tx: watch::Sender<bool>,
+    post_requests: Arc<AtomicUsize>,
 }
 
 impl HttpsAltSvcServer {
@@ -78,6 +80,8 @@ impl HttpsAltSvcServer {
         let (tx, mut rx) = watch::channel(false);
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
         let alt_svc = alt_svc.clone();
+        let post_requests = Arc::new(AtomicUsize::new(0));
+        let posts = Arc::clone(&post_requests);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -86,6 +90,7 @@ impl HttpsAltSvcServer {
                         let acceptor = acceptor.clone();
                         let alt_svc = alt_svc.clone();
                         let body = body.clone();
+                        let posts = Arc::clone(&posts);
                         tokio::spawn(async move {
                             let Ok(tls) = acceptor.accept(tcp).await else { return };
                             let mut reader = BufReader::new(tls);
@@ -95,6 +100,9 @@ impl HttpsAltSvcServer {
                                     break;
                                 }
                                 if line.trim().is_empty() { break; }
+                                if line.starts_with("POST ") {
+                                    posts.fetch_add(1, Ordering::SeqCst);
+                                }
                                 // Consume headers.
                                 loop {
                                     let mut h = String::new();
@@ -123,6 +131,7 @@ impl HttpsAltSvcServer {
         Self {
             port,
             shutdown_tx: tx,
+            post_requests,
         }
     }
 
@@ -306,7 +315,7 @@ impl Drop for VerifiedH3Server {
 
 /// UDP blackhole: bound but never answered.
 struct Blackhole {
-    _socket: std::net::UdpSocket,
+    socket: std::net::UdpSocket,
     addr: SocketAddr,
 }
 
@@ -316,7 +325,7 @@ impl Blackhole {
         socket.set_nonblocking(true).expect("nonblocking");
         let addr = socket.local_addr().expect("addr");
         Self {
-            _socket: socket,
+            socket,
             addr,
         }
     }
@@ -676,6 +685,12 @@ async fn fallback_preserves_deadlines_and_tls() {
     );
     let mut r0 = client.get(&h1.url()).unwrap().send().await.expect("learn");
     assert_eq!(r0.text().await.expect("body"), "fallback-body");
+    let mut datagram = [0u8; 2048];
+    assert_eq!(
+        hole.socket.recv_from(&mut datagram).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the discovery request must not send UDP"
+    );
     let start = std::time::Instant::now();
     let mut resp = client
         .get(&h1.url())
@@ -684,6 +699,10 @@ async fn fallback_preserves_deadlines_and_tls() {
         .await
         .expect("fallback");
     assert_eq!(resp.text().await.expect("body"), "fallback-body");
+    assert!(
+        hole.socket.recv_from(&mut datagram).expect("QUIC datagram").0 > 0,
+        "must observe UDP traffic even though HTTPS/TCP recovered"
+    );
     assert!(
         start.elapsed() < Duration::from_secs(5),
         "fallback must respect monotonic deadlines"
@@ -979,7 +998,6 @@ async fn alternative_authority_preserves_origin_auth() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn committed_http3_post_never_replays_via_tcp() {
-    use std::sync::atomic::Ordering;
 
     let ca = CertAuthority::new();
     let (cert, key) = ca.generate_server_cert(&["localhost"]);
@@ -1003,6 +1021,7 @@ async fn committed_http3_post_never_replays_via_tcp() {
     assert!(post.is_err(), "ambiguous committed POST must not silently succeed via replay");
     let after = client.transport_metrics().snapshot();
     assert_eq!(h3.committed_posts.load(Ordering::SeqCst), 1);
+    assert_eq!(h1.post_requests.load(Ordering::SeqCst), 0);
     assert!(after.h3_route_attempted > before.h3_route_attempted);
     assert_eq!(after.h3_fallback_selected, before.h3_fallback_selected);
 }
