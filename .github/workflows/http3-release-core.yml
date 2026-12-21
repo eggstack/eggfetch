@@ -1,7 +1,7 @@
 name: EggFetch loopback HTTP/3 release gates
 on:
   push:
-    branches: [work/http3-release-qualification]
+    branches: [work/http3-release-qualification, work/http3-default-gates]
 permissions:
   contents: read
 jobs:
@@ -31,3 +31,9 @@ jobs:
           run_case h3_alt_svc_discovery discovery_uses_cached_h3_on_subsequent_request
           run_case h3_alt_svc_discovery fallback_preserves_deadlines_and_tls
           run_case h3_alt_svc_discovery committed_http3_post_never_replays_via_tcp
+          run_case h3_alt_svc_discovery route_precedence_proxy_beats_h3
+          run_case h3_alt_svc_discovery broken_route_suppressed_and_recoverable
+          run_case h3_alt_svc_discovery graceful_close_does_not_deadlock_and_reconnects
+          run_case h3_alt_svc_discovery http_never_installs_alternatives
+          run_case h3_alt_svc_discovery stale_expired_alternative_not_used
+          run_case h3_alt_svc_discovery alternative_authority_preserves_origin_auth
