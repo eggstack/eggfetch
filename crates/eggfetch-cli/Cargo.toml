@@ -16,7 +16,8 @@ categories = ["command-line-utilities", "network-programming", "web-programming"
 workspace = true
 
 [features]
-default = ["tls-aws-lc-pqc"]
+# Include explicit HTTP/3 in stock CLI builds without changing Auto routing.
+default = ["tls-aws-lc-pqc", "http3"]
 tls-aws-lc-pqc = ["eggfetch-core/tls-aws-lc-pqc"]
 http2 = ["eggfetch-core/http2"]
 http3 = ["eggfetch-core/http3"]
