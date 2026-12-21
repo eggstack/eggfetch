@@ -37,8 +37,8 @@
 mod tls_fixtures;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use eggfetch_core::{Client, HttpVersionPolicy, Timeout, TlsConfig};
@@ -70,11 +70,11 @@ impl HttpsAltSvcServer {
         let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
-            .with_safe_default_protocol_versions()
-            .expect("protocol versions")
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key_der)
-            .expect("cert");
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .expect("cert");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("port").port();
         let (tx, mut rx) = watch::channel(false);
@@ -303,7 +303,11 @@ impl VerifiedH3Server {
                 }
             }
         });
-        Self { addr, shutdown: tx, committed_posts }
+        Self {
+            addr,
+            shutdown: tx,
+            committed_posts,
+        }
     }
 }
 
@@ -324,10 +328,7 @@ impl Blackhole {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
         socket.set_nonblocking(true).expect("nonblocking");
         let addr = socket.local_addr().expect("addr");
-        Self {
-            socket,
-            addr,
-        }
+        Self { socket, addr }
     }
 }
 
@@ -376,16 +377,26 @@ async fn http3only_is_strict_no_fallback() {
     let ca = CertAuthority::new();
     let h1 = HttpsAltSvcServer::start(&ca, &["127.0.0.1"], None, b"tcp-is-live".to_vec()).await;
     let _udp_without_server = std::net::UdpSocket::bind(("127.0.0.1", h1.port)).unwrap();
-    let tls = TlsConfig::builder().ca_certificate_pem(&ca.cert_pem()).unwrap().build();
+    let tls = TlsConfig::builder()
+        .ca_certificate_pem(&ca.cert_pem())
+        .unwrap()
+        .build();
     let url = h1.url_ip();
-    let h1_client = Client::builder().http_version_policy(HttpVersionPolicy::Http1Only)
-        .tls_config(tls.clone()).build();
+    let h1_client = Client::builder()
+        .http_version_policy(HttpVersionPolicy::Http1Only)
+        .tls_config(tls.clone())
+        .build();
     let mut control = h1_client.get(&url).unwrap().send().await.unwrap();
     assert_eq!(control.text().await.unwrap(), "tcp-is-live");
     let client = Client::builder()
         .http_version_policy(HttpVersionPolicy::Http3Only)
         .tls_config(tls)
-        .timeout(Timeout::builder().connect(Duration::from_millis(300)).total(Duration::from_secs(3)).build())
+        .timeout(
+            Timeout::builder()
+                .connect(Duration::from_millis(300))
+                .total(Duration::from_secs(3))
+                .build(),
+        )
         .build();
     let before = client.transport_metrics().snapshot();
     let err = client
@@ -700,7 +711,11 @@ async fn fallback_preserves_deadlines_and_tls() {
         .expect("fallback");
     assert_eq!(resp.text().await.expect("body"), "fallback-body");
     assert!(
-        hole.socket.recv_from(&mut datagram).expect("QUIC datagram").0 > 0,
+        hole.socket
+            .recv_from(&mut datagram)
+            .expect("QUIC datagram")
+            .0
+            > 0,
         "must observe UDP traffic even though HTTPS/TCP recovered"
     );
     assert!(
@@ -998,7 +1013,6 @@ async fn alternative_authority_preserves_origin_auth() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn committed_http3_post_never_replays_via_tcp() {
-
     let ca = CertAuthority::new();
     let (cert, key) = ca.generate_server_cert(&["localhost"]);
     let h3 = VerifiedH3Server::start_with_post_close(cert, key, b"h3-ok".to_vec(), true).await;
@@ -1007,18 +1021,28 @@ async fn committed_http3_post_never_replays_via_tcp() {
         &["localhost"],
         Some(format!("h3=\":{}\"; ma=60", h3.addr.port())),
         b"unexpected-replay".to_vec(),
-    ).await;
+    )
+    .await;
     let client = verified_client_with_timeout(
         &ca,
-        Timeout::builder().connect(Duration::from_secs(2)).total(Duration::from_secs(6)).build(),
+        Timeout::builder()
+            .connect(Duration::from_secs(2))
+            .total(Duration::from_secs(6))
+            .build(),
     );
     let mut learned = client.get(&h1.url()).unwrap().send().await.unwrap();
     assert_eq!(learned.text().await.unwrap(), "unexpected-replay");
     let before = client.transport_metrics().snapshot();
-    let post = client.request(http::Method::POST, &h1.url()).unwrap()
+    let post = client
+        .request(http::Method::POST, &h1.url())
+        .unwrap()
         .body(eggfetch_core::RequestBody::from("one committed operation"))
-        .send().await;
-    assert!(post.is_err(), "ambiguous committed POST must not silently succeed via replay");
+        .send()
+        .await;
+    assert!(
+        post.is_err(),
+        "ambiguous committed POST must not silently succeed via replay"
+    );
     let after = client.transport_metrics().snapshot();
     assert_eq!(h3.committed_posts.load(Ordering::SeqCst), 1);
     assert_eq!(h1.post_requests.load(Ordering::SeqCst), 0);
