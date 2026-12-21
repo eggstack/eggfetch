@@ -3,6 +3,7 @@ name: Stock HTTP3 wheel and sdist rehearsal
 on:
   push:
     branches: [work/stock-http3-release-rehearsal]
+    paths: [.github/workflows/stock-http3-rehearsal.yml]
 
 permissions:
   contents: read
@@ -20,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: 494fb2dc094855977cf068aa21c779011c1d1166
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
@@ -267,6 +269,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: 494fb2dc094855977cf068aa21c779011c1d1166
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
@@ -389,6 +392,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: 494fb2dc094855977cf068aa21c779011c1d1166
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
@@ -461,6 +465,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: 494fb2dc094855977cf068aa21c779011c1d1166
           persist-credentials: false
 
       - name: Set up Python
