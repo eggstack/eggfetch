@@ -2,7 +2,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
-use rustls::{ServerConfig, pki_types::PrivatePkcs8KeyDer};
+use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -13,7 +13,10 @@ use tokio_rustls::TlsAcceptor;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let dir = PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!("directory required"))?);
+    let dir = PathBuf::from(
+        args.next()
+            .ok_or_else(|| anyhow::anyhow!("directory required"))?,
+    );
     let mut provider = default_provider();
     provider.kx_groups = match args.next().as_deref().and_then(|s| s.to_str()) {
         Some("mixed") => vec![kx_group::X25519MLKEM768, kx_group::X25519],
@@ -44,7 +47,9 @@ async fn main() -> anyhow::Result<()> {
         }
         let mut request = [0_u8; 4096];
         if let Ok(Ok(1..)) = timeout(Duration::from_secs(5), tls.read(&mut request)).await {
-            let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+            let _ = tls
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
             let _ = tls.shutdown().await;
         }
     }
