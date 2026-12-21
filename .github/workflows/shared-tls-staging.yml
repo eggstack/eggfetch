@@ -1,0 +1,46 @@
+name: EggFetch shared TLS staging qualification
+on:
+  push:
+    branches: [work/shared-eggnet-tls-qualification]
+permissions:
+  contents: read
+jobs:
+  shared-provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Stage exact unpublished provider in disposable checkout
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("crates/eggfetch-core/Cargo.toml")
+          text = manifest.read_text()
+          assert text.count('tls-aws-lc-pqc = ["tls-rustls",') == 1
+          assert text.count("[dependencies]\n") == 1
+          text = text.replace('tls-aws-lc-pqc = ["tls-rustls",', 'tls-aws-lc-pqc = ["dep:eggnet-tls", "tls-rustls",')
+          text = text.replace("[dependencies]\n", '[dependencies]\neggnet-tls = { git = "https://github.com/eggstack/eggserve.git", rev = "5d4a008020fe88397c712c2adc1ae72fd3944a98", default-features = false, features = ["pqc"], optional = true }\n')
+          manifest.write_text(text)
+
+          source = Path("crates/eggfetch-core/src/tls.rs")
+          text = source.read_text()
+          explicit = "            let mut provider = rustls::crypto::aws_lc_rs::default_provider();"
+          default = "Ok(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))"
+          assert text.count(explicit) == 1 and text.count(default) == 1
+          text = text.replace(explicit, "            if policy == PqcPolicy::PreferHybrid {\n                return Ok(eggnet_tls::pqc::prefer_hybrid_provider());\n            }\n" + explicit)
+          source.write_text(text.replace(default, "Ok(eggnet_tls::pqc::prefer_hybrid_provider())"))
+          PY
+      - name: Verify negotiated default, strict, and QUIC
+        run: |
+          set -o pipefail
+          cargo test -p eggfetch-core --features http3 --test pqc_tls | tee "${RUNNER_TEMP}/pqc-wire.out"
+          grep -F 'test result: ok. 2 passed;' "${RUNNER_TEMP}/pqc-wire.out"
+      - name: Verify lean and normal core
+        run: |
+          cargo check --locked -p eggfetch-core --no-default-features --features http1
+          cargo test --locked -p eggfetch-core --lib
