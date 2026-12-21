@@ -312,11 +312,17 @@ pub(crate) fn build_tls_config_with_pqc(
         let policy = match policy {
             "prefer-hybrid" => PqcPolicy::PreferHybrid,
             "require-hybrid" => PqcPolicy::RequireHybrid,
-            _ => return Err(PyValueError::new_err("pqc must be prefer-hybrid or require-hybrid")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "pqc must be prefer-hybrid or require-hybrid",
+                ))
+            }
         };
         let tls = builder.pqc_policy(policy).build();
         if !tls.verify_certificate() || !tls.verify_hostname() {
-            return Err(PyValueError::new_err("pqc requires TLS certificate and hostname verification"));
+            return Err(PyValueError::new_err(
+                "pqc requires TLS certificate and hostname verification",
+            ));
         }
         Ok(tls)
     }
