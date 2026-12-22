@@ -56,12 +56,13 @@ fn legacy_fixture_provider() -> rustls::crypto::CryptoProvider {
 impl H2Server {
     fn start() -> Self {
         let (ca_pem, cert_der, key_der) = issue_certificates();
-        let mut server_config = rustls::ServerConfig::builder_with_provider(Arc::new(legacy_fixture_provider()))
-            .with_safe_default_protocol_versions()
-            .expect("fixture TLS versions")
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key_der)
-            .expect("server config");
+        let mut server_config =
+            rustls::ServerConfig::builder_with_provider(Arc::new(legacy_fixture_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("fixture TLS versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der], key_der)
+                .expect("server config");
         server_config.alpn_protocols = vec![H2_ALPN.to_vec()];
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
