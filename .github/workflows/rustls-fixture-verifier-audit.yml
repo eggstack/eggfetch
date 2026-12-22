@@ -1,0 +1,27 @@
+name: Audit post-provider TLS fixture baseline
+on:
+  push:
+    branches: [work/stock-http3-release-rehearsal]
+    paths: [.github/workflows/rustls-fixture-verifier-audit.yml]
+permissions:
+  contents: read
+jobs:
+  all-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: b42eaec0d05bb1ae26264b1fa2a79b24549f0a2a
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+          components: rustfmt
+      - name: Find remaining ambient Rustls constructor variants
+        run: |
+          git grep -n -E '((Server|Client)Config::builder(_with_protocol_versions)?\(|WebPki(Client|Server)Verifier::builder\(|install_default\()' -- 'crates/*/tests/*.rs' || true
+      - name: Run full workspace test gate without stopping at failed target
+        run: cargo test --workspace --exclude eggfetch-python --all-features --no-fail-fast -- --test-threads=1
