@@ -32,6 +32,8 @@ jobs:
               for kind in ("ClientConfig", "ServerConfig"):
                   text = text.replace("rustls::" + kind + "::builder()", "rustls::" + kind + "::builder_with_provider(fixture_provider())\n            .with_safe_default_protocol_versions()\n            .expect(\"fixture TLS versions\")")
               text += "\n// Keep loopback fixtures independent of feature-unified process defaults.\n#[allow(deprecated)]\nfn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {\n    std::sync::Arc::new(rustls::crypto::ring::default_provider())\n}\n"
+              if name == "native_transport_failure_classification":
+                  text = text.replace("#[allow(deprecated)]\nfn fixture_provider", "#[cfg(feature = \"tls-rustls\")]\n#[allow(deprecated)]\nfn fixture_provider")
               path.write_text(text)
           PY
           cargo fmt --all
