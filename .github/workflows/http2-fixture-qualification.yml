@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: a72f1295cd36e6514672e861583b2aa09b2508f4
+          ref: 741902f9aa99ffd490db97b1fa16266ac616f500
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
@@ -22,3 +22,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo test --locked -p eggfetch-cli --features http2 --test http2_negotiation
+          cargo test --locked -p eggfetch-cli --bin eggfetch no_protocol_flag_does_not_enable_http3_discovery
+          cargo test --locked -p eggfetch-cli --bin eggfetch explicit_http3_flag_selects_strict_http3
+          cargo test --locked -p eggfetch-cli --test protocol_capability
+          cargo test --locked -p eggfetch-cli --no-default-features --test protocol_capability
