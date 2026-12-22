@@ -1,0 +1,34 @@
+name: Format remaining verifier fixtures
+on:
+  push:
+    branches: [work/stock-http3-release-rehearsal]
+    paths: [.github/workflows/rustls-verifier-format.yml]
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: b42eaec0d05bb1ae26264b1fa2a79b24549f0a2a
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+          components: rustfmt
+      - name: Apply explicit verifier and TLS version fixture policy and run pinned formatter
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("crates/eggfetch-core/tests/tls_fixtures.rs")
+          text = path.read_text()
+          verifier = "rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))"
+          server = "rustls::ServerConfig::builder_with_protocol_versions(versions)"
+          assert text.count(verifier) == text.count(server) == 1
+          path.write_text(text.replace(verifier, "rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(root_store), fixture_provider())").replace(server, "rustls::ServerConfig::builder_with_provider(fixture_provider())\n            .with_protocol_versions(versions)\n            .expect(\"fixture TLS versions\")"))
+          PY
+          cargo fmt --all
+          cargo fmt --all -- --check
+          git diff --check
+          git diff
