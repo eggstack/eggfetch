@@ -906,6 +906,9 @@ pub eggfetch_core::tls::ClientIdentity::Pem::key_label: alloc::string::String
 pub eggfetch_core::tls::ClientIdentity::Pem::private_key_der: alloc::vec::Vec<u8>
 impl core::fmt::Debug for eggfetch_core::tls::ClientIdentity
 pub fn eggfetch_core::tls::ClientIdentity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum eggfetch_core::tls::PqcPolicy
+pub eggfetch_core::tls::PqcPolicy::PreferHybrid
+pub eggfetch_core::tls::PqcPolicy::RequireHybrid
 pub enum eggfetch_core::tls::TlsVersion
 pub eggfetch_core::tls::TlsVersion::Tls12
 pub eggfetch_core::tls::TlsVersion::Tls13
@@ -946,6 +949,7 @@ pub fn eggfetch_core::tls::TlsConfigBuilder::danger_accept_invalid_certs(self, b
 pub fn eggfetch_core::tls::TlsConfigBuilder::max_tls_version(self, eggfetch_core::tls::TlsVersion) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::min_tls_version(self, eggfetch_core::tls::TlsVersion) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::new() -> Self
+pub fn eggfetch_core::tls::TlsConfigBuilder::pqc_policy(self, eggfetch_core::tls::PqcPolicy) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::sni(self, bool) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::trust_store(self, eggfetch_core::tls::TrustStore) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::verify_hostname(self, bool) -> Self
@@ -1478,6 +1482,9 @@ impl core::default::Default for eggfetch_core::multipart::PartBody
 pub fn eggfetch_core::multipart::PartBody::default() -> Self
 impl core::fmt::Debug for eggfetch_core::multipart::PartBody
 pub fn eggfetch_core::multipart::PartBody::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum eggfetch_core::PqcPolicy
+pub eggfetch_core::PqcPolicy::PreferHybrid
+pub eggfetch_core::PqcPolicy::RequireHybrid
 pub enum eggfetch_core::ProxyAuth
 pub eggfetch_core::ProxyAuth::Basic
 pub eggfetch_core::ProxyAuth::Basic::password: alloc::string::String
@@ -2200,6 +2207,7 @@ pub fn eggfetch_core::tls::TlsConfigBuilder::danger_accept_invalid_certs(self, b
 pub fn eggfetch_core::tls::TlsConfigBuilder::max_tls_version(self, eggfetch_core::tls::TlsVersion) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::min_tls_version(self, eggfetch_core::tls::TlsVersion) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::new() -> Self
+pub fn eggfetch_core::tls::TlsConfigBuilder::pqc_policy(self, eggfetch_core::tls::PqcPolicy) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::sni(self, bool) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::trust_store(self, eggfetch_core::tls::TrustStore) -> Self
 pub fn eggfetch_core::tls::TlsConfigBuilder::verify_hostname(self, bool) -> Self
