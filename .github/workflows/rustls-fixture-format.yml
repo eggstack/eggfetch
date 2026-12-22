@@ -1,0 +1,40 @@
+name: Format audited fixture patch
+on:
+  push:
+    branches: [work/stock-http3-release-rehearsal]
+    paths: [.github/workflows/rustls-fixture-format.yml]
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 741902f9aa99ffd490db97b1fa16266ac616f500
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+          components: rustfmt
+      - name: Render and format the loopback fixture-only patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          paths = {"h3_datagram_route": 1, "h3_impairment_scenarios": 1,
+                   "native_transport_failure_classification": 1, "network_stream_tests": 1,
+                   "proxy_tests": 1, "redirect_strict_tests": 1,
+                   "tls_fixtures": 3, "tls_response_completeness": 3}
+          for name, count in paths.items():
+              path = Path("crates/eggfetch-core/tests") / (name + ".rs")
+              text = path.read_text()
+              assert sum(text.count("rustls::" + kind + "::builder()") for kind in ("ClientConfig", "ServerConfig")) == count
+              for kind in ("ClientConfig", "ServerConfig"):
+                  text = text.replace("rustls::" + kind + "::builder()", "rustls::" + kind + "::builder_with_provider(fixture_provider())\n            .with_safe_default_protocol_versions()\n            .expect(\"fixture TLS versions\")")
+              text += "\n// Keep loopback fixtures independent of feature-unified process defaults.\n#[allow(deprecated)]\nfn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {\n    std::sync::Arc::new(rustls::crypto::ring::default_provider())\n}\n"
+              path.write_text(text)
+          PY
+          cargo fmt --all
+          cargo fmt --all -- --check
+          git diff --check
+          git diff
