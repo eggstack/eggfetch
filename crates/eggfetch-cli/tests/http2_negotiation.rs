@@ -46,10 +46,19 @@ struct H2Server {
     handle: Option<JoinHandle<()>>,
 }
 
+// Both ring and AWS-LC may be linked in workspace CI. Choose the fixture's
+// provider locally rather than relying on rustls' process defaults.
+#[allow(deprecated)]
+fn legacy_fixture_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 impl H2Server {
     fn start() -> Self {
         let (ca_pem, cert_der, key_der) = issue_certificates();
-        let mut server_config = rustls::ServerConfig::builder()
+        let mut server_config = rustls::ServerConfig::builder_with_provider(Arc::new(legacy_fixture_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .expect("server config");
