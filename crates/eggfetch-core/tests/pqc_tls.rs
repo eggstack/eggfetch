@@ -1,3 +1,5 @@
+//! Loopback HTTPS and HTTP/3 checks for default and strict hybrid TLS policy.
+
 #![cfg(all(feature = "tls-aws-lc-pqc", feature = "high-level-url"))]
 
 use std::sync::Arc;
