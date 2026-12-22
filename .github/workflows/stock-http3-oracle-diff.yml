@@ -35,7 +35,7 @@ jobs:
                           print("API_DIFF_BEGIN", name, flush=True)
                           print("".join(difflib.unified_diff(expected.splitlines(keepends=True), actual.splitlines(keepends=True), fromfile=name, tofile=name)), end="", flush=True)
                           print("API_DIFF_END", name, flush=True)
-          """.replace("\n          ", "\n"))
+          """)
           p.write_text(s)
           PY
           python3 scripts/check_rust_public_api.py
