@@ -88,7 +88,9 @@ async fn native_dispatch_tls_verification_failure_classifies_tls() {
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
         rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
     );
-    let server_config = rustls::ServerConfig::builder()
+    let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+        .with_safe_default_protocol_versions()
+        .expect("fixture TLS versions")
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)
         .unwrap();
@@ -502,4 +504,11 @@ fn native_transport_failure_public_contract_compiles() {
     }
     let count = Arc::new(AtomicUsize::new(0));
     count.fetch_add(1, Ordering::SeqCst);
+}
+
+// Keep loopback fixtures independent of feature-unified process defaults.
+#[cfg(feature = "tls-rustls")]
+#[allow(deprecated)]
+fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

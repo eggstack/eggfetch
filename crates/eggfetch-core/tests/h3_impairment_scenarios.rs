@@ -307,7 +307,9 @@ impl H1AltSvcServer {
         let cert_der = CertificateDer::from(cert_key.cert.der().to_vec());
         let key_der =
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert_key.key_pair.serialize_der()));
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .expect("cert");
@@ -952,4 +954,10 @@ async fn run_netem_transfer_scenario(scenario: &str, invariants: &[&str]) {
     assert_eq!(body.as_ref(), payload.as_slice());
     assert_eq!(server.uploads_seen(), 0);
     pass_result(scenario, invariants);
+}
+
+// Keep loopback fixtures independent of feature-unified process defaults.
+#[allow(deprecated)]
+fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }
