@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: cfd1abf7b3ae508581288917467a7d838a81d2e6
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
@@ -24,6 +25,12 @@ jobs:
       - name: Install pinned test dependencies
         run: |
           rustup toolchain install 1.89.0 --profile minimal
+          rustup toolchain install nightly-2026-05-07 --profile minimal
+          cargo install cargo-public-api --version 0.52.0 --locked
+          cargo install cargo-semver-checks --version 0.49.0 --locked
+          git cat-file -e 05f14f442dba697d7c140ead552e87f126ceac6b^{commit}
+          cargo-public-api --version
+          cargo-semver-checks --version
           python -m venv .venv
           source .venv/bin/activate
           python -m pip install -r scripts/ci-requirements.txt -r scripts/release-requirements.txt -r compat/httpx/0.28.1/requirements.txt -r compat/httpx2/2.12.0/requirements.txt
