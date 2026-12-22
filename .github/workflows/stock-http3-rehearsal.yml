@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 641ded0de6ce80bc4a65bcd1880cd9992db8f850
+          ref: cb9f89aa976406e0da06c03fbd8cf515c0e59c97
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
@@ -269,7 +269,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 641ded0de6ce80bc4a65bcd1880cd9992db8f850
+          ref: cb9f89aa976406e0da06c03fbd8cf515c0e59c97
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
@@ -392,7 +392,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 641ded0de6ce80bc4a65bcd1880cd9992db8f850
+          ref: cb9f89aa976406e0da06c03fbd8cf515c0e59c97
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
@@ -465,7 +465,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 641ded0de6ce80bc4a65bcd1880cd9992db8f850
+          ref: cb9f89aa976406e0da06c03fbd8cf515c0e59c97
           persist-credentials: false
 
       - name: Set up Python
