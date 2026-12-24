@@ -1117,6 +1117,17 @@ impl H3Connector {
             None => (host_owned.clone(), port, host_owned.clone(), None),
         };
 
+        // URL host strings may retain IPv6 authority brackets, but Quinn's
+        // TLS server-name input must be the unbracketed IP literal. Keep
+        // the origin identity and cache key unchanged; never substitute
+        // the physical Alt-Svc destination as the certificate identity.
+        let sni_host = sni_host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .filter(|h| h.parse::<std::net::Ipv6Addr>().is_ok())
+            .map(str::to_owned)
+            .unwrap_or(sni_host);
+
         let mut cell = self.bounded_cell(&cache_key);
 
         // Generation change (new advertisement) evicts the old QUIC session
