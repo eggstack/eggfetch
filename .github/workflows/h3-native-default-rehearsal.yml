@@ -108,9 +108,15 @@ jobs:
                   hole_port = udp.get_extra_info("sockname")[1]
                   async def tcp(reader, writer):
                       try:
-                          assert writer.get_extra_info("ssl_object").selected_alpn_protocol() == "http/1.1", "native default unexpectedly offered H2"
+                          selected = writer.get_extra_info("ssl_object").selected_alpn_protocol()
+                          print("TCP selected ALPN", repr(selected), flush=True)
+                          # Standard hyper-rustls H1-only clears ALPN and may
+                          # negotiate None; H2-first offer still rejects h2.
+                          assert selected in (None, "http/1.1"), ("unexpected ALPN", selected)
                           raw = await reader.readuntil(b"\r\n\r\n")
-                          method, path, _ = raw.split(b"\r\n")[0].split()
+                          method, path, version = raw.split(b"\r\n")[0].split()
+                          assert version == b"HTTP/1.1", (selected, version)
+                          print("TCP wire", path, version, "ALPN", repr(selected), flush=True)
                           tcp_seen.append((method,path))
                           port = hole_port if path.startswith(b"/hole") else h3_port
                           reply = f'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\nAlt-Svc: h3="127.0.0.1:{port}"; ma=60\r\n\r\n'.encode() + b"h1"
