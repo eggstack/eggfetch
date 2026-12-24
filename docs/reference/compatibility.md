@@ -56,7 +56,7 @@ and experimental Node.js bindings are not included in this matrix.
 | Timeout (pool wait) | No | Yes | Yes | Yes | Yes |
 | Retry policy | No | No | Yes | Yes | Yes |
 | Retry-After header | No | No | Yes | N/A | Yes |
-| HTTP/2 | No | Yes | Yes | No (CLI builds without `http2`/`http3`) | Yes |
+| HTTP/2 | No | Yes | Yes | No (stock CLI builds without `http2`) | Yes |
 | HTTP/3 (experimental) | No | No | Yes | Yes (stock explicit `--http3`; automatic H3 off) | Yes |
 | Cross-origin credential stripping | Automatic (host change) | Automatic (cross-origin) | Automatic | Automatic | Automatic |
 | Proxy env vars (HTTP_PROXY) | Yes | Yes | Facade Yes (`trust_env=True`); native Python Yes by default (`trust_env=True`), Rust/CLI explicit-only | CLI explicit (`--proxy`/`EGGFETCH_PROXY` only) | Explicit-only |
