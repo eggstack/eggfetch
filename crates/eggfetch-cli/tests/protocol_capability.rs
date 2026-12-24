@@ -216,10 +216,9 @@ fn http3_flag_with_the_capability_is_not_rejected() {
 }
 
 #[test]
-fn default_feature_set_is_unchanged() {
-    // The published default CLI capability set must not change: the new
-    // protocol features are opt-in and the core dependency keeps its feature
-    // list.
+fn stock_features_enable_explicit_http3_and_hybrid_tls() {
+    // Stock packaging includes strict, explicit HTTP/3, while lean builds
+    // keep protocol capability opt-outs under the CLI's own features.
     let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
         .expect("failed to read the CLI manifest");
 
@@ -228,8 +227,8 @@ fn default_feature_set_is_unchanged() {
         "the CLI must declare its own feature set: {manifest}"
     );
     assert!(
-        manifest.contains("default = []"),
-        "the CLI default feature set must stay empty: {manifest}"
+        manifest.contains("default = [\"tls-aws-lc-pqc\", \"http3\"]"),
+        "the stock CLI must include hybrid TLS and explicit HTTP/3: {manifest}"
     );
     assert!(
         manifest.contains("http2 = [\"eggfetch-core/http2\"]"),
@@ -245,7 +244,9 @@ fn default_feature_set_is_unchanged() {
         .find(|line| line.starts_with("eggfetch-core ="))
         .expect("the CLI must depend on eggfetch-core");
     assert!(
-        !core_dependency.contains("http2") && !core_dependency.contains("http3"),
+        core_dependency.contains("default-features = false")
+            && !core_dependency.contains("http2")
+            && !core_dependency.contains("http3"),
         "the default core dependency must not pull in a protocol capability: {core_dependency}"
     );
     assert!(

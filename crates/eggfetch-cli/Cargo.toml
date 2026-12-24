@@ -16,7 +16,9 @@ categories = ["command-line-utilities", "network-programming", "web-programming"
 workspace = true
 
 [features]
-default = []
+# Include explicit HTTP/3 in stock CLI builds without changing Auto routing.
+default = ["tls-aws-lc-pqc", "http3"]
+tls-aws-lc-pqc = ["eggfetch-core/tls-aws-lc-pqc"]
 http2 = ["eggfetch-core/http2"]
 http3 = ["eggfetch-core/http3"]
 # Opt-in diagnostics: forwards the engine's `tracing` events and installs a
@@ -29,7 +31,7 @@ name = "eggfetch"
 path = "src/main.rs"
 
 [dependencies]
-eggfetch-core = { version = "0.4.1", path = "../eggfetch-core", features = ["cookies", "multipart", "proxy"] }
+eggfetch-core = { version = "0.4.1", path = "../eggfetch-core", default-features = false, features = ["http1", "tls-rustls", "tls-native-roots", "cookies", "multipart", "proxy"] }
 clap = { version = "4", features = ["derive", "wrap_help", "env"] }
 clap_complete = "4"
 serde_json = "1"
@@ -54,3 +56,7 @@ rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time", "sync"] }
+
+[[example]]
+name = "pqc_release_peer"
+required-features = ["tls-aws-lc-pqc"]

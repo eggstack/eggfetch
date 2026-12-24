@@ -197,7 +197,9 @@ impl HttpsProxyServer {
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
             rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
         );
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -3469,4 +3471,10 @@ async fn test_socks5_no_proxy_bypass() {
 
     socks_server.shutdown();
     http_server.shutdown();
+}
+
+// Keep loopback fixtures independent of feature-unified process defaults.
+#[allow(deprecated)]
+fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -280,10 +280,12 @@ eggfetch --http2 https://example.com
 eggfetch --http3 https://example.com
 ```
 
-`--http2`/`--http3` require a CLI build with the corresponding core feature
-compiled in. The default build enables `cookies`, `multipart`, and `proxy`
-but **not** `http2` or `http3`; requesting an uncompiled protocol fails
-instead of silently downgrading. `--http3` (QUIC) is experimental.
+The stock CLI includes experimental `--http3` (QUIC). It forces HTTP/3 and
+never falls back to TCP. Without a protocol flag the CLI does not attempt
+HTTP/3. `--http2` still requires a build with `--features http2`. Requesting
+an uncompiled protocol fails rather than silently downgrading. To build
+without HTTP/3 while retaining the default TLS provider and hybrid policy,
+use `--no-default-features --features tls-aws-lc-pqc`.
 
 ## Decompression
 

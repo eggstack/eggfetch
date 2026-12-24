@@ -146,6 +146,10 @@ pub(crate) struct Cli {
     #[arg(long = "no-verify")]
     pub(crate) no_verify: bool,
 
+    /// Choose hybrid TLS key exchange for encrypted connections.
+    #[arg(long, value_parser = ["prefer-hybrid", "require-hybrid"], conflicts_with = "no_verify")]
+    pub(crate) pqc: Option<String>,
+
     /// Custom CA certificate file.
     #[arg(long = "cacert")]
     pub(crate) cacert: Option<PathBuf>,

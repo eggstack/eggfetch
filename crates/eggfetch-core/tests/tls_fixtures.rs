@@ -99,7 +99,9 @@ pub struct TlsTestServer {
 impl TlsTestServer {
     pub async fn start(ca: &CertAuthority, hostnames: &[&str]) -> Self {
         let (cert_der, key_der) = ca.generate_server_cert(hostnames);
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -112,7 +114,9 @@ impl TlsTestServer {
         versions: &[&'static rustls::SupportedProtocolVersion],
     ) -> Self {
         let (cert_der, key_der) = ca.generate_server_cert(hostnames);
-        let server_config = rustls::ServerConfig::builder_with_protocol_versions(versions)
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_protocol_versions(versions)
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -127,7 +131,9 @@ impl TlsTestServer {
         let cert = params.self_signed(&key).unwrap();
         let cert_der = CertificateDer::from(cert.der().to_vec());
         let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -222,11 +228,16 @@ impl MtlsTestServer {
         let mut root_store = rustls::RootCertStore::empty();
         root_store.add(ca.cert_der()).unwrap();
 
-        let client_verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store))
-            .build()
-            .unwrap();
+        let client_verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(root_store),
+            fixture_provider(),
+        )
+        .build()
+        .unwrap();
 
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_client_cert_verifier(client_verifier)
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -291,4 +302,10 @@ impl Drop for MtlsTestServer {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+// Keep loopback fixtures independent of feature-unified process defaults.
+#[allow(deprecated)]
+fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

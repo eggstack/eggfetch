@@ -4,10 +4,47 @@ This record is the exact-SHA-bound status for the HTTPX 0.28.1 compatibility
 facade. Historical phase and corrective-pass records remain in the git history
 and referenced plans; counts below are only from the runs named here.
 
+## Stage C renewed after stock hybrid TLS and explicit HTTP/3 work (2026-12-24)
+
+Both documented facades are **Stage C qualified (renewal)** on frozen executable
+SHA `4807aa17d3a986ccd43b47821133c9fac01242f2` (PR #36). The previous
+`e389fcb05737a75de6b70bf482274ed9da5fa8e2` binding is historical: the
+hybrid TLS, explicit stock HTTP/3, dependency, executable fixtures and API
+snapshot changes required renewed qualification.
+
+| Gate | Exact evidence |
+|---|---|
+| Tier 1 | [Release validation](https://github.com/eggstack/eggfetch/actions/runs/50999691450), job 159223963856 — `./scripts/check.sh` passed on the frozen SHA; ordinary PR CI [50999680271](https://github.com/eggstack/eggfetch/actions/runs/50999680271) also passed |
+| Tier 2 | [50999696251](https://github.com/eggstack/eggfetch/actions/runs/50999696251), job 157449552025 — `./scripts/check.sh extended` passed with one policy-defined optional skip; downstream artifact manifest supplied, `overall_pass: true`; Rust API oracle passed all eight profiles |
+| Required compatibility profiles | [50999686781](https://github.com/eggstack/eggfetch/actions/runs/50999686781), job 157449520825 — HTTPX and HTTPX2 each 2082 passed, 1 approved `google-genai` skip; installed candidate wheel |
+| Rust API oracle | [50999700225](https://github.com/eggstack/eggfetch/actions/runs/50999700225), job 157449565709 — eight profiles, no semver update required |
+| Tier 3 | [50999691450](https://github.com/eggstack/eggfetch/actions/runs/50999691450), job 159223963856 — `./scripts/check.sh package` passed, including wheel smoke, package content, and installed typing checks |
+| Live security preflight | [50999696251](https://github.com/eggstack/eggfetch/actions/runs/50999696251), job 157449552753 — passed |
+| Non-publishing release assembly | [50999691450](https://github.com/eggstack/eggfetch/actions/runs/50999691450) — macOS ARM64 CPython 3.14t wheel job 159223965629 passed, including wheel smoke; aggregate `pypi-distributions` artifact 17741158907 uploaded after the assembly workflow's 32-wheel/1-sdist coverage and Twine gates. Archive SHA-256 `7207e2cebb5c33fef61d59eb650e2614ad7269746c20ea2e830c91e4eeb5bf9c` |
+
+The package rehearsal workflow trigger SHA
+`ccb0473c38b85dba0f2e53e0e14c1f3411ff2dd1` is not the executable freeze;
+the validation, wheel, sdist and assembly jobs explicitly check out
+`4807aa17d3a986ccd43b47821133c9fac01242f2`. No distribution was published.
+The exact candidate was qualified on CPython 3.14 for the required facades;
+their scope remains Python 3.10–3.14. Distribution wheel coverage for 3.15
+does not extend facade qualification.
+
+HTTP/3 remains experimental and outside the facade Stage C contract.
+The stock CLI includes explicit `--http3`; absence of that flag does not
+enable automatic H3. The separate loopback and native-artifact H3 evidence
+is not an H3 support-tier graduation. The current renewal does not authorize
+publication or change the default Auto policy.
+
+Any change to executable inputs invalidates this binding and requires
+fresh exact-SHA qualification with the downstream artifact manifest.
+
+---
+
 ## Stage C renewed after the compatibility-gate correction (2026-11-24)
 
 > **Supersedes 2026-11-23.** The section below records the invalidation the
-> free-threaded wheel work caused; this renewal is the live binding.
+> free-threaded wheel work caused; this renewal was superseded on 2026-12-24.
 
 Both documented facades are **Stage C qualified (renewal)** on executable
 freeze `e389fcb05737a75de6b70bf482274ed9da5fa8e2` — the tip of `main`

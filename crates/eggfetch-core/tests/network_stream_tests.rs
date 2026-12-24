@@ -653,7 +653,9 @@ async fn tls_upgrade_captures_version_cipher_alpn() {
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
         rustls::pki_types::PrivatePkcs8KeyDer::from(cert_key.key_pair.serialize_der()),
     );
-    let mut server_tls = rustls::ServerConfig::builder()
+    let mut server_tls = rustls::ServerConfig::builder_with_provider(fixture_provider())
+        .with_safe_default_protocol_versions()
+        .expect("fixture TLS versions")
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)
         .expect("cert");
@@ -702,4 +704,10 @@ async fn tls_upgrade_captures_version_cipher_alpn() {
     assert!(tls.cipher_suite.is_some(), "cipher observed");
     // ALPN http/1.1 was configured on the test server.
     assert_eq!(tls.alpn_protocol.as_deref(), Some("http/1.1"));
+}
+
+// Keep loopback fixtures independent of feature-unified process defaults.
+#[allow(deprecated)]
+fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

@@ -276,6 +276,15 @@ pub fn build_tls_config(
     cert: Option<&Bound<'_, PyAny>>,
     trust_env: Option<bool>,
 ) -> PyResult<eggfetch_core::TlsConfig> {
+    build_tls_config_with_pqc(verify, cert, trust_env, None)
+}
+
+pub(crate) fn build_tls_config_with_pqc(
+    verify: Option<&Bound<'_, PyAny>>,
+    cert: Option<&Bound<'_, PyAny>>,
+    trust_env: Option<bool>,
+    pqc: Option<&str>,
+) -> PyResult<eggfetch_core::TlsConfig> {
     let mut builder = eggfetch_core::TlsConfig::builder();
     let trust_env = trust_env.unwrap_or(true);
 
@@ -289,7 +298,34 @@ pub fn build_tls_config(
         builder = apply_cert(builder, c)?;
     }
 
-    Ok(builder.build())
+    let Some(policy) = pqc else {
+        return Ok(builder.build());
+    };
+    #[cfg(not(feature = "tls-aws-lc-pqc"))]
+    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+        "PQC policy {policy} requires a build with tls-aws-lc-pqc"
+    )));
+    #[cfg(feature = "tls-aws-lc-pqc")]
+    {
+        use eggfetch_core::PqcPolicy;
+        use pyo3::exceptions::PyValueError;
+        let policy = match policy {
+            "prefer-hybrid" => PqcPolicy::PreferHybrid,
+            "require-hybrid" => PqcPolicy::RequireHybrid,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "pqc must be prefer-hybrid or require-hybrid",
+                ))
+            }
+        };
+        let tls = builder.pqc_policy(policy).build();
+        if !tls.verify_certificate() || !tls.verify_hostname() {
+            return Err(PyValueError::new_err(
+                "pqc requires TLS certificate and hostname verification",
+            ));
+        }
+        Ok(tls)
+    }
 }
 
 /// Translate a Python `ssl.SSLContext` into an `eggfetch_core::TlsConfig`.

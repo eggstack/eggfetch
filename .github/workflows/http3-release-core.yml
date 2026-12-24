@@ -1,0 +1,39 @@
+name: EggFetch loopback HTTP/3 release gates
+on:
+  push:
+    branches: [work/http3-release-qualification, work/http3-default-gates]
+permissions:
+  contents: read
+jobs:
+  lifecycle-and-fallback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Run scoped explicit and automatic loopback cases
+        run: |
+          set -o pipefail
+          run_case() {
+            cargo test --locked -p eggfetch-core --features http3,http2,proxy --test "$1" "$2" -- --exact | tee "${RUNNER_TEMP}/h3-case.log"
+            grep -F "test $2 ... ok" "${RUNNER_TEMP}/h3-case.log"
+          }
+          run_case h3_integration h3_concurrent_streams
+          run_case h3_integration h3_connection_reuse
+          run_case h3_hardening h3_partial_response_drop_keeps_connection_usable
+          run_case h3_interop_qualification h3_cancellation_during_download_is_prompt
+          run_case h3_alt_svc_discovery http3only_is_strict_no_fallback
+          run_case h3_alt_svc_discovery auto_without_altsvc_never_attempts_h3
+          run_case h3_alt_svc_discovery discovery_uses_cached_h3_on_subsequent_request
+          run_case h3_alt_svc_discovery fallback_preserves_deadlines_and_tls
+          run_case h3_alt_svc_discovery committed_http3_post_never_replays_via_tcp
+          run_case h3_alt_svc_discovery route_precedence_proxy_beats_h3
+          run_case h3_alt_svc_discovery broken_route_suppressed_and_recoverable
+          run_case h3_alt_svc_discovery graceful_close_does_not_deadlock_and_reconnects
+          run_case h3_alt_svc_discovery http_never_installs_alternatives
+          run_case h3_alt_svc_discovery stale_expired_alternative_not_used
+          run_case h3_alt_svc_discovery alternative_authority_preserves_origin_auth

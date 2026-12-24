@@ -21,6 +21,21 @@ use serde_json::{json, Value};
 use std::io::IsTerminal;
 use tokio::io::AsyncWriteExt;
 
+fn select_http_version_policy(cli: &Cli) -> Result<HttpVersionPolicy> {
+    let policy = if cli.http2 {
+        require_capability(ProtocolCapability::Http2)?;
+        HttpVersionPolicy::Http2Only
+    } else if cli.http3 {
+        require_capability(ProtocolCapability::Http3)?;
+        HttpVersionPolicy::Http3Only
+    } else if cli.http1 {
+        HttpVersionPolicy::Http1Only
+    } else {
+        HttpVersionPolicy::Auto { allow_http3: false }
+    };
+    Ok(policy)
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "the CLI dispatch is one linear request/response flow that reads worse once split into helpers"
@@ -161,6 +176,23 @@ async fn run(cli: Cli) -> Result<()> {
     if let (Some(ref cert_path), Some(ref key_path)) = (&cli.cert, &cli.key) {
         tls_builder = tls_builder.client_cert_path(cert_path, key_path)?;
     }
+    if let Some(policy) = cli.pqc.as_deref() {
+        if cli.no_verify {
+            anyhow::bail!("--pqc requires TLS certificate and hostname verification");
+        }
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        {
+            use eggfetch_core::PqcPolicy;
+            let policy = match policy {
+                "prefer-hybrid" => PqcPolicy::PreferHybrid,
+                "require-hybrid" => PqcPolicy::RequireHybrid,
+                _ => anyhow::bail!("unknown PQC policy: {policy}"),
+            };
+            tls_builder = tls_builder.pqc_policy(policy);
+        }
+        #[cfg(not(feature = "tls-aws-lc-pqc"))]
+        anyhow::bail!("PQC policy {policy} requires a build with tls-aws-lc-pqc");
+    }
     client_builder = client_builder.tls_config(tls_builder.build());
 
     let protocol_count = [cli.http1, cli.http2, cli.http3]
@@ -177,18 +209,7 @@ async fn run(cli: Cli) -> Result<()> {
         anyhow::bail!("--cert and --key must be provided together for mTLS");
     }
 
-    let http_version_policy = if cli.http2 {
-        require_capability(ProtocolCapability::Http2)?;
-        HttpVersionPolicy::Http2Only
-    } else if cli.http3 {
-        require_capability(ProtocolCapability::Http3)?;
-        HttpVersionPolicy::Http3Only
-    } else if cli.http1 {
-        HttpVersionPolicy::Http1Only
-    } else {
-        HttpVersionPolicy::Auto { allow_http3: false }
-    };
-    client_builder = client_builder.http_version_policy(http_version_policy);
+    client_builder = client_builder.http_version_policy(select_http_version_policy(&cli)?);
 
     // `--no-compress` is enforced per-request below (`decompress(false)`),
     // which is sufficient for this single-request CLI; no client-level
@@ -664,6 +685,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_protocol_flag_does_not_enable_http3_discovery() {
+        let cli = Cli::parse_from(["eggfetch", "https://localhost/"]);
+        assert!(matches!(
+            select_http_version_policy(&cli).unwrap(),
+            HttpVersionPolicy::Auto { allow_http3: false }
+        ));
+    }
+
+    #[cfg(feature = "http3")]
+    #[test]
+    fn explicit_http3_flag_selects_strict_http3() {
+        let cli = Cli::parse_from(["eggfetch", "--http3", "https://localhost/"]);
+        assert!(matches!(
+            select_http_version_policy(&cli).unwrap(),
+            HttpVersionPolicy::Http3Only
+        ));
+    }
+
+    #[test]
     fn parse_header_valid() {
         let (name, value) = parse_header("Content-Type: application/json").unwrap();
         assert_eq!(name, "Content-Type");
@@ -776,6 +816,7 @@ mod tests {
             proxy_auth: None,
             no_proxy: None,
             no_verify: false,
+            pqc: None,
             cacert: None,
             cert: None,
             key: None,
@@ -831,6 +872,7 @@ mod tests {
             proxy_auth: None,
             no_proxy: None,
             no_verify: false,
+            pqc: None,
             cacert: None,
             cert: None,
             key: None,
@@ -886,6 +928,7 @@ mod tests {
             proxy_auth: None,
             no_proxy: None,
             no_verify: false,
+            pqc: None,
             cacert: None,
             cert: None,
             key: None,
@@ -1064,6 +1107,7 @@ mod tests {
             proxy_auth: None,
             no_proxy: None,
             no_verify: false,
+            pqc: None,
             cacert: None,
             cert: None,
             key: None,

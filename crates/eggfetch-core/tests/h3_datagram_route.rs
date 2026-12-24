@@ -200,7 +200,9 @@ impl AltSvcH1Server {
     ) -> Self {
         let cert_der = cert;
         let key_der = key;
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .expect("cert");
@@ -1115,4 +1117,10 @@ async fn route_debug_output_never_escapes_into_errors() {
         !rendered.contains("CarrierRoute"),
         "provider type names must never reach an error: {rendered}"
     );
+}
+
+// Keep loopback fixtures independent of feature-unified process defaults.
+#[allow(deprecated)]
+fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

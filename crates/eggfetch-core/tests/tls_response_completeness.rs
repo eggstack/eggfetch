@@ -134,7 +134,9 @@ struct CompletenessOrigin {
 impl CompletenessOrigin {
     async fn start(ca: &CertAuthority, opts: OriginOpts) -> Self {
         let (cert_der, key_der) = ca.generate_server_cert(&["localhost", "127.0.0.1"]);
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -411,7 +413,9 @@ fn rustls_client_config(ca: &CertAuthority) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
     Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_root_certificates(roots)
             .with_no_client_auth(),
     )
@@ -786,7 +790,9 @@ async fn minimal_hyper_probe_completes() {
 async fn read_timeout_still_fires_on_stalled_body() {
     let ca = CertAuthority::new();
     let (cert_der, key_der) = ca.generate_server_cert(&["localhost", "127.0.0.1"]);
-    let server_config = rustls::ServerConfig::builder()
+    let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+        .with_safe_default_protocol_versions()
+        .expect("fixture TLS versions")
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)
         .unwrap();
@@ -944,4 +950,10 @@ async fn close_delimited_https_abrupt_close_errors() {
         "close-delimited abrupt close must stay a body error: {err}"
     );
     origin.shutdown();
+}
+
+// Keep loopback fixtures independent of feature-unified process defaults.
+#[allow(deprecated)]
+fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

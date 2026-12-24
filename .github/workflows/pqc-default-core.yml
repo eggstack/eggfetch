@@ -1,0 +1,27 @@
+name: EggFetch default hybrid TLS qualification
+on:
+  push:
+    branches: [work/pqc-default-qualification]
+permissions:
+  contents: read
+jobs:
+  default-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Qualify default TLS (HTTP3 transport is only a test addition)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p eggfetch-core --features http3 --test pqc_tls | tee "${RUNNER_TEMP}/pqc-wire.out"
+          grep -F 'test result: ok. 2 passed;' "${RUNNER_TEMP}/pqc-wire.out"
+      - name: Check no-default-features lean core
+        run: cargo check --locked -p eggfetch-core --no-default-features --features http1
+      - name: Run existing default core unit tests
+        run: cargo test --locked -p eggfetch-core --lib

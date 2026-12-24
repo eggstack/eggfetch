@@ -38,7 +38,9 @@ struct HttpsRedirectServer {
 impl HttpsRedirectServer {
     async fn start(ca: &CertAuthority, hostnames: &[&str], location: String) -> Self {
         let (cert_der, key_der) = ca.generate_server_cert(hostnames);
-        let server_config = rustls::ServerConfig::builder()
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .unwrap();
@@ -254,4 +256,10 @@ async fn builder_downgrade_setter_selects_strict() {
     let err = probe.get(&origin.url()).unwrap().send().await.unwrap_err();
     assert!(matches!(err, Error::InvalidRedirectLocation(_)));
     assert_eq!(downgrade_target.requests_served(), 0);
+}
+
+// Keep loopback fixtures independent of feature-unified process defaults.
+#[allow(deprecated)]
+fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }

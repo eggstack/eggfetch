@@ -106,6 +106,8 @@ pub use retry::{
 };
 pub use service::NativeHttpService;
 pub use timeout::{Timeout, TimeoutBuilder, TimeoutPhase};
+#[cfg(feature = "tls-aws-lc-pqc")]
+pub use tls::PqcPolicy;
 #[cfg(feature = "tls-rustls")]
 pub use tls::{ClientIdentity, TlsConfig, TlsConfigBuilder, TlsVersion, TrustStore};
 /// Caller-owned fixed-target datagram routing for experimental HTTP/3.

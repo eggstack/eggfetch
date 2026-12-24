@@ -37,6 +37,7 @@
 mod tls_fixtures;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,6 +56,7 @@ use tokio::sync::watch;
 struct HttpsAltSvcServer {
     port: u16,
     shutdown_tx: watch::Sender<bool>,
+    post_requests: Arc<AtomicUsize>,
 }
 
 impl HttpsAltSvcServer {
@@ -65,15 +67,21 @@ impl HttpsAltSvcServer {
         body: Vec<u8>,
     ) -> Self {
         let (cert_der, key_der) = ca.generate_server_cert(hostnames);
-        let server_config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key_der)
-            .expect("cert");
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .expect("cert");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("port").port();
         let (tx, mut rx) = watch::channel(false);
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
         let alt_svc = alt_svc.clone();
+        let post_requests = Arc::new(AtomicUsize::new(0));
+        let posts = Arc::clone(&post_requests);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -82,6 +90,7 @@ impl HttpsAltSvcServer {
                         let acceptor = acceptor.clone();
                         let alt_svc = alt_svc.clone();
                         let body = body.clone();
+                        let posts = Arc::clone(&posts);
                         tokio::spawn(async move {
                             let Ok(tls) = acceptor.accept(tcp).await else { return };
                             let mut reader = BufReader::new(tls);
@@ -91,6 +100,9 @@ impl HttpsAltSvcServer {
                                     break;
                                 }
                                 if line.trim().is_empty() { break; }
+                                if line.starts_with("POST ") {
+                                    posts.fetch_add(1, Ordering::SeqCst);
+                                }
                                 // Consume headers.
                                 loop {
                                     let mut h = String::new();
@@ -119,6 +131,7 @@ impl HttpsAltSvcServer {
         Self {
             port,
             shutdown_tx: tx,
+            post_requests,
         }
     }
 
@@ -196,6 +209,7 @@ impl Drop for HttpAltSvcServer {
 struct VerifiedH3Server {
     addr: SocketAddr,
     shutdown: watch::Sender<bool>,
+    committed_posts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl VerifiedH3Server {
@@ -203,6 +217,15 @@ impl VerifiedH3Server {
         cert_der: CertificateDer<'static>,
         key_der: PrivateKeyDer<'static>,
         body: Vec<u8>,
+    ) -> Self {
+        Self::start_with_post_close(cert_der, key_der, body, false).await
+    }
+
+    async fn start_with_post_close(
+        cert_der: CertificateDer<'static>,
+        key_der: PrivateKeyDer<'static>,
+        body: Vec<u8>,
+        close_after_post: bool,
     ) -> Self {
         // Yield once so the async fixture actually awaits (silences
         // `unused_async` without changing behavior).
@@ -228,14 +251,18 @@ impl VerifiedH3Server {
         let addr = endpoint.local_addr().expect("addr");
         let body = bytes::Bytes::from(body);
         let (tx, mut rx) = watch::channel(false);
+        let committed_posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let commits = committed_posts.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     incoming = endpoint.accept() => {
                         let Some(incoming) = incoming else { break };
                         let body = body.clone();
+                        let commits = commits.clone();
                         tokio::spawn(async move {
                             let Ok(conn) = incoming.await else { return };
+                            let close_conn = close_after_post.then(|| conn.clone());
                             let h3_conn = h3_quinn::Connection::new(conn);
                             let Ok(mut server) =
                                 h3::server::Connection::<_, bytes::Bytes>::new(h3_conn).await
@@ -245,10 +272,24 @@ impl VerifiedH3Server {
                             loop {
                                 let Ok(Some(resolver)) = server.accept().await else { break };
                                 let body = body.clone();
-                                let Ok((_req, mut stream)) = resolver.resolve_request().await else {
+                                let Ok((req, mut stream)) = resolver.resolve_request().await else {
                                     continue;
                                 };
-                                while stream.recv_data().await.ok().flatten().is_some() {}
+                                let mut received_post = false;
+                                loop {
+                                    match stream.recv_data().await {
+                                        Ok(Some(_)) => {}
+                                        Ok(None) => { received_post = true; break; }
+                                        Err(_) => break,
+                                    }
+                                }
+                                if received_post && req.method() == http::Method::POST {
+                                    if let Some(conn) = &close_conn {
+                                        commits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                        conn.close(0u32.into(), b"fixture post committed");
+                                        break;
+                                    }
+                                }
                                 let resp = http::Response::builder().status(200).body(()).unwrap();
                                 if stream.send_response(resp).await.is_err() {
                                     break;
@@ -262,7 +303,11 @@ impl VerifiedH3Server {
                 }
             }
         });
-        Self { addr, shutdown: tx }
+        Self {
+            addr,
+            shutdown: tx,
+            committed_posts,
+        }
     }
 }
 
@@ -274,7 +319,7 @@ impl Drop for VerifiedH3Server {
 
 /// UDP blackhole: bound but never answered.
 struct Blackhole {
-    _socket: std::net::UdpSocket,
+    socket: std::net::UdpSocket,
     addr: SocketAddr,
 }
 
@@ -283,10 +328,7 @@ impl Blackhole {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
         socket.set_nonblocking(true).expect("nonblocking");
         let addr = socket.local_addr().expect("addr");
-        Self {
-            _socket: socket,
-            addr,
-        }
+        Self { socket, addr }
     }
 }
 
@@ -332,9 +374,30 @@ fn h3only_danger_client() -> Client {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn http3only_is_strict_no_fallback() {
-    let hole = Blackhole::bind();
-    let client = h3only_danger_client();
-    let url = format!("https://127.0.0.1:{}/", hole.addr.port());
+    let ca = CertAuthority::new();
+    let h1 = HttpsAltSvcServer::start(&ca, &["127.0.0.1"], None, b"tcp-is-live".to_vec()).await;
+    let _udp_without_server = std::net::UdpSocket::bind(("127.0.0.1", h1.port)).unwrap();
+    let tls = TlsConfig::builder()
+        .ca_certificate_pem(&ca.cert_pem())
+        .unwrap()
+        .build();
+    let url = h1.url_ip();
+    let h1_client = Client::builder()
+        .http_version_policy(HttpVersionPolicy::Http1Only)
+        .tls_config(tls.clone())
+        .build();
+    let mut control = h1_client.get(&url).unwrap().send().await.unwrap();
+    assert_eq!(control.text().await.unwrap(), "tcp-is-live");
+    let client = Client::builder()
+        .http_version_policy(HttpVersionPolicy::Http3Only)
+        .tls_config(tls)
+        .timeout(
+            Timeout::builder()
+                .connect(Duration::from_millis(300))
+                .total(Duration::from_secs(3))
+                .build(),
+        )
+        .build();
     let before = client.transport_metrics().snapshot();
     let err = client
         .get(&url)
@@ -633,6 +696,12 @@ async fn fallback_preserves_deadlines_and_tls() {
     );
     let mut r0 = client.get(&h1.url()).unwrap().send().await.expect("learn");
     assert_eq!(r0.text().await.expect("body"), "fallback-body");
+    let mut datagram = [0u8; 2048];
+    assert_eq!(
+        hole.socket.recv_from(&mut datagram).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the discovery request must not send UDP"
+    );
     let start = std::time::Instant::now();
     let mut resp = client
         .get(&h1.url())
@@ -641,6 +710,14 @@ async fn fallback_preserves_deadlines_and_tls() {
         .await
         .expect("fallback");
     assert_eq!(resp.text().await.expect("body"), "fallback-body");
+    assert!(
+        hole.socket
+            .recv_from(&mut datagram)
+            .expect("QUIC datagram")
+            .0
+            > 0,
+        "must observe UDP traffic even though HTTPS/TCP recovered"
+    );
     assert!(
         start.elapsed() < Duration::from_secs(5),
         "fallback must respect monotonic deadlines"
@@ -932,4 +1009,43 @@ async fn alternative_authority_preserves_origin_auth() {
     // used with origin authentication intact.
     assert_eq!(r2.url().as_str(), h1.url());
     assert_eq!(r2.text().await.expect("body"), "auth-ok");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn committed_http3_post_never_replays_via_tcp() {
+    let ca = CertAuthority::new();
+    let (cert, key) = ca.generate_server_cert(&["localhost"]);
+    let h3 = VerifiedH3Server::start_with_post_close(cert, key, b"h3-ok".to_vec(), true).await;
+    let h1 = HttpsAltSvcServer::start(
+        &ca,
+        &["localhost"],
+        Some(format!("h3=\":{}\"; ma=60", h3.addr.port())),
+        b"unexpected-replay".to_vec(),
+    )
+    .await;
+    let client = verified_client_with_timeout(
+        &ca,
+        Timeout::builder()
+            .connect(Duration::from_secs(2))
+            .total(Duration::from_secs(6))
+            .build(),
+    );
+    let mut learned = client.get(&h1.url()).unwrap().send().await.unwrap();
+    assert_eq!(learned.text().await.unwrap(), "unexpected-replay");
+    let before = client.transport_metrics().snapshot();
+    let post = client
+        .request(http::Method::POST, &h1.url())
+        .unwrap()
+        .body(eggfetch_core::RequestBody::from("one committed operation"))
+        .send()
+        .await;
+    assert!(
+        post.is_err(),
+        "ambiguous committed POST must not silently succeed via replay"
+    );
+    let after = client.transport_metrics().snapshot();
+    assert_eq!(h3.committed_posts.load(Ordering::SeqCst), 1);
+    assert_eq!(h1.post_requests.load(Ordering::SeqCst), 0);
+    assert!(after.h3_route_attempted > before.h3_route_attempted);
+    assert_eq!(after.h3_fallback_selected, before.h3_fallback_selected);
 }

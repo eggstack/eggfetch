@@ -130,6 +130,16 @@ impl TlsVersion {
     }
 }
 
+/// Post-quantum key exchange policy for this TLS client.
+#[cfg(feature = "tls-aws-lc-pqc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PqcPolicy {
+    /// Prefer standardized hybrid key exchange and permit classical peers.
+    PreferHybrid,
+    /// Require TLS 1.3 with X25519MLKEM768, without session resumption.
+    RequireHybrid,
+}
+
 /// Immutable shared TLS configuration for a client.
 ///
 /// Construct via [`TlsConfig::builder()`] or [`TlsConfig::builder_with_defaults()`].
@@ -139,6 +149,8 @@ pub struct TlsConfig {
     custom_ca_roots: Vec<CertificateDer<'static>>,
     additional_ca_roots: Vec<CertificateDer<'static>>,
     crypto_provider: Option<Arc<rustls::crypto::CryptoProvider>>,
+    #[cfg(feature = "tls-aws-lc-pqc")]
+    pqc_policy: Option<PqcPolicy>,
     client_identity: Option<ClientIdentity>,
     verify_hostname: bool,
     verify_certificate: bool,
@@ -294,6 +306,10 @@ impl TlsConfig {
             }
         }
 
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        if self.pqc_policy == Some(PqcPolicy::RequireHybrid) {
+            protocol_versions.retain(|v| v.version == rustls::ProtocolVersion::TLSv1_3);
+        }
         if protocol_versions.is_empty() {
             return Err(Error::TlsConfig(
                 "no supported TLS versions in configured range".into(),
@@ -344,6 +360,11 @@ impl TlsConfig {
             config.alpn_protocols = vec![b"http/1.1".to_vec()];
         }
         config.enable_sni = self.sni_enabled;
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        if self.pqc_policy == Some(PqcPolicy::RequireHybrid) {
+            config.resumption = rustls::client::Resumption::disabled();
+            config.enable_early_data = false;
+        }
 
         if let Some(identity) = &self.client_identity {
             config.client_auth_cert_resolver = Arc::new(SingleCertResolver::new(
@@ -502,10 +523,36 @@ impl TlsConfig {
     /// Build the provider used by this configuration without changing the
     /// process-wide Rustls provider.
     fn resolve_crypto_provider(&self) -> Result<Arc<rustls::crypto::CryptoProvider>> {
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        if let Some(policy) = self.pqc_policy {
+            if self.crypto_provider.is_some() {
+                return Err(Error::TlsConfig(
+                    "PQC policy cannot be combined with a custom crypto provider".into(),
+                ));
+            }
+            let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+            if policy == PqcPolicy::RequireHybrid {
+                if self.max_version == Some(TlsVersion::Tls12) {
+                    return Err(Error::TlsConfig("strict PQC requires TLS 1.3".into()));
+                }
+                provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+            }
+            return Ok(Arc::new(provider));
+        }
         if let Some(provider) = &self.crypto_provider {
             return Ok(provider.clone());
         }
-        process_crypto_provider()
+        // Default builds prefer hybrid without mutating or consulting a
+        // process-wide provider. Embedded clients can still select their own
+        // provider explicitly; reduced builds retain the legacy fallback.
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        {
+            Ok(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        }
+        #[cfg(not(feature = "tls-aws-lc-pqc"))]
+        {
+            process_crypto_provider()
+        }
     }
 
     /// Build a `rustls::ClientConfig` for QUIC (TLS 1.3 only, ALPN `h3`).
@@ -555,6 +602,11 @@ impl TlsConfig {
 
         config.alpn_protocols = vec![b"h3".to_vec()];
         config.enable_sni = self.sni_enabled;
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        if self.pqc_policy == Some(PqcPolicy::RequireHybrid) {
+            config.resumption = rustls::client::Resumption::disabled();
+            config.enable_early_data = false;
+        }
 
         if let Some(identity) = &self.client_identity {
             config.client_auth_cert_resolver = Arc::new(SingleCertResolver::new(
@@ -573,6 +625,8 @@ pub struct TlsConfigBuilder {
     custom_ca_roots: Vec<CertificateDer<'static>>,
     additional_ca_roots: Vec<CertificateDer<'static>>,
     crypto_provider: Option<Arc<rustls::crypto::CryptoProvider>>,
+    #[cfg(feature = "tls-aws-lc-pqc")]
+    pqc_policy: Option<PqcPolicy>,
     client_identity: Option<ClientIdentity>,
     verify_hostname: bool,
     verify_certificate: bool,
@@ -596,6 +650,8 @@ impl TlsConfigBuilder {
             custom_ca_roots: Vec::new(),
             additional_ca_roots: Vec::new(),
             crypto_provider: None,
+            #[cfg(feature = "tls-aws-lc-pqc")]
+            pqc_policy: None,
             client_identity: None,
             verify_hostname: true,
             verify_certificate: true,
@@ -870,6 +926,17 @@ impl TlsConfigBuilder {
         self
     }
 
+    /// Select the built-in policy for post-quantum TLS key exchange.
+    ///
+    /// A custom provider and this policy cannot be combined. This selects
+    /// key exchange only; it does not change the configured trust policy.
+    #[cfg(feature = "tls-aws-lc-pqc")]
+    #[must_use]
+    pub fn pqc_policy(mut self, policy: PqcPolicy) -> Self {
+        self.pqc_policy = Some(policy);
+        self
+    }
+
     /// Build the [`TlsConfig`].
     ///
     /// Each call mints a fresh opaque connection identity, even for
@@ -882,6 +949,8 @@ impl TlsConfigBuilder {
             custom_ca_roots: self.custom_ca_roots,
             additional_ca_roots: self.additional_ca_roots,
             crypto_provider: self.crypto_provider,
+            #[cfg(feature = "tls-aws-lc-pqc")]
+            pqc_policy: self.pqc_policy,
             client_identity: self.client_identity,
             verify_hostname: self.verify_hostname,
             verify_certificate: self.verify_certificate,
@@ -900,6 +969,7 @@ struct NoVerifier {
     supported_schemes: Vec<rustls::SignatureScheme>,
 }
 
+#[cfg(not(feature = "tls-aws-lc-pqc"))]
 pub(crate) fn process_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
     if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
         return Ok(provider.clone());
