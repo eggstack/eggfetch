@@ -268,34 +268,21 @@ fn h3_cache_get(cache: &H3SenderCache, key: &str) -> Option<CachedH3SenderCell> 
         .cloned()
 }
 
-fn h3_cache_insert(cache: &H3SenderCache, key: String, cell: CachedH3SenderCell) {
-    cache
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, cell);
-}
-
-fn h3_cache_remove(cache: &H3SenderCache, key: &str) {
-    cache
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(key);
-}
-
-fn h3_cache_get_or_insert_default(cache: &H3SenderCache, key: String) -> CachedH3SenderCell {
-    // Fast read path first to avoid write contention on hot origins.
-    if let Some(cell) = h3_cache_get(cache, &key) {
-        return cell;
-    }
+/// Remove only the generation that actually failed, atomically.
+fn h3_cache_remove_if_current(
+    cache: &H3SenderCache,
+    key: &str,
+    cell: &CachedH3SenderCell,
+) -> bool {
     let mut table = cache
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(cell) = table.get(&key).cloned() {
-        return cell;
+    if table.get(key).is_some_and(|current| Arc::ptr_eq(current, cell)) {
+        table.remove(key);
+        true
+    } else {
+        false
     }
-    let cell: CachedH3SenderCell = Arc::new(tokio::sync::OnceCell::new());
-    table.insert(key, cell.clone());
-    cell
 }
 
 #[derive(Clone)]
@@ -605,55 +592,40 @@ impl H3Connector {
         format!("{host}:{port}")
     }
 
-    /// Ensure the cache stays bounded by evicting one arbitrary entry.
-    ///
-    /// Never evicts `except_key` (the origin currently being inserted), so a
-    /// newly created entry cannot be removed immediately after creation.
+    /// Get the existing cell or insert under the same capacity lock.
     /// Eviction drops only cache ownership; in-flight streams hold their own
     /// sender clones and the detached driver keeps them alive.
-    fn ensure_cache_bound(&self, except_key: &str) {
-        let victim = {
-            let table = self
-                .sender_cache
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if table.len() < H3_CACHE_MAX_ENTRIES {
-                return;
-            }
-            table.keys().find(|k| *k != except_key).cloned()
-        };
-        if let Some(victim) = victim {
-            h3_cache_remove(&self.sender_cache, &victim);
-            if let Some(ref m) = self.metrics {
-                m.record_h3_eviction();
+    fn bounded_cell(&self, key: &str) -> CachedH3SenderCell {
+        if let Some(cell) = h3_cache_get(&self.sender_cache, key) {
+            return cell;
+        }
+        let mut table = self
+            .sender_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cell) = table.get(key) {
+            return cell.clone();
+        }
+        // Capacity check and insertion must share one write lock; otherwise
+        // concurrent cold origins can all pass the check before inserting.
+        if table.len() >= H3_CACHE_MAX_ENTRIES
+            && let Some(victim) = table.keys().next().cloned()
+        {
+            table.remove(&victim);
+            if let Some(ref metrics) = self.metrics {
+                metrics.record_h3_eviction();
             }
         }
+        let cell = Arc::new(tokio::sync::OnceCell::new());
+        table.insert(key.to_owned(), cell.clone());
+        cell
     }
 
     /// Remove a stale cache entry only when it is still the current cell.
-    ///
-    /// A concurrent reconnect may have already replaced the entry; blindly
-    /// removing by key could drop the fresh connection. Pointer comparison
-    /// keeps eviction scoped to the failed generation.
     fn evict_if_current(&self, key: &str, cell: &CachedH3SenderCell) {
-        let is_current = h3_cache_get(&self.sender_cache, key)
-            .is_some_and(|current| Arc::ptr_eq(&current, cell));
-        if is_current {
-            // Re-check under the write lock so a concurrent reconnect that
-            // replaced the entry between the read and write cannot be
-            // dropped. Removal is idempotent.
-            let mut table = self
-                .sender_cache
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if table
-                .get(key)
-                .is_some_and(|current| Arc::ptr_eq(current, cell))
-            {
-                table.remove(key);
-                if let Some(ref m) = self.metrics {
-                    m.record_h3_eviction();
-                }
+        if h3_cache_remove_if_current(&self.sender_cache, key, cell) {
+            if let Some(ref metrics) = self.metrics {
+                metrics.record_h3_eviction();
             }
         }
     }
@@ -1145,8 +1117,7 @@ impl H3Connector {
             None => (host_owned.clone(), port, host_owned.clone(), None),
         };
 
-        self.ensure_cache_bound(&cache_key);
-        let mut cell = h3_cache_get_or_insert_default(&self.sender_cache, cache_key.clone());
+        let mut cell = self.bounded_cell(&cache_key);
 
         // Generation change (new advertisement) evicts the old QUIC session
         // so the new alternative is used immediately without waiting on
@@ -1158,10 +1129,7 @@ impl H3Connector {
             let draining = cached.draining.load(Ordering::Relaxed);
             if stale_generation || draining {
                 self.evict_if_current(&cache_key, &cell);
-                let fresh: CachedH3SenderCell = Arc::new(tokio::sync::OnceCell::new());
-                self.ensure_cache_bound(&cache_key);
-                h3_cache_insert(&self.sender_cache, cache_key.clone(), fresh.clone());
-                cell = fresh;
+                cell = self.bounded_cell(&cache_key);
                 // A fresh generation after eviction counts as a reconnect
                 // once it establishes successfully below.
                 was_reconnect = true;
@@ -1439,11 +1407,7 @@ impl H3Connector {
                                 }
                                 Ok(None) => {}
                                 Err(e) => {
-                                    if h3_cache_get(&cache_for_body, &key_for_body).is_some_and(
-                                        |current| Arc::ptr_eq(&current, &cell_for_body),
-                                    ) {
-                                        h3_cache_remove(&cache_for_body, &key_for_body);
-                                    }
+                                    h3_cache_remove_if_current(&cache_for_body, &key_for_body, &cell_for_body);
                                     return Some((
                                         Err(Self::route_error_override(
                                             route_for_body.as_ref(),
@@ -1456,11 +1420,7 @@ impl H3Connector {
                             None
                         }
                         Err(e) => {
-                            if h3_cache_get(&cache_for_body, &key_for_body)
-                                .is_some_and(|current| Arc::ptr_eq(&current, &cell_for_body))
-                            {
-                                h3_cache_remove(&cache_for_body, &key_for_body);
-                            }
+                            h3_cache_remove_if_current(&cache_for_body, &key_for_body, &cell_for_body);
                             Some((
                                 Err(Self::route_error_override(
                                     route_for_body.as_ref(),
@@ -1617,8 +1577,7 @@ mod tests {
         // `send_request` so the test pins the production eviction policy.
         for i in 0..(H3_CACHE_MAX_ENTRIES + 10) {
             let key = format!("host-{i}.example:443");
-            connector.ensure_cache_bound(&key);
-            h3_cache_get_or_insert_default(&connector.sender_cache, key);
+            connector.bounded_cell(&key);
         }
         assert!(
             connector.cache_len() <= H3_CACHE_MAX_ENTRIES,
@@ -1638,8 +1597,7 @@ mod tests {
                 .expect("connector builds");
         for i in 0..(H3_CACHE_MAX_ENTRIES + 5) {
             let key = format!("host-{i}.example:443");
-            connector.ensure_cache_bound(&key);
-            h3_cache_get_or_insert_default(&connector.sender_cache, key);
+            connector.bounded_cell(&key);
         }
         let evictions = metrics
             .h3_cache_evictions
@@ -1648,6 +1606,52 @@ mod tests {
             evictions >= 5,
             "bounded evictions must be counted, got {evictions}"
         );
+    }
+
+    #[test]
+    fn concurrent_cold_cache_insert_never_exceeds_bound() {
+        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let peak = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for worker in 0..16 {
+                let connector = connector.clone();
+                let barrier = barrier.clone();
+                let peak = &peak;
+                scope.spawn(move || {
+                    for round in 0..128 {
+                        barrier.wait();
+                        let key = format!("origin-{worker}-{round}.example:443");
+                        let cell = connector.bounded_cell(&key);
+                        // Record peak without panicking before the next shared barrier.
+                        peak.fetch_max(connector.cache_len(), Ordering::Relaxed);
+                        // Failed generation removal must never remove a replacement.
+                        if round % 4 == 0 {
+                            connector.evict_if_current(&key, &cell);
+                        }
+                    }
+                });
+            }
+        });
+        assert!(peak.load(Ordering::Relaxed) <= H3_CACHE_MAX_ENTRIES);
+        assert!(connector.cache_len() <= H3_CACHE_MAX_ENTRIES);
+    }
+
+    #[test]
+    fn hot_cache_hit_at_capacity_never_evicts() {
+        let metrics = Arc::new(crate::transport::metrics::TransportMetrics::new());
+        let connector =
+            H3Connector::with_metrics(None, &PoolConfig::default(), Some(metrics.clone()))
+                .expect("connector builds");
+        let first = connector.bounded_cell("hot.example:443");
+        for i in 1..H3_CACHE_MAX_ENTRIES {
+            connector.bounded_cell(&format!("origin-{i}.example:443"));
+        }
+        for _ in 0..128 {
+            assert!(Arc::ptr_eq(&first, &connector.bounded_cell("hot.example:443")));
+            assert_eq!(connector.cache_len(), H3_CACHE_MAX_ENTRIES);
+        }
+        assert_eq!(metrics.h3_cache_evictions.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1663,11 +1667,12 @@ mod tests {
     async fn evict_if_current_scopes_to_failed_generation() {
         let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
         let key = "example.com:443".to_owned();
-        let first: CachedH3SenderCell = Arc::new(tokio::sync::OnceCell::new());
-        h3_cache_insert(&connector.sender_cache, key.clone(), first.clone());
+        let first = connector.bounded_cell(&key);
         // A stale generation must not drop a fresh replacement.
-        let second: CachedH3SenderCell = Arc::new(tokio::sync::OnceCell::new());
-        h3_cache_insert(&connector.sender_cache, key.clone(), second.clone());
+        connector.evict_if_current(&key, &first);
+        let second = connector.bounded_cell(&key);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(!h3_cache_remove_if_current(&connector.sender_cache, &key, &first));
         connector.evict_if_current(&key, &first);
         assert!(
             connector.contains_origin(&key),
@@ -1837,6 +1842,11 @@ mod tests {
         let second = clone.direct_endpoint(addr).await.expect("reuse v4");
         assert!(std::ptr::eq(first, second));
         assert!(connector.direct_v6.get().is_none());
+        let v6: SocketAddr = "[::1]:443".parse().unwrap();
+        let first_v6 = connector.direct_endpoint(v6).await.expect("v6 endpoint");
+        let second_v6 = clone.direct_endpoint(v6).await.expect("reuse v6");
+        assert!(std::ptr::eq(first_v6, second_v6));
+        assert!(!std::ptr::eq(first, first_v6));
     }
 
     #[tokio::test]
