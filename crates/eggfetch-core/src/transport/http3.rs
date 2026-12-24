@@ -608,12 +608,12 @@ impl H3Connector {
         }
         // Capacity check and insertion must share one write lock; otherwise
         // concurrent cold origins can all pass the check before inserting.
-        if table.len() >= H3_CACHE_MAX_ENTRIES
-            && let Some(victim) = table.keys().next().cloned()
-        {
-            table.remove(&victim);
-            if let Some(ref metrics) = self.metrics {
-                metrics.record_h3_eviction();
+        if table.len() >= H3_CACHE_MAX_ENTRIES {
+            if let Some(victim) = table.keys().next().cloned() {
+                table.remove(&victim);
+                if let Some(ref metrics) = self.metrics {
+                    metrics.record_h3_eviction();
+                }
             }
         }
         let cell = Arc::new(tokio::sync::OnceCell::new());
