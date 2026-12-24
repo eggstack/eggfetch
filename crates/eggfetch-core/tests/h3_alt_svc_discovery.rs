@@ -1084,3 +1084,27 @@ async fn committed_http3_post_never_replays_via_tcp() {
     assert!(after.h3_route_attempted > before.h3_route_attempted);
     assert_eq!(after.h3_fallback_selected, before.h3_fallback_selected);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn h1_policy_discovery_is_independent_of_h2() {
+    let ca = CertAuthority::new();
+    let (cert, key) = ca.generate_server_cert(&["localhost"]);
+    let h3 = VerifiedH3Server::start(cert, key, b"h3-discovered".to_vec()).await;
+    let alt = format!("h3=\":{}\"; ma=60", h3.addr.port());
+    let h1 = HttpsAltSvcServer::start(&ca, &["localhost"], Some(alt), b"h1-cold".to_vec()).await;
+    for enabled in [false, true] {
+        let tls = TlsConfig::builder().ca_certificate_pem(&ca.cert_pem()).expect("ca").build();
+        let client = Client::builder()
+            .http_version_policy(HttpVersionPolicy::Http1Only)
+            .http3_discovery(enabled)
+            .tls_config(tls)
+            .automatic_decompression(false)
+            .build();
+        let mut first = client.get(&h1.url()).unwrap().send().await.expect("cold TCP");
+        assert_eq!(first.text().await.expect("body"), "h1-cold");
+        assert_eq!(client.transport_metrics().snapshot().h3_route_attempted, 0);
+        let mut second = client.get(&h1.url()).unwrap().send().await.expect("learned route");
+        assert_eq!(second.text().await.expect("body"), if enabled { "h3-discovered" } else { "h1-cold" });
+        assert_eq!(client.transport_metrics().snapshot().h3_route_attempted > 0, enabled);
+    }
+}

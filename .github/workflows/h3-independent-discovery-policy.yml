@@ -1,0 +1,33 @@
+name: EggFetch independent HTTP/3 discovery policy rehearsal
+on:
+  push:
+    branches: [work/h3-independent-discovery-policy]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Strict policy and actual H1-H3 discovery with and without HTTP2
+        shell: bash
+        run: |
+          set -o pipefail
+          for profile in http3 http3,http2,proxy; do
+            cargo test --locked -p eggfetch-core --features "$profile" --lib independent_discovery_preserves_strict_policies_and_tcp_alpn | tee "$RUNNER_TEMP/policy.log"
+            grep -F 'independent_discovery_preserves_strict_policies_and_tcp_alpn ... ok' "$RUNNER_TEMP/policy.log"
+            cargo test --locked -p eggfetch-core --features "$profile" --test h3_alt_svc_discovery h1_policy_discovery_is_independent_of_h2 -- --exact | tee "$RUNNER_TEMP/wire.log"
+            grep -F 'h1_policy_discovery_is_independent_of_h2 ... ok' "$RUNNER_TEMP/wire.log"
+          done
+      - name: Existing authenticated discovery, safe fallback, no replay and routed precedence
+        run: |
+          cargo test --locked -p eggfetch-core --features http3,http2,proxy --test h3_alt_svc_discovery
+          cargo test --locked -p eggfetch-core --features http3,http2,proxy --test h3_datagram_route
+      - name: Lean no-HTTP3 capability
+        run: cargo check --locked -p eggfetch-core --no-default-features --features http1

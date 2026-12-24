@@ -50,6 +50,8 @@ pub(crate) struct ClientConfig {
         reason = "stored for inspection and future request-level use"
     )]
     pub(crate) http_version_policy: HttpVersionPolicy,
+    #[cfg(feature = "http3")]
+    pub(crate) h3_discovery_enabled: bool,
 }
 
 impl std::fmt::Debug for ClientConfig {
@@ -115,6 +117,8 @@ impl Default for ClientConfig {
             #[cfg(feature = "advanced-routing")]
             uds_configured: false,
             http_version_policy: HttpVersionPolicy::default(),
+            #[cfg(feature = "http3")]
+            h3_discovery_enabled: false,
         }
     }
 }
