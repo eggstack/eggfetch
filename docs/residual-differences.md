@@ -1,13 +1,10 @@
 # Residual Differences from HTTPX 0.28.1
 
 The HTTPX 0.28.1 and httpx2 2.12.0 facades are Stage C qualified on frozen
-executable SHA `e389fcb05737a75de6b70bf482274ed9da5fa8e2` (2026-11-24, the
-compatibility-gate renewal). That renewal requalified the tree after the
-free-threaded (PEP 703) wheel work changed executable inputs, and it
-corrected the required-profile skip auditor, which had printed a FAIL line
-for an unapproved skip without changing the session exit status. The record
-is in `plans/httpx-parity-correction-status.md`, which also holds the live
-state.
+executable SHA `4807aa17d3a986ccd43b47821133c9fac01242f2` (2026-12-24).
+Full compatibility, extended, package and live security gates passed; prior
+bindings are historical. Facade qualification remains Python 3.10–3.14.
+The canonical record is in `plans/httpx-parity-correction-status.md`.
 The
 M011–M012 security correctives (H3 dial-path trust + qualification hygiene)
 passed Tier 1/2/3 and the live security preflight. Its dependency policy

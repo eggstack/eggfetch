@@ -57,7 +57,7 @@ and experimental Node.js bindings are not included in this matrix.
 | Retry policy | No | No | Yes | Yes | Yes |
 | Retry-After header | No | No | Yes | N/A | Yes |
 | HTTP/2 | No | Yes | Yes | No (CLI builds without `http2`/`http3`) | Yes |
-| HTTP/3 (experimental) | No | No | Yes | No (CLI builds without `http2`/`http3`) | Yes |
+| HTTP/3 (experimental) | No | No | Yes | Yes (stock explicit `--http3`; automatic H3 off) | Yes |
 | Cross-origin credential stripping | Automatic (host change) | Automatic (cross-origin) | Automatic | Automatic | Automatic |
 | Proxy env vars (HTTP_PROXY) | Yes | Yes | Facade Yes (`trust_env=True`); native Python Yes by default (`trust_env=True`), Rust/CLI explicit-only | CLI explicit (`--proxy`/`EGGFETCH_PROXY` only) | Explicit-only |
 | Custom transports (sync/async) | No | Yes | Facade Yes (native: N/A) | N/A | N/A |
@@ -107,15 +107,10 @@ the GIL.
 ## Qualification status
 
 The HTTPX 0.28.1 and HTTPX2 2.12.0 facades are Stage C qualified on frozen
-executable SHA `e389fcb05737a75de6b70bf482274ed9da5fa8e2` (2026-11-24),
-where the full compatibility, extended, package, and live security gates
-passed — both facades at 2082 passed / 1 skipped, identical to the 0.3.0 and
-0.4.0 figures. Earlier bindings are historical.
-
-That renewal requalified the tree after the free-threaded (PEP 703) wheel
-work changed executable inputs, and it corrected the required-profile skip
-auditor so that an unapproved skip now fails the compatibility gate instead
-of only printing a FAIL line.
+executable SHA `4807aa17d3a986ccd43b47821133c9fac01242f2` (2026-12-24),
+where full compatibility, extended, package, and live security gates passed;
+both facades passed 2082 tests with one approved skip each. Earlier bindings
+are historical. Facade qualification remains Python 3.10–3.14.
 Current evidence is in
 `plans/httpx-parity-correction-status.md`; exact facade scopes are recorded in
 `compat/httpx/0.28.1/profile.toml` and `compat/httpx2/2.12.0/profile.toml`.
