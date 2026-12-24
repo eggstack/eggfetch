@@ -63,6 +63,8 @@ jobs:
                           method = headers[b":method"]
                           path = headers[b":path"]
                           if method == b"POST":
+                              assert path == b"/commit", path
+                              print("POST headers", item.stream_id, path, "ended", item.stream_ended, flush=True)
                               self.posts[item.stream_id] = (path, bytearray())
                               continue
                           assert method == b"GET"
@@ -73,11 +75,18 @@ jobs:
                       elif isinstance(item, DataReceived) and item.stream_id in self.posts:
                           path, data = self.posts[item.stream_id]
                           data.extend(item.data)
-                          if item.stream_ended:
-                              assert data == b"exactly once", data
+                          print("POST data", item.stream_id, len(item.data), "ended", item.stream_ended, flush=True)
+                          assert b"exactly once".startswith(data), data
+                          # The operation is committed after receiving the exact
+                          # complete expected application bytes, independent of
+                          # whether aioquic reports FIN in the same event.
+                          if data == b"exactly once":
+                              del self.posts[item.stream_id]
                               h3_seen.append((b"POST", path))
                               self.close(error_code=0x102, reason_phrase="committed then closed")
                               self.transmit()
+                          elif item.stream_ended:
+                              raise AssertionError(("truncated POST body", data))
           class Hole(asyncio.DatagramProtocol):
               count = 0
               def datagram_received(self, data, addr):
@@ -134,8 +143,9 @@ jobs:
                           if mode == "candidate":
                               try:
                                   await c.post(base + "/commit", content=b"exactly once")
-                              except eggfetch.EggfetchError:
-                                  pass
+                              except eggfetch.EggfetchError as exc:
+                                  print("POST client failure", type(exc).__name__, str(exc), "TCP", tcp_seen, "H3", h3_seen, flush=True)
+                                  assert isinstance(exc, eggfetch.H3Error), (type(exc).__name__, str(exc))
                               else:
                                   raise AssertionError("committed POST unexpectedly succeeded")
                               assert h3_seen.count((b"POST", b"/commit")) == 1, h3_seen
