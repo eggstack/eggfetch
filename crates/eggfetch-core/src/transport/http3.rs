@@ -702,6 +702,8 @@ impl H3Connector {
     /// receives a fair share of the remaining budget (`remaining /
     /// addrs_left`) so a stalling candidate cannot starve later addresses;
     /// fast failures leave nearly the full budget for the next candidate.
+    /// Without a caller deadline, non-final probes get three seconds; the
+    /// final address retains the unbounded request policy.
     /// Cancellation drops the loop and aborts remaining attempts promptly.
     /// The final error preserves the connect/H3-connect taxonomy without
     /// leaking sensitive detail beyond the transport error itself.
@@ -720,6 +722,13 @@ impl H3Connector {
                 // Never hand an attempt a zero budget while time remains;
                 // the deadline check below reports exhaustion instead.
                 share
+            }).or_else(|| {
+                // An absent caller deadline is not an instruction to let a
+                // blackholed first address starve all later candidates for
+                // the full QUIC idle timeout. Bound only the intermediate
+                // address probe; the final attempt still has no request
+                // deadline and retains the configured QUIC idle policy.
+                (addrs_left > 1).then_some(Duration::from_secs(3))
             });
             if deadline.is_some_and(|d| std::time::Instant::now() >= d)
                 || remaining.is_some_and(|r| r.is_zero())
@@ -1704,6 +1713,11 @@ mod tests {
             reason = "kept async to match the integration-test fixture shape; the awaits live in the spawned task"
         )]
         async fn start(body: Vec<u8>) -> Self {
+            Self::start_at(body, "127.0.0.1:0").await
+        }
+
+        #[allow(clippy::unused_async, reason = "fixture shape; awaits live in the spawned task")]
+        async fn start_at(body: Vec<u8>, bind_addr: &str) -> Self {
             use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
             let cert_key =
                 rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("rcgen cert");
@@ -1726,7 +1740,7 @@ mod tests {
             transport.max_concurrent_bidi_streams(100u32.into());
             transport.max_concurrent_uni_streams(100u32.into());
             server_config.transport_config(Arc::new(transport));
-            let endpoint = quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap())
+            let endpoint = quinn::Endpoint::server(server_config, bind_addr.parse().unwrap())
                 .expect("bind server");
             let addr = endpoint.local_addr().expect("addr");
             let body = bytes::Bytes::from(body);
@@ -1892,6 +1906,36 @@ mod tests {
         .expect("fallback test must not hang")
         .expect("fallback to reachable address succeeds");
         assert_eq!(conn.remote_address(), server.addr);
+    }
+
+    #[tokio::test]
+    async fn mixed_family_fallback_without_caller_deadline() {
+        // Hold the losing UDP address open so packets are actually blackholed,
+        // not answered with an ICMP error. Exercise both address-family orders.
+        for (unreachable, reachable) in [
+            ("[::1]:0", "127.0.0.1:0"),
+            ("127.0.0.1:0", "[::1]:0"),
+        ] {
+            let blackhole = std::net::UdpSocket::bind(unreachable).expect("blackhole");
+            blackhole.set_nonblocking(true).expect("nonblocking");
+            let server = LocalH3Server::start_at(b"mixed-family".to_vec(), reachable).await;
+            let tls = crate::tls::TlsConfig::builder()
+                .danger_accept_invalid_certs(true)
+                .build();
+            let connector =
+                H3Connector::new(Some(tls), &PoolConfig::default()).expect("connector");
+            let addrs = [blackhole.local_addr().expect("addr"), server.addr];
+            let started = std::time::Instant::now();
+            let conn = tokio::time::timeout(
+                Duration::from_secs(8),
+                connector.connect_with_fallback(&addrs, "localhost", None, started),
+            )
+            .await
+            .expect("first-family blackhole must not consume full QUIC idle timeout")
+            .expect("reachable second address");
+            assert_eq!(conn.remote_address(), server.addr);
+            assert!(blackhole.recv_from(&mut [0u8; 2048]).expect("first family UDP").0 > 0);
+        }
     }
 
     #[tokio::test]
