@@ -21,7 +21,7 @@
 //!   subsequent request reconnects. Eviction removes only cache ownership:
 //!   in-flight streams hold their own `SendRequest` clone and the detached
 //!   driver task keeps driving until those streams complete.
-//! - Client drop releases cache ownership and the QUIC endpoint. Detached
+//! - Client drop releases cache ownership and any direct QUIC endpoints. Detached
 //!   driver tasks terminate when their connections close; in-flight response
 //!   bodies hold their QUIC streams and remain valid until consumed or
 //!   dropped.
@@ -156,7 +156,7 @@ struct CachedH3Sender {
     /// Held purely for ownership: dropping it releases the abstract endpoint,
     /// which releases the caller's [`DatagramRoute`] and aborts the two bridge
     /// worker tasks. `None` for direct generations, which share the connector's
-    /// single long-lived endpoint.
+    /// long-lived endpoint for the selected address family.
     _route_endpoint: Option<quinn::Endpoint>,
     /// Bridge handle for a caller-routed generation, used to read typed route
     /// failure evidence after the QUIC layer has already reported a symptom.
@@ -300,10 +300,11 @@ fn h3_cache_get_or_insert_default(cache: &H3SenderCache, key: String) -> CachedH
 
 #[derive(Clone)]
 pub(crate) struct H3Connector {
-    /// Shared direct QUIC endpoint. `None` when a caller-owned datagram dialer
-    /// is configured: routed generations never share a direct endpoint and
-    /// configuring a dialer must not open a direct UDP socket at all.
-    endpoint: Option<quinn::Endpoint>,
+    /// Shared direct endpoints, initialized only when a selected H3 route
+    /// actually attempts an address of that family. Caller-routed generations
+    /// never open either endpoint.
+    direct_v4: Arc<tokio::sync::OnceCell<quinn::Endpoint>>,
+    direct_v6: Arc<tokio::sync::OnceCell<quinn::Endpoint>>,
     /// Caller-owned datagram dialer, when configured.
     datagram_dialer: Option<Arc<dyn DatagramDialer>>,
     tls_config: Option<crate::tls::TlsConfig>,
@@ -533,20 +534,9 @@ impl H3Connector {
         metrics: Option<Arc<crate::transport::metrics::TransportMetrics>>,
         datagram_dialer: Option<Arc<dyn DatagramDialer>>,
     ) -> Result<Self> {
-        let endpoint = if datagram_dialer.is_some() {
-            None
-        } else {
-            let bind_addr = "0.0.0.0:0"
-                .parse()
-                .map_err(|e| Error::Connect(format!("invalid QUIC bind address: {e}")))?;
-            Some(
-                quinn::Endpoint::client(bind_addr)
-                    .map_err(|e| Error::Connect(format!("failed to create QUIC endpoint: {e}")))?,
-            )
-        };
-
         Ok(Self {
-            endpoint,
+            direct_v4: Arc::new(tokio::sync::OnceCell::new()),
+            direct_v6: Arc::new(tokio::sync::OnceCell::new()),
             datagram_dialer,
             tls_config,
             sender_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -554,6 +544,26 @@ impl H3Connector {
             max_bidi_streams: derive_max_bidi_streams(pool_config),
             metrics,
         })
+    }
+
+    async fn direct_endpoint(&self, addr: SocketAddr) -> Result<&quinn::Endpoint> {
+        if self.datagram_dialer.is_some() {
+            return Err(Error::Connect(
+                "direct QUIC disabled for routed connector".into(),
+            ));
+        }
+        let (cell, bind_addr) = if addr.is_ipv4() {
+            (&self.direct_v4, SocketAddr::from(([0, 0, 0, 0], 0)))
+        } else {
+            (&self.direct_v6, SocketAddr::from(([0u16; 8], 0)))
+        };
+        // Cache successes only. Failed allocation remains retryable, and
+        // no socket/driver is created for an unused address family.
+        cell.get_or_try_init(|| async {
+            quinn::Endpoint::client(bind_addr)
+                .map_err(|e| Error::Connect(format!("failed to create QUIC endpoint: {e}")))
+        })
+        .await
     }
 
     /// Number of cached origin entries.
@@ -656,7 +666,14 @@ impl H3Connector {
         connect_budget: Option<Duration>,
         started: std::time::Instant,
     ) -> Result<Vec<SocketAddr>> {
-        let lookup = tokio::net::lookup_host(format!("{host}:{port}"));
+        // Alt-Svc authorities store IPv6 literals without brackets; URL
+        // hosts may retain brackets. The tuple resolver accepts either
+        // family without ambiguous host:port string construction.
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let lookup = tokio::net::lookup_host((host, port));
         let addrs: Vec<SocketAddr> = match remaining_connect_budget(deadline) {
             Some(remaining) => tokio::time::timeout(remaining, lookup)
                 .await
@@ -690,7 +707,6 @@ impl H3Connector {
     /// leaking sensitive detail beyond the transport error itself.
     async fn connect_with_fallback(
         &self,
-        endpoint: &quinn::Endpoint,
         addrs: &[SocketAddr],
         host: &str,
         deadline: Option<std::time::Instant>,
@@ -712,6 +728,24 @@ impl H3Connector {
                     phase: TimeoutPhase::Connect,
                     elapsed: started.elapsed(),
                 }));
+            }
+            let allocation_started = std::time::Instant::now();
+            let endpoint = match self.direct_endpoint(*addr).await {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    last_err = Some(error);
+                    continue;
+                }
+            };
+            // Allocation may have consumed part of the fair-share budget.
+            let remaining =
+                remaining.map(|budget| budget.saturating_sub(allocation_started.elapsed()));
+            if remaining.is_some_and(|r| r.is_zero()) {
+                last_err = Some(Error::Timeout {
+                    phase: TimeoutPhase::Connect,
+                    elapsed: started.elapsed(),
+                });
+                continue;
             }
             match self
                 .connect_single(endpoint, *addr, host, remaining, started)
@@ -1162,10 +1196,6 @@ impl H3Connector {
                             )
                             .await?
                     } else {
-                        let endpoint = endpoint_self
-                            .endpoint
-                            .as_ref()
-                            .ok_or_else(|| Error::Connect("no QUIC endpoint available".into()))?;
                         let addrs = Self::resolve_addrs(
                             &resolve_host_clone,
                             resolve_port,
@@ -1175,13 +1205,7 @@ impl H3Connector {
                         )
                         .await?;
                         let quinn_conn = endpoint_self
-                            .connect_with_fallback(
-                                endpoint,
-                                &addrs,
-                                &sni_host_clone,
-                                deadline,
-                                started,
-                            )
+                            .connect_with_fallback(&addrs, &sni_host_clone, deadline, started)
                             .await?;
                         Self::establish_h3_sender(
                             quinn_conn,
@@ -1780,6 +1804,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn connector_construction_requires_no_udp_or_runtime() {
+        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
+        assert!(connector.direct_v4.get().is_none());
+        assert!(connector.direct_v6.get().is_none());
+        let clone = connector.clone();
+        assert!(Arc::ptr_eq(&connector.direct_v4, &clone.direct_v4));
+        assert!(Arc::ptr_eq(&connector.direct_v6, &clone.direct_v6));
+    }
+
+    #[tokio::test]
+    async fn direct_endpoint_reuses_only_selected_family() {
+        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
+        let addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let first = connector.direct_endpoint(addr).await.expect("v4 endpoint");
+        let clone = connector.clone();
+        let second = clone.direct_endpoint(addr).await.expect("reuse v4");
+        assert!(std::ptr::eq(first, second));
+        assert!(connector.direct_v6.get().is_none());
+    }
+
     #[tokio::test]
     async fn failed_init_does_not_poison_origin() {
         // Connect to a closed localhost UDP port: no server answers, so with
@@ -1799,12 +1844,8 @@ mod tests {
         let started = std::time::Instant::now();
         let deadline = Some(started + Duration::from_millis(300));
         let bad = vec![SocketAddr::from(([127, 0, 0, 1], closed_port))];
-        let endpoint = connector
-            .endpoint
-            .as_ref()
-            .expect("unit tests use a direct connector");
         let first = connector
-            .connect_with_fallback(endpoint, &bad, "localhost", deadline, started)
+            .connect_with_fallback(&bad, "localhost", deadline, started)
             .await;
         assert!(first.is_err(), "expected handshake failure, got {first:?}");
         // No cache entry is created by `connect_with_fallback` itself; the
@@ -1845,16 +1886,7 @@ mod tests {
         let addrs = vec![SocketAddr::from(([127, 0, 0, 1], closed_port)), server.addr];
         let conn = tokio::time::timeout(
             Duration::from_secs(20),
-            connector.connect_with_fallback(
-                connector
-                    .endpoint
-                    .as_ref()
-                    .expect("unit tests use a direct connector"),
-                &addrs,
-                "localhost",
-                deadline,
-                started,
-            ),
+            connector.connect_with_fallback(&addrs, "localhost", deadline, started),
         )
         .await
         .expect("fallback test must not hang")
@@ -1871,10 +1903,6 @@ mod tests {
         let deadline = Some(started + budget);
         let err = connector
             .connect_with_fallback(
-                connector
-                    .endpoint
-                    .as_ref()
-                    .expect("unit tests use a direct connector"),
                 std::slice::from_ref(&blackhole.addr),
                 "localhost",
                 deadline,
@@ -1900,10 +1928,6 @@ mod tests {
         // Abort well before the 30s budget: dropping the future must stop the
         // remaining attempts instead of stalling to the deadline.
         let pending = connector.connect_with_fallback(
-            connector
-                .endpoint
-                .as_ref()
-                .expect("unit tests use a direct connector"),
             std::slice::from_ref(&blackhole.addr),
             "localhost",
             deadline,
