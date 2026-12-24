@@ -1,0 +1,145 @@
+name: EggFetch IPv6 process with IPv4 socket creation denied
+on:
+  push:
+    branches: [work/h3-lifetime-rehearsal]
+    paths: [.github/workflows/h3-no-ipv4-socket-rehearsal.yml]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Build exact candidate wheel
+        run: |
+          python -m pip install 'maturin>=1.9,<2' 'aioquic==1.3.0'
+          (cd crates/eggfetch-python && maturin build --locked --release --interpreter python --out ../../candidate-wheel)
+          python -m pip install candidate-wheel/*.whl
+      - name: Build per-child IPv4 socket denial and disposable trust fixtures
+        run: |
+          set -eu
+          command -v strace
+          D="$RUNNER_TEMP/neutrality"
+          mkdir -p "$D"
+          echo "FIXTURE=$D" >> "$GITHUB_ENV"
+          cd "$D"
+          cat > denyv4.c <<'C'
+          #include <errno.h>
+          #include <stddef.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          #include <sys/prctl.h>
+          #include <sys/socket.h>
+          #include <sys/syscall.h>
+          #include <linux/filter.h>
+          #include <linux/seccomp.h>
+          int main(int argc,char**argv){
+           if(argc<2)return 2;
+           struct sock_filter f[]={
+            BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,nr)),
+            BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,__NR_socket,0,3),
+            BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,args[0])),
+            BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,AF_INET,1,0),
+            BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ALLOW),
+            BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EACCES)
+           };
+           struct sock_fprog p={.len=sizeof(f)/sizeof(f[0]),.filter=f};
+           if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)||prctl(PR_SET_SECCOMP,SECCOMP_MODE_FILTER,&p)){perror("seccomp");return 3;}
+           execvp(argv[1],argv+1);perror("exec");return 4;
+          }
+          C
+          cc -Wall -Wextra -Werror -o denyv4 denyv4.c
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Loopback neutrality CA' -addext 'basicConstraints=critical,CA:TRUE' -keyout ca.key -out ca.pem
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout leaf.key -out leaf.csr
+          printf '%s\n' 'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1' 'extendedKeyUsage=serverAuth' > leaf.ext
+          openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile leaf.ext -out leaf.pem
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout wrong.key -out wrong.csr
+          printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > wrong.ext
+          openssl x509 -req -in wrong.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile wrong.ext -out wrong.pem
+          cat > v6.py <<'PY'
+          import asyncio, ssl, os, re, errno, socket
+          for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+              try: socket.socket(socket.AF_INET,kind)
+              except OSError as exc: assert exc.errno==errno.EACCES
+              else: raise AssertionError('IPv4 socket not denied')
+          print('KERNEL IPV4 SOCKET CONTROL EACCES',flush=True)
+          from pathlib import Path
+          import eggfetch
+          from aioquic.asyncio import serve, QuicConnectionProtocol
+          from aioquic.h3.connection import H3Connection,H3_ALPN
+          from aioquic.h3.events import HeadersReceived
+          from aioquic.quic.configuration import QuicConfiguration
+          from aioquic.quic.events import ProtocolNegotiated, HandshakeCompleted, ConnectionTerminated
+          D=Path(os.environ["FIXTURE"])
+          h3_seen=[];tcp_seen=[]
+          class Peer(QuicConnectionProtocol):
+              h3=None
+              def quic_event_received(self,event):
+                  if isinstance(event,(ProtocolNegotiated,HandshakeCompleted,ConnectionTerminated)):
+                      print('V6 PEER',type(event).__name__,repr(event),flush=True)
+                  if isinstance(event,ProtocolNegotiated):
+                      assert event.alpn_protocol=="h3"
+                      self.h3=H3Connection(self._quic)
+                  if self.h3:
+                      for e in self.h3.handle_event(event):
+                          if isinstance(e,HeadersReceived):
+                              h=dict(e.headers)
+                              assert h[b":method"]==b"GET"
+                              h3_seen.append(h[b":path"])
+                              self.h3.send_headers(e.stream_id,[(b":status",b"200"),(b"content-length",b"2")])
+                              self.h3.send_data(e.stream_id,b"h3",end_stream=True);self.transmit()
+          async def main():
+              conf=QuicConfiguration(is_client=False,alpn_protocols=H3_ALPN)
+              conf.load_cert_chain(str(D/"leaf.pem"),str(D/"leaf.key"))
+              peer=await serve("::1",0,configuration=conf,create_protocol=Peer)
+              port=peer._transport.get_extra_info("sockname")[1]
+              tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(D/"leaf.pem",D/"leaf.key")
+              async def origin(r,w):
+                  try:
+                      raw=await r.readuntil(b"\r\n\r\n")
+                      method,path,v=raw.split(b"\r\n")[0].split(); assert method==b"GET" and v==b"HTTP/1.1"
+                      tcp_seen.append(path)
+                      w.write(f'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\nAlt-Svc: h3="[::1]:{port}"; ma=60\r\n\r\nh1'.encode());await w.drain()
+                  finally:
+                      w.close();await w.wait_closed()
+              tcp=await asyncio.start_server(origin,"::1",0,ssl=tls)
+              base=f"https://[::1]:{tcp.sockets[0].getsockname()[1]}"
+              badconf=QuicConfiguration(is_client=False,alpn_protocols=H3_ALPN)
+              badconf.load_cert_chain(str(D/"wrong.pem"),str(D/"wrong.key"))
+              badpeer=await serve("::1",0,configuration=badconf,create_protocol=Peer)
+              badport=badpeer._transport.get_extra_info("sockname")[1]
+              try:
+                  async with eggfetch.AsyncClient(http3=True,verify=str(D/"ca.pem"),trust_env=False,timeout=8) as c:
+                      r=await c.get(f"https://[::1]:{port}/strict");print("V6 STRICT",r.http_version,r.text,flush=True);assert (r.http_version,r.text)==("HTTP/3","h3")
+                      try:
+                          await c.get(f"https://[::1]:{badport}/wrong-san")
+                      except eggfetch.EggfetchError as e:
+                          print("V6 WRONG SAN",type(e).__name__,str(e),flush=True)
+                          assert re.search(r'not[ _-]?valid[ _-]?for[ _-]?name|does not match|certificate.*(?:hostname|name mismatch)|notvalidforname',str(e),re.I),str(e)
+                      else: raise AssertionError("IPv6 origin accepted DNS-only leaf")
+                  async with eggfetch.AsyncClient(verify=str(D/"ca.pem"),trust_env=False,timeout=8) as c:
+                      r=await c.get(base+"/cold");print("V6 COLD",r.http_version,r.text,r.headers,flush=True);assert (r.http_version,r.text)==("HTTP/1.1","h1")
+                      r=await c.get(base+"/learned");print("V6 LEARNED",r.http_version,r.text,tcp_seen,h3_seen,flush=True);assert (r.http_version,r.text)==("HTTP/3","h3")
+                  assert tcp_seen==[b"/cold"] and h3_seen==[b"/strict",b"/learned"],(tcp_seen,h3_seen)
+                  print("V6 WIRE PASS",tcp_seen,h3_seen,flush=True)
+              finally:
+                  tcp.close();await tcp.wait_closed();peer.close();badpeer.close()
+          asyncio.run(main())
+          PY
+      - name: Witness actual IPv6-only socket use inside disposable filtered process
+        run: |
+          strace -f -e trace=socket -o "$FIXTURE/v6.trace" "$FIXTURE/denyv4" python -I "$FIXTURE/v6.py"
+          grep -E 'socket\(AF_INET, SOCK_(DGRAM|STREAM).*EACCES' "$FIXTURE/v6.trace"
+          if grep -E 'socket\(AF_INET,.* = [0-9]+' "$FIXTURE/v6.trace"; then exit 1; fi
+          grep -E 'socket\(AF_INET6, SOCK_DGRAM.* = [0-9]+' "$FIXTURE/v6.trace"
+          echo "IPV4 SOCKET DENIAL PROCESS PASS (not IPv6-only network namespace)"
