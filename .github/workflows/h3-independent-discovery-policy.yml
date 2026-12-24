@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          for profile in http3 http3,http2,proxy; do
+          for profile in http3,proxy http3,http2,proxy; do
             cargo test --locked -p eggfetch-core --features "$profile" --lib independent_discovery_preserves_strict_policies_and_tcp_alpn | tee "$RUNNER_TEMP/policy.log"
             grep -F 'independent_discovery_preserves_strict_policies_and_tcp_alpn ... ok' "$RUNNER_TEMP/policy.log"
             cargo test --locked -p eggfetch-core --features "$profile" --test h3_alt_svc_discovery h1_policy_discovery_is_independent_of_h2 -- --exact | tee "$RUNNER_TEMP/wire.log"
