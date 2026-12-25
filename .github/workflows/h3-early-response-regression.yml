@@ -1,0 +1,27 @@
+name: EggFetch early response negative and lint
+on:
+  push:
+    branches: [work/h3-early-response-repair]
+    paths: [.github/workflows/h3-early-response-regression.yml]
+permissions:
+  contents: read
+jobs:
+  lint-and-negative:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a0ced54bc82bb949f4d8a2ef16a8997e040175df
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+          components: rustfmt, clippy
+      - name: Format and lint exact source
+        run: |
+          test "$(git rev-parse HEAD)" = "a0ced54bc82bb949f4d8a2ef16a8997e040175df"
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: No response is committed failure
+        run: cargo test --locked -p eggfetch-core --features http3,http2,proxy --lib no_error_stop_without_response_is_committed_failure -- --nocapture
