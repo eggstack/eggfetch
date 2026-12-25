@@ -24,6 +24,16 @@ async fn independent_quicgo_wire() {
  let body=RequestBody::from_stream(stream::iter((0..32).map(|_|Ok(Bytes::from(vec![0x33;1024])))),Some(32768));
  let mut r=strict.post(&u(&udp,"/upload")).unwrap().body(body).send().await.unwrap();
  assert_eq!(r.version(),http::Version::HTTP_3);assert_eq!(r.text().await.unwrap(),"received");
+ // Delay request-body EOF until after the peer has had time to send its
+ // complete early response and STOP_SENDING. The producer emits no DATA.
+ let delayed_empty=|| RequestBody::from_stream(stream::once(async {
+     tokio::time::sleep(Duration::from_millis(700)).await;
+ }).filter_map(|()| async {None::<Result<Bytes,eggfetch_core::Error>>}),None);
+ let mut r=strict.post(&u(&udp,"/early")).unwrap().body(delayed_empty()).send().await.unwrap();
+ assert_eq!(r.version(),http::Version::HTTP_3);assert_eq!(r.status().as_u16(),413);
+ assert_eq!(r.text().await.unwrap(),"declined");
+ let err=strict.post(&u(&udp,"/early-abort")).unwrap().body(delayed_empty()).send().await.expect_err("peer abort without response must fail");
+ assert!(format!("{err:?}").contains("H3_INTERNAL_ERROR"),"{err:?}");
  let mut r=auto.get(&u(&tcp,"/stream")).unwrap().send().await.unwrap();
  assert_eq!(r.version(),http::Version::HTTP_3);
  assert!(r.trailers().is_none());

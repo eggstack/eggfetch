@@ -1345,14 +1345,25 @@ impl H3Connector {
             return Err(map_err(with_route_evidence(e), true, false));
         }
 
-        // Signal end of request body (post-commit).
-        if let Err(err) = request_stream.finish().await {
-            self.evict_if_current(&cache_key, &cell);
-            return Err(map_err(
-                with_route_evidence(Error::H3Protocol(format!("finish stream: {err}"))),
-                true,
-                false,
-            ));
+        // Signal end of request body (post-commit). RFC 9114 §4.1 permits
+        // a server to send a complete response before the request FIN and
+        // then stop the request side with H3_NO_ERROR. Only that typed
+        // remote stream termination permits reading the response; it is
+        // not itself success, and never permits retry or fallback.
+        match request_stream.finish().await {
+            Ok(())
+            | Err(h3::error::StreamError::RemoteTerminate {
+                code: h3::error::Code::H3_NO_ERROR,
+                ..
+            }) => {}
+            Err(err) => {
+                self.evict_if_current(&cache_key, &cell);
+                return Err(map_err(
+                    with_route_evidence(Error::H3Protocol(format!("finish stream: {err}"))),
+                    true,
+                    false,
+                ));
+            }
         }
 
         // Receive response headers (post-commit: request was delivered).
