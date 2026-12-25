@@ -47,7 +47,7 @@ jobs:
            if(argc<2)return 2;
            struct sock_filter f[]={
             BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,nr)),
-            BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,__NR_socket,0,3),
+            BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,__NR_socket,0,2),
             BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(struct seccomp_data,args[0])),
             BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,AF_INET,1,0),
             BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ALLOW),
@@ -67,7 +67,9 @@ jobs:
           printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > wrong.ext
           openssl x509 -req -in wrong.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile wrong.ext -out wrong.pem
           cat > v6.py <<'PY'
+          print('PYTHON STARTED',flush=True)
           import asyncio, ssl, os, re, errno, socket
+          print('STDLIB IMPORTED',flush=True)
           for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
               try: socket.socket(socket.AF_INET,kind)
               except OSError as exc: assert exc.errno==errno.EACCES
@@ -75,11 +77,13 @@ jobs:
           print('KERNEL IPV4 SOCKET CONTROL EACCES',flush=True)
           from pathlib import Path
           import eggfetch
+          print('EGGFETCH IMPORTED',flush=True)
           from aioquic.asyncio import serve, QuicConnectionProtocol
           from aioquic.h3.connection import H3Connection,H3_ALPN
           from aioquic.h3.events import HeadersReceived
           from aioquic.quic.configuration import QuicConfiguration
           from aioquic.quic.events import ProtocolNegotiated, HandshakeCompleted, ConnectionTerminated
+          print('AIOQUIC IMPORTED',flush=True)
           D=Path(os.environ["FIXTURE"])
           h3_seen=[];tcp_seen=[]
           class Peer(QuicConnectionProtocol):
@@ -138,7 +142,10 @@ jobs:
           PY
       - name: Witness actual IPv6-only socket use inside disposable filtered process
         run: |
-          strace -f -e trace=socket -o "$FIXTURE/v6.trace" "$FIXTURE/denyv4" python -I "$FIXTURE/v6.py"
+          if ! strace -f -e trace=socket -o "$FIXTURE/v6.trace" "$FIXTURE/denyv4" python -I -X faulthandler -u "$FIXTURE/v6.py"; then
+            cat "$FIXTURE/v6.trace"
+            exit 1
+          fi
           grep -E 'socket\(AF_INET, SOCK_(DGRAM|STREAM).*EACCES' "$FIXTURE/v6.trace"
           if grep -E 'socket\(AF_INET,.* = [0-9]+' "$FIXTURE/v6.trace"; then exit 1; fi
           grep -E 'socket\(AF_INET6, SOCK_DGRAM.* = [0-9]+' "$FIXTURE/v6.trace"
