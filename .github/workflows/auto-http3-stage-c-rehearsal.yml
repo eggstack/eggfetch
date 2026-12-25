@@ -1,0 +1,99 @@
+name: EggFetch frozen automatic HTTP3 Stage C
+on:
+  push:
+    branches: [work/h3-auto-stage-c-rehearsal]
+    paths: [.github/workflows/auto-http3-stage-c-rehearsal.yml]
+permissions:
+  contents: read
+jobs:
+  extended:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 764eca34da386d285fd60d67f075dd009dda6167
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm frozen executable and lock
+        run: |
+          test "$(git rev-parse HEAD)" = 764eca34da386d285fd60d67f075dd009dda6167
+          test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+          components: rustfmt, clippy
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.14"
+      - name: Install pinned test dependencies
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          rustup toolchain install nightly-2026-05-07 --profile minimal
+          cargo install cargo-public-api --version 0.52.0 --locked
+          cargo install cargo-semver-checks --version 0.49.0 --locked
+          git cat-file -e 05f14f442dba697d7c140ead552e87f126ceac6b^{commit}
+          cargo-public-api --version
+          cargo-semver-checks --version
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install -r scripts/ci-requirements.txt -r scripts/release-requirements.txt -r compat/httpx/0.28.1/requirements.txt -r compat/httpx2/2.12.0/requirements.txt
+      - name: Build downstream qualification artifacts
+        run: |
+          source .venv/bin/activate
+          python -m pip install 'build==1.3.0'
+          python scripts/build_downstream_artifact.py
+      - name: Run complete Tier 2 (includes Tier 1)
+        run: |
+          source .venv/bin/activate
+          ./scripts/check.sh extended
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 764eca34da386d285fd60d67f075dd009dda6167
+          persist-credentials: false
+      - name: Confirm frozen executable and lock
+        run: |
+          test "$(git rev-parse HEAD)" = 764eca34da386d285fd60d67f075dd009dda6167
+          test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Run release security preflight
+        run: |
+          cargo install cargo-deny --version 0.19.0 --locked
+          cargo install cargo-audit --version 0.22.2 --locked
+          ./scripts/check_security.sh
+  required-facades:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 764eca34da386d285fd60d67f075dd009dda6167
+          persist-credentials: false
+      - name: Confirm frozen executable and lock
+        run: |
+          test "$(git rev-parse HEAD)" = 764eca34da386d285fd60d67f075dd009dda6167
+          test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.14"
+      - name: Build and install ordinary wheel
+        run: |
+          python -m pip install -r scripts/ci-requirements.txt
+          python -m pip install -r compat/httpx/0.28.1/requirements.txt -r compat/httpx2/2.12.0/requirements.txt
+          maturin build --locked --release -m crates/eggfetch-python/Cargo.toml --out "${RUNNER_TEMP}/eggfetch-wheel"
+          python -m pip install "${RUNNER_TEMP}/eggfetch-wheel/"*.whl
+      - name: Run both mandatory versioned suites without permitting unapproved skips
+        run: |
+          for profile in httpx/0.28.1 httpx2/2.12.0; do
+            EGGFETCH_COMPAT_PROFILE="$profile" EGGFETCH_COMPAT_REQUIRED=1 \
+              python -m pytest crates/eggfetch-python/tests/compat/ -v --strict-markers
+          done
