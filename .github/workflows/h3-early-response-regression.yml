@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: a0ced54bc82bb949f4d8a2ef16a8997e040175df
+          ref: 29a539df03cf3e6b7b3944d2318faad46d510043
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
@@ -20,8 +20,10 @@ jobs:
           components: rustfmt, clippy
       - name: Format and lint exact source
         run: |
-          test "$(git rev-parse HEAD)" = "a0ced54bc82bb949f4d8a2ef16a8997e040175df"
+          test "$(git rev-parse HEAD)" = "29a539df03cf3e6b7b3944d2318faad46d510043"
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - name: No response is committed failure
-        run: cargo test --locked -p eggfetch-core --features http3,http2,proxy --lib no_error_stop_without_response_is_committed_failure -- --nocapture
+      - name: No response and producer errors are committed failures
+        run: |
+          cargo test --locked -p eggfetch-core --features http3,http2,proxy --lib no_error_stop_without_response_is_committed_failure -- --nocapture
+          cargo test --locked -p eggfetch-core --features http3,http2,proxy --lib body_producer_error_is_not_a_peer_stop -- --nocapture
