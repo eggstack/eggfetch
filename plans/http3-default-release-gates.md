@@ -67,3 +67,18 @@ these staged results alone.
 ### Reviewed candidate input freeze
 
 The consolidated qualification passed on [c9660b85](https://github.com/eggstack/eggfetch/actions/runs/51734765070) (all three Linux jobs). The pinned [Rust API oracle](https://github.com/eggstack/eggfetch/actions/runs/51734604030) passed all eight profiles and 223 semver checks (30 skipped), with only the reviewed additive builder method in the eight snapshots. These exact snapshots are integrated without the temporary diagnostic workflow. The executable source is unchanged from f3852297259f6a0adf000a2255a38eae8360c125; Cargo.lock Git blob is 505cf88bd0a604f53ae1d9517dc6e88fc0c51945, identical to main at 01ee6e4add90a956e2b442476984784a043fd9a7. The combined commit must still pass ordinary CI and full frozen release artifact qualification; the true IPv6-only network gate remains outstanding.
+
+### Corrective re-freeze
+
+The first combined candidate `764eca34da386d285fd60d67f075dd009dda6167` passed
+all three consolidated Linux jobs, but failed ordinary formatting and a pinned
+reference SOCKS HTTPS test whose relay attempted to parse TLS ciphertext as
+ASCII HTTP. The corrective candidate incorporates the reviewed formatting and
+private lint fixes from `90882b1e251b03bd759ae6afdcba528830315dcc` (ordinary
+Tier 1 and focused core/lifetime [passed](https://github.com/eggstack/eggfetch/actions/runs/51758710918))
+and the test-only binary-safe SOCKS fixture from
+`04d727f0c938b964ab14b41ed28d7a8692702271` (both mandatory profile SOCKS modules,
+13 tests each, [passed](https://github.com/eggstack/eggfetch/actions/runs/51758061155)).
+The Cargo.lock blob is unchanged. Prior runs remain historical evidence; all
+final qualification must bind to the corrected candidate. True IPv6-only
+network qualification is still outstanding.

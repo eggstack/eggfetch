@@ -1291,19 +1291,24 @@ impl ClientBuilder {
             ))
         };
         #[cfg(feature = "http3")]
-        let h3_discovery_enabled = matches!(self.http_version_policy, HttpVersionPolicy::Auto { allow_http3: true })
-            || (self.http3_discovery && matches!(self.http_version_policy, HttpVersionPolicy::Http1Only | HttpVersionPolicy::Auto { .. }));
+        let h3_discovery_enabled = matches!(
+            self.http_version_policy,
+            HttpVersionPolicy::Auto { allow_http3: true }
+        ) || (self.http3_discovery
+            && matches!(
+                self.http_version_policy,
+                HttpVersionPolicy::Http1Only | HttpVersionPolicy::Auto { .. }
+            ));
         #[cfg(not(feature = "http3"))]
         let _ = self.http3_discovery;
         #[cfg(feature = "http3")]
         let h3_connector = if enabler.use_http3() || h3_discovery_enabled {
-            crate::transport::http3::H3Connector::with_datagram_route(
+            Some(crate::transport::http3::H3Connector::with_datagram_route(
                 self.tls_config.clone(),
                 &pool_config,
                 Some(transport_metrics.clone()),
                 self.datagram_dialer.clone(),
-            )
-            .ok()
+            ))
         } else {
             None
         };
@@ -1460,7 +1465,11 @@ impl ClientBuilder {
             uds_configured: self.uds_path.is_some(),
             http_version_policy: self.http_version_policy,
             #[cfg(feature = "http3")]
-            h3_discovery_enabled,
+            h3_discovery_enabled: if h3_discovery_enabled {
+                config::H3Discovery::Enabled
+            } else {
+                config::H3Discovery::Disabled
+            },
         };
 
         let pool = Pool::new(pool_config);
@@ -1813,11 +1822,15 @@ mod tests {
             (HttpVersionPolicy::Http3Only, true, true),
             (HttpVersionPolicy::Auto { allow_http3: true }, false, true),
         ] {
-            let client = Client::builder().http_version_policy(policy).http3_discovery(discover).build();
+            let client = Client::builder()
+                .http_version_policy(policy)
+                .http3_discovery(discover)
+                .build();
             assert_eq!(client.inner.config.http_version_policy, policy);
             assert_eq!(client.inner.h3_connector.is_some(), has_h3);
             if policy == HttpVersionPolicy::Http1Only {
-                let enabler = HttpVersionPolicyEnabler::from_policy(client.inner.config.http_version_policy);
+                let enabler =
+                    HttpVersionPolicyEnabler::from_policy(client.inner.config.http_version_policy);
                 assert!(enabler.enable_http1());
                 assert!(!enabler.enable_http2());
             }

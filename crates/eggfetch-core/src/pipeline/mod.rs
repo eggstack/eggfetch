@@ -284,8 +284,15 @@ pub(crate) async fn send_single_request(
         }
     }
     #[cfg(feature = "http3")]
-    let (use_h3, h3_alt) =
-        h3_dispatch::decide_h3_use(inner, &url, has_uds, has_proxy, has_sni, has_custom, has_direct_no_proxy);
+    let (use_h3, h3_alt) = h3_dispatch::decide_h3_use(
+        inner,
+        &url,
+        has_uds,
+        has_proxy,
+        has_sni,
+        has_custom,
+        has_direct_no_proxy,
+    );
     #[cfg(not(feature = "http3"))]
     let use_h3 = false;
     let route = route::select_route(

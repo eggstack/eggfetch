@@ -160,7 +160,7 @@ pub(super) fn decide_h3_use(
     use crate::HttpVersionPolicy;
     match inner.config.http_version_policy {
         HttpVersionPolicy::Http3Only => (true, None),
-        _ if inner.config.h3_discovery_enabled => {
+        _ if inner.config.h3_discovery_enabled.is_enabled() => {
             // Only HTTPS origins can be discovered; plaintext never
             // learns and never routes H3. Earlier routes (UDS/proxy/SNI)
             // already win via route selection, so discovery here only
