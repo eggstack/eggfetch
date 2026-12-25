@@ -1244,6 +1244,8 @@ class Client:
                     kwargs["proxy"] = _convert_proxy(self._proxy)
             kwargs["http1"] = self._http1
             kwargs["http2"] = self._http2
+            # Preserve the frozen HTTPX (and inherited HTTPX2) TCP policy.
+            kwargs["http3"] = False
             # The facade is HTTPX-shaped: it must use HTTPX 0.28.1's
             # `NO_PROXY` rules and normalize `socks5://` to `socks5h://`.
             # The native `eggfetch` surface keeps native semantics by
@@ -1982,6 +1984,8 @@ class AsyncClient:
                     kwargs["proxy"] = _convert_proxy(self._proxy)
             kwargs["http1"] = self._http1
             kwargs["http2"] = self._http2
+            # Preserve the frozen HTTPX (and inherited HTTPX2) TCP policy.
+            kwargs["http3"] = False
             # The facade is HTTPX-shaped: it must use HTTPX 0.28.1's
             # `NO_PROXY` rules and normalize `socks5://` to `socks5h://`.
             # The native `eggfetch` surface keeps native semantics by

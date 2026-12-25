@@ -19,3 +19,107 @@ Decision baseline: `164c6b8068acb2ca7a04d04f865050d20c87c074`. This checklist re
 Existing CI: [explicit artifacts](https://github.com/eggstack/eggfetch/actions/runs/50705195376), [loopback lifecycle](https://github.com/eggstack/eggfetch/actions/runs/50705195390), [stock hybrid TLS](https://github.com/eggstack/eggfetch/actions/runs/50705195196). These are baseline evidence, not a pass for a changed default. The added loopback CI cases qualify explicit Auto policy and are not tests of the packaged defaults.
 
 References: [HTTP/3 connection management](https://www.rfc-editor.org/rfc/rfc9114.html#section-3), [Alt-Svc host authentication](https://www.rfc-editor.org/rfc/rfc7838.html#section-2.1).
+
+## Candidate evidence (Dec 25, 2026)
+
+The isolated candidate adds lazy per-family UDP endpoints, atomic bounded cache
+ownership, safe mixed-family address probing and native Python learned Alt-Svc.
+Rust callers retain their existing default; opt in on `ClientBuilder` with
+`http3_discovery(true)`. Native Python omission of all protocol options selects
+H1 plus learned H3. Set `http3=False` (optionally with `http2=True`) to opt out
+without changing the requested TCP policy; `http3=True` remains strict H3.
+Explicit protocol options, HTTPX/HTTPX2 facade defaults, and the cold one-shot
+CLI behavior are unchanged. No cross-invocation Alt-Svc persistence.
+
+The following are successful **staged Linux** runs, not final-release evidence:
+
+- [Lazy family and authenticated routing](https://github.com/eggstack/eggfetch/actions/runs/51549369558)
+- [Mixed family and installed explicit Auto](https://github.com/eggstack/eggfetch/actions/runs/51581696306)
+- [Bounded cache under cold churn](https://github.com/eggstack/eggfetch/actions/runs/51609331039)
+- [Independent discovery policy with and without H2](https://github.com/eggstack/eggfetch/actions/runs/51638743430)
+- [Installed native omission/opt-out and frozen facade wire behavior](https://github.com/eggstack/eggfetch/actions/runs/51640676129)
+- [Independent quic-go streaming, trailers and cancellation](https://github.com/eggstack/eggfetch/actions/runs/51664681682)
+- [UDP socket denial, authenticated CONNECT and IPv6 loopback](https://github.com/eggstack/eggfetch/actions/runs/51666594224)
+- [Transient-client lifetime and resource reclamation](https://github.com/eggstack/eggfetch/actions/runs/51689052166)
+- [IPv6 strict/learned H3 with kernel-denied IPv4 socket creation](https://github.com/eggstack/eggfetch/actions/runs/51712098429)
+
+The last gate is process-level, not a true IPv6-only network test. The
+unprivileged namespace was unavailable on the Linux CI runner; the retained
+namespace probe explicitly reports that gap and exercises ordinary IPv6 loopback
+instead. Resource reclamation measures cache ownership, transient socket/task
+counts and peer connections, not a universal bound on active connections.
+
+The consolidated non-publishing workflow `.github/workflows/http3-auto-qualification.yml`
+runs one set of Linux core tests, one installed native/CLI build with independent
+aioquic and network denial fixtures, and independent quic-go interoperability.
+Its scripts under `scripts/h3-qualification/` retain the wire assertions and
+private CA setup from the rehearsals. Process measurement and quic-go tests use
+temporary isolated Rust integration test targets and remove them after execution.
+
+**Still required:** successful consolidated exact candidate gate; reviewed
+eight-profile Rust API oracle snapshot update and semver; freeze final
+source/lockfile; advertised target installed tests; full wheel/sdist rehearsal
+and renewed Stage C HTTPX/HTTPX2 compatibility evidence, security and ordinary
+CI. A true IPv6-only network remains unqualified until actually tested or an
+explicit support decision is recorded. No merge/publication follows from
+these staged results alone.
+
+### Reviewed candidate input freeze
+
+The consolidated qualification passed on [c9660b85](https://github.com/eggstack/eggfetch/actions/runs/51734765070) (all three Linux jobs). The pinned [Rust API oracle](https://github.com/eggstack/eggfetch/actions/runs/51734604030) passed all eight profiles and 223 semver checks (30 skipped), with only the reviewed additive builder method in the eight snapshots. These exact snapshots are integrated without the temporary diagnostic workflow. The executable source is unchanged from f3852297259f6a0adf000a2255a38eae8360c125; Cargo.lock Git blob is 505cf88bd0a604f53ae1d9517dc6e88fc0c51945, identical to main at 01ee6e4add90a956e2b442476984784a043fd9a7. The combined commit must still pass ordinary CI and full frozen release artifact qualification; the true IPv6-only network gate remains outstanding.
+
+### Corrective re-freeze
+
+The first combined candidate `764eca34da386d285fd60d67f075dd009dda6167` passed
+all three consolidated Linux jobs, but failed ordinary formatting and a pinned
+reference SOCKS HTTPS test whose relay attempted to parse TLS ciphertext as
+ASCII HTTP. The corrective candidate incorporates the reviewed formatting and
+private lint fixes from `90882b1e251b03bd759ae6afdcba528830315dcc` (ordinary
+Tier 1 and focused core/lifetime [passed](https://github.com/eggstack/eggfetch/actions/runs/51758710918))
+and the test-only binary-safe SOCKS fixture from
+`04d727f0c938b964ab14b41ed28d7a8692702271` (both mandatory profile SOCKS modules,
+13 tests each, [passed](https://github.com/eggstack/eggfetch/actions/runs/51758061155)).
+The Cargo.lock blob is unchanged. Prior runs remain historical evidence; all
+final qualification must bind to the corrected candidate. True IPv6-only
+network qualification is still outstanding.
+
+### Early-response correction
+
+The exact corrective freeze `1eeaac925eb4c01042cb99639db1530e43c69fcc`
+passed ordinary and Stage C checks but exposed a real peer STOP_SENDING
+H3_NO_ERROR race in the independent quic-go strict request. As permitted by
+[RFC 9114 §4.1](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1),
+only a typed remote H3_NO_ERROR during DATA or FIN allows receipt of the
+actual response; no response, other reset codes, and producer errors remain
+failures after commit, never permitting fallback or replay. The producer
+ceases polling immediately when a DATA send detects that stop. This is not a
+promise to receive an early response while the producer is indefinitely
+stalled before its next DATA send. Reviewed source `29a539df03cf3e6b7b3944d2318faad46d510043`
+passed the three [consolidated gates](https://github.com/eggstack/eggfetch/actions/runs/51781189194)
+and [format, Clippy and committed negative regressions](https://github.com/eggstack/eggfetch/actions/runs/51781205992).
+The independent peer observed each FIN/DATA early-response and abort request
+once, with valid response status/body and retained normal upload/stream/cancel
+coverage. Cargo.lock is unchanged; all exact final release gates require
+requalification on the new freeze. Prior partial artifacts are historical.
+True IPv6-only network qualification remains outstanding.
+
+### Windows installed fixture correction
+
+The release artifact and executable freeze remains
+`bba1046f6d6d362a8cb0f162798cc63a237f232c` (unchanged Cargo.lock).
+Three Windows installed-platform attempts had completed the opt-out wire
+assertions but hung during Python Proactor SSL fixture shutdown. The
+[corrective Windows rehearsal](https://github.com/eggstack/eggfetch/actions/runs/51803530604)
+built and installed that exact frozen source and applied only the reviewed
+fixture cleanup. The stock CLI and sync/async strict HTTP/3 checks passed;
+wrong trust was refused. Opt-out and facade requests stayed HTTP/1.1 with
+zero UDP attempts and 16 closed TCP handlers. Omitted native options learned
+HTTP/3, the committed POST occurred once with no TCP replay, and three UDP
+blackhole datagrams preceded TCP recovery. All four candidate TCP handlers
+and the event loop closed cleanly.
+
+This follow-up integrates the identical fixture-only cleanup, retaining
+owned tasks and bounded shutdown; runtime source, manifests, lockfile and
+package build configuration are unchanged. Artifact provenance remains the
+frozen commit above, not this fixture/documentation revision. A true
+IPv6-only network and remaining macOS release evidence are still outstanding.

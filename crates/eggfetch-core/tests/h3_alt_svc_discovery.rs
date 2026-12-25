@@ -227,6 +227,16 @@ impl VerifiedH3Server {
         body: Vec<u8>,
         close_after_post: bool,
     ) -> Self {
+        Self::start_at(cert_der, key_der, body, close_after_post, "127.0.0.1:0").await
+    }
+
+    async fn start_at(
+        cert_der: CertificateDer<'static>,
+        key_der: PrivateKeyDer<'static>,
+        body: Vec<u8>,
+        close_after_post: bool,
+        bind_addr: &str,
+    ) -> Self {
         // Yield once so the async fixture actually awaits (silences
         // `unused_async` without changing behavior).
         tokio::task::yield_now().await;
@@ -247,7 +257,7 @@ impl VerifiedH3Server {
         transport.max_concurrent_uni_streams(100u32.into());
         server_config.transport_config(Arc::new(transport));
         let endpoint =
-            quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).expect("bind");
+            quinn::Endpoint::server(server_config, bind_addr.parse().unwrap()).expect("bind");
         let addr = endpoint.local_addr().expect("addr");
         let body = bytes::Bytes::from(body);
         let (tx, mut rx) = watch::channel(false);
@@ -611,6 +621,24 @@ async fn discovery_uses_cached_h3_on_subsequent_request() {
     let snap2 = client.transport_metrics().snapshot();
     assert!(snap2.h3_route_attempted > snap1.h3_route_attempted);
     assert_eq!(body2, "h3-body", "second request must use discovered H3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticated_ipv6_alternative_uses_h3() {
+    let ca = CertAuthority::new();
+    let (h3_cert, h3_key) = ca.generate_server_cert(&["localhost"]);
+    let h3 = VerifiedH3Server::start_at(h3_cert, h3_key, b"h3-v6".to_vec(), false, "[::1]:0").await;
+    let alt_value = format!("h3=\"[::1]:{}\"; ma=60", h3.addr.port());
+    let h1 =
+        HttpsAltSvcServer::start(&ca, &["localhost"], Some(alt_value), b"h1-body".to_vec()).await;
+    let client = verified_client(&ca);
+    let mut first = client.get(&h1.url()).unwrap().send().await.expect("H1");
+    assert_eq!(first.text().await.expect("body"), "h1-body");
+    let before = client.transport_metrics().snapshot();
+    assert_eq!(before.h3_route_attempted, 0);
+    let mut second = client.get(&h1.url()).unwrap().send().await.expect("H3");
+    assert_eq!(second.text().await.expect("body"), "h3-v6");
+    assert!(client.transport_metrics().snapshot().h3_route_attempted > 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1048,4 +1076,47 @@ async fn committed_http3_post_never_replays_via_tcp() {
     assert_eq!(h1.post_requests.load(Ordering::SeqCst), 0);
     assert!(after.h3_route_attempted > before.h3_route_attempted);
     assert_eq!(after.h3_fallback_selected, before.h3_fallback_selected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn h1_policy_discovery_is_independent_of_h2() {
+    let ca = CertAuthority::new();
+    let (cert, key) = ca.generate_server_cert(&["localhost"]);
+    let h3 = VerifiedH3Server::start(cert, key, b"h3-discovered".to_vec()).await;
+    let alt = format!("h3=\":{}\"; ma=60", h3.addr.port());
+    let h1 = HttpsAltSvcServer::start(&ca, &["localhost"], Some(alt), b"h1-cold".to_vec()).await;
+    for enabled in [false, true] {
+        let tls = TlsConfig::builder()
+            .ca_certificate_pem(&ca.cert_pem())
+            .expect("ca")
+            .build();
+        let client = Client::builder()
+            .http_version_policy(HttpVersionPolicy::Http1Only)
+            .http3_discovery(enabled)
+            .tls_config(tls)
+            .automatic_decompression(false)
+            .build();
+        let mut first = client
+            .get(&h1.url())
+            .unwrap()
+            .send()
+            .await
+            .expect("cold TCP");
+        assert_eq!(first.text().await.expect("body"), "h1-cold");
+        assert_eq!(client.transport_metrics().snapshot().h3_route_attempted, 0);
+        let mut second = client
+            .get(&h1.url())
+            .unwrap()
+            .send()
+            .await
+            .expect("learned route");
+        assert_eq!(
+            second.text().await.expect("body"),
+            if enabled { "h3-discovered" } else { "h1-cold" }
+        );
+        assert_eq!(
+            client.transport_metrics().snapshot().h3_route_attempted > 0,
+            enabled
+        );
+    }
 }

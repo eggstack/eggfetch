@@ -21,7 +21,7 @@
 //!   subsequent request reconnects. Eviction removes only cache ownership:
 //!   in-flight streams hold their own `SendRequest` clone and the detached
 //!   driver task keeps driving until those streams complete.
-//! - Client drop releases cache ownership and the QUIC endpoint. Detached
+//! - Client drop releases cache ownership and any direct QUIC endpoints. Detached
 //!   driver tasks terminate when their connections close; in-flight response
 //!   bodies hold their QUIC streams and remain valid until consumed or
 //!   dropped.
@@ -156,7 +156,7 @@ struct CachedH3Sender {
     /// Held purely for ownership: dropping it releases the abstract endpoint,
     /// which releases the caller's [`DatagramRoute`] and aborts the two bridge
     /// worker tasks. `None` for direct generations, which share the connector's
-    /// single long-lived endpoint.
+    /// long-lived endpoint for the selected address family.
     _route_endpoint: Option<quinn::Endpoint>,
     /// Bridge handle for a caller-routed generation, used to read typed route
     /// failure evidence after the QUIC layer has already reported a symptom.
@@ -268,42 +268,29 @@ fn h3_cache_get(cache: &H3SenderCache, key: &str) -> Option<CachedH3SenderCell> 
         .cloned()
 }
 
-fn h3_cache_insert(cache: &H3SenderCache, key: String, cell: CachedH3SenderCell) {
-    cache
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, cell);
-}
-
-fn h3_cache_remove(cache: &H3SenderCache, key: &str) {
-    cache
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(key);
-}
-
-fn h3_cache_get_or_insert_default(cache: &H3SenderCache, key: String) -> CachedH3SenderCell {
-    // Fast read path first to avoid write contention on hot origins.
-    if let Some(cell) = h3_cache_get(cache, &key) {
-        return cell;
-    }
+/// Remove only the generation that actually failed, atomically.
+fn h3_cache_remove_if_current(cache: &H3SenderCache, key: &str, cell: &CachedH3SenderCell) -> bool {
     let mut table = cache
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(cell) = table.get(&key).cloned() {
-        return cell;
+    if table
+        .get(key)
+        .is_some_and(|current| Arc::ptr_eq(current, cell))
+    {
+        table.remove(key);
+        true
+    } else {
+        false
     }
-    let cell: CachedH3SenderCell = Arc::new(tokio::sync::OnceCell::new());
-    table.insert(key, cell.clone());
-    cell
 }
 
 #[derive(Clone)]
 pub(crate) struct H3Connector {
-    /// Shared direct QUIC endpoint. `None` when a caller-owned datagram dialer
-    /// is configured: routed generations never share a direct endpoint and
-    /// configuring a dialer must not open a direct UDP socket at all.
-    endpoint: Option<quinn::Endpoint>,
+    /// Shared direct endpoints, initialized only when a selected H3 route
+    /// actually attempts an address of that family. Caller-routed generations
+    /// never open either endpoint.
+    direct_v4: Arc<tokio::sync::OnceCell<quinn::Endpoint>>,
+    direct_v6: Arc<tokio::sync::OnceCell<quinn::Endpoint>>,
     /// Caller-owned datagram dialer, when configured.
     datagram_dialer: Option<Arc<dyn DatagramDialer>>,
     tls_config: Option<crate::tls::TlsConfig>,
@@ -505,10 +492,7 @@ impl H3Connector {
         dead_code,
         reason = "kept for unit tests without metrics; client paths use with_metrics"
     )]
-    pub(crate) fn new(
-        tls_config: Option<crate::tls::TlsConfig>,
-        pool_config: &PoolConfig,
-    ) -> Result<Self> {
+    pub(crate) fn new(tls_config: Option<crate::tls::TlsConfig>, pool_config: &PoolConfig) -> Self {
         Self::with_metrics(tls_config, pool_config, None)
     }
 
@@ -517,7 +501,7 @@ impl H3Connector {
         tls_config: Option<crate::tls::TlsConfig>,
         pool_config: &PoolConfig,
         metrics: Option<Arc<crate::transport::metrics::TransportMetrics>>,
-    ) -> Result<Self> {
+    ) -> Self {
         Self::with_datagram_route(tls_config, pool_config, metrics, None)
     }
 
@@ -532,28 +516,37 @@ impl H3Connector {
         pool_config: &PoolConfig,
         metrics: Option<Arc<crate::transport::metrics::TransportMetrics>>,
         datagram_dialer: Option<Arc<dyn DatagramDialer>>,
-    ) -> Result<Self> {
-        let endpoint = if datagram_dialer.is_some() {
-            None
-        } else {
-            let bind_addr = "0.0.0.0:0"
-                .parse()
-                .map_err(|e| Error::Connect(format!("invalid QUIC bind address: {e}")))?;
-            Some(
-                quinn::Endpoint::client(bind_addr)
-                    .map_err(|e| Error::Connect(format!("failed to create QUIC endpoint: {e}")))?,
-            )
-        };
-
-        Ok(Self {
-            endpoint,
+    ) -> Self {
+        Self {
+            direct_v4: Arc::new(tokio::sync::OnceCell::new()),
+            direct_v6: Arc::new(tokio::sync::OnceCell::new()),
             datagram_dialer,
             tls_config,
             sender_cache: Arc::new(RwLock::new(HashMap::new())),
             quinn_idle_timeout: derive_quinn_idle_timeout(pool_config),
             max_bidi_streams: derive_max_bidi_streams(pool_config),
             metrics,
+        }
+    }
+
+    async fn direct_endpoint(&self, addr: SocketAddr) -> Result<&quinn::Endpoint> {
+        if self.datagram_dialer.is_some() {
+            return Err(Error::Connect(
+                "direct QUIC disabled for routed connector".into(),
+            ));
+        }
+        let (cell, bind_addr) = if addr.is_ipv4() {
+            (&self.direct_v4, SocketAddr::from(([0, 0, 0, 0], 0)))
+        } else {
+            (&self.direct_v6, SocketAddr::from(([0u16; 8], 0)))
+        };
+        // Cache successes only. Failed allocation remains retryable, and
+        // no socket/driver is created for an unused address family.
+        cell.get_or_try_init(|| async {
+            quinn::Endpoint::client(bind_addr)
+                .map_err(|e| Error::Connect(format!("failed to create QUIC endpoint: {e}")))
         })
+        .await
     }
 
     /// Number of cached origin entries.
@@ -595,55 +588,40 @@ impl H3Connector {
         format!("{host}:{port}")
     }
 
-    /// Ensure the cache stays bounded by evicting one arbitrary entry.
-    ///
-    /// Never evicts `except_key` (the origin currently being inserted), so a
-    /// newly created entry cannot be removed immediately after creation.
+    /// Get the existing cell or insert under the same capacity lock.
     /// Eviction drops only cache ownership; in-flight streams hold their own
     /// sender clones and the detached driver keeps them alive.
-    fn ensure_cache_bound(&self, except_key: &str) {
-        let victim = {
-            let table = self
-                .sender_cache
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if table.len() < H3_CACHE_MAX_ENTRIES {
-                return;
-            }
-            table.keys().find(|k| *k != except_key).cloned()
-        };
-        if let Some(victim) = victim {
-            h3_cache_remove(&self.sender_cache, &victim);
-            if let Some(ref m) = self.metrics {
-                m.record_h3_eviction();
+    fn bounded_cell(&self, key: &str) -> CachedH3SenderCell {
+        if let Some(cell) = h3_cache_get(&self.sender_cache, key) {
+            return cell;
+        }
+        let mut table = self
+            .sender_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cell) = table.get(key) {
+            return cell.clone();
+        }
+        // Capacity check and insertion must share one write lock; otherwise
+        // concurrent cold origins can all pass the check before inserting.
+        if table.len() >= H3_CACHE_MAX_ENTRIES {
+            if let Some(victim) = table.keys().next().cloned() {
+                table.remove(&victim);
+                if let Some(ref metrics) = self.metrics {
+                    metrics.record_h3_eviction();
+                }
             }
         }
+        let cell = Arc::new(tokio::sync::OnceCell::new());
+        table.insert(key.to_owned(), cell.clone());
+        cell
     }
 
     /// Remove a stale cache entry only when it is still the current cell.
-    ///
-    /// A concurrent reconnect may have already replaced the entry; blindly
-    /// removing by key could drop the fresh connection. Pointer comparison
-    /// keeps eviction scoped to the failed generation.
     fn evict_if_current(&self, key: &str, cell: &CachedH3SenderCell) {
-        let is_current = h3_cache_get(&self.sender_cache, key)
-            .is_some_and(|current| Arc::ptr_eq(&current, cell));
-        if is_current {
-            // Re-check under the write lock so a concurrent reconnect that
-            // replaced the entry between the read and write cannot be
-            // dropped. Removal is idempotent.
-            let mut table = self
-                .sender_cache
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if table
-                .get(key)
-                .is_some_and(|current| Arc::ptr_eq(current, cell))
-            {
-                table.remove(key);
-                if let Some(ref m) = self.metrics {
-                    m.record_h3_eviction();
-                }
+        if h3_cache_remove_if_current(&self.sender_cache, key, cell) {
+            if let Some(ref metrics) = self.metrics {
+                metrics.record_h3_eviction();
             }
         }
     }
@@ -656,7 +634,14 @@ impl H3Connector {
         connect_budget: Option<Duration>,
         started: std::time::Instant,
     ) -> Result<Vec<SocketAddr>> {
-        let lookup = tokio::net::lookup_host(format!("{host}:{port}"));
+        // Alt-Svc authorities store IPv6 literals without brackets; URL
+        // hosts may retain brackets. The tuple resolver accepts either
+        // family without ambiguous host:port string construction.
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let lookup = tokio::net::lookup_host((host, port));
         let addrs: Vec<SocketAddr> = match remaining_connect_budget(deadline) {
             Some(remaining) => tokio::time::timeout(remaining, lookup)
                 .await
@@ -685,12 +670,13 @@ impl H3Connector {
     /// receives a fair share of the remaining budget (`remaining /
     /// addrs_left`) so a stalling candidate cannot starve later addresses;
     /// fast failures leave nearly the full budget for the next candidate.
+    /// Without a caller deadline, non-final probes get three seconds; the
+    /// final address retains the unbounded request policy.
     /// Cancellation drops the loop and aborts remaining attempts promptly.
     /// The final error preserves the connect/H3-connect taxonomy without
     /// leaking sensitive detail beyond the transport error itself.
     async fn connect_with_fallback(
         &self,
-        endpoint: &quinn::Endpoint,
         addrs: &[SocketAddr],
         host: &str,
         deadline: Option<std::time::Instant>,
@@ -699,12 +685,21 @@ impl H3Connector {
         let mut last_err: Option<Error> = None;
         for (idx, addr) in addrs.iter().enumerate() {
             let addrs_left = u32::try_from(addrs.len().saturating_sub(idx)).unwrap_or(u32::MAX);
-            let remaining = remaining_connect_budget(deadline).map(|r| {
-                let share = r.checked_div(addrs_left.max(1)).unwrap_or(r);
-                // Never hand an attempt a zero budget while time remains;
-                // the deadline check below reports exhaustion instead.
-                share
-            });
+            let remaining = remaining_connect_budget(deadline)
+                .map(|r| {
+                    let share = r.checked_div(addrs_left.max(1)).unwrap_or(r);
+                    // Never hand an attempt a zero budget while time remains;
+                    // the deadline check below reports exhaustion instead.
+                    share
+                })
+                .or_else(|| {
+                    // An absent caller deadline is not an instruction to let a
+                    // blackholed first address starve all later candidates for
+                    // the full QUIC idle timeout. Bound only the intermediate
+                    // address probe; the final attempt still has no request
+                    // deadline and retains the configured QUIC idle policy.
+                    (addrs_left > 1).then_some(Duration::from_secs(3))
+                });
             if deadline.is_some_and(|d| std::time::Instant::now() >= d)
                 || remaining.is_some_and(|r| r.is_zero())
             {
@@ -712,6 +707,24 @@ impl H3Connector {
                     phase: TimeoutPhase::Connect,
                     elapsed: started.elapsed(),
                 }));
+            }
+            let allocation_started = std::time::Instant::now();
+            let endpoint = match self.direct_endpoint(*addr).await {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    last_err = Some(error);
+                    continue;
+                }
+            };
+            // Allocation may have consumed part of the fair-share budget.
+            let remaining =
+                remaining.map(|budget| budget.saturating_sub(allocation_started.elapsed()));
+            if remaining.is_some_and(|r| r.is_zero()) {
+                last_err = Some(Error::Timeout {
+                    phase: TimeoutPhase::Connect,
+                    elapsed: started.elapsed(),
+                });
+                continue;
             }
             match self
                 .connect_single(endpoint, *addr, host, remaining, started)
@@ -1102,8 +1115,18 @@ impl H3Connector {
             None => (host_owned.clone(), port, host_owned.clone(), None),
         };
 
-        self.ensure_cache_bound(&cache_key);
-        let mut cell = h3_cache_get_or_insert_default(&self.sender_cache, cache_key.clone());
+        // URL host strings may retain IPv6 authority brackets, but Quinn's
+        // TLS server-name input must be the unbracketed IP literal. Keep
+        // the origin identity and cache key unchanged; never substitute
+        // the physical Alt-Svc destination as the certificate identity.
+        let sni_host = sni_host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .filter(|h| h.parse::<std::net::Ipv6Addr>().is_ok())
+            .map(str::to_owned)
+            .unwrap_or(sni_host);
+
+        let mut cell = self.bounded_cell(&cache_key);
 
         // Generation change (new advertisement) evicts the old QUIC session
         // so the new alternative is used immediately without waiting on
@@ -1115,10 +1138,7 @@ impl H3Connector {
             let draining = cached.draining.load(Ordering::Relaxed);
             if stale_generation || draining {
                 self.evict_if_current(&cache_key, &cell);
-                let fresh: CachedH3SenderCell = Arc::new(tokio::sync::OnceCell::new());
-                self.ensure_cache_bound(&cache_key);
-                h3_cache_insert(&self.sender_cache, cache_key.clone(), fresh.clone());
-                cell = fresh;
+                cell = self.bounded_cell(&cache_key);
                 // A fresh generation after eviction counts as a reconnect
                 // once it establishes successfully below.
                 was_reconnect = true;
@@ -1162,10 +1182,6 @@ impl H3Connector {
                             )
                             .await?
                     } else {
-                        let endpoint = endpoint_self
-                            .endpoint
-                            .as_ref()
-                            .ok_or_else(|| Error::Connect("no QUIC endpoint available".into()))?;
                         let addrs = Self::resolve_addrs(
                             &resolve_host_clone,
                             resolve_port,
@@ -1175,13 +1191,7 @@ impl H3Connector {
                         )
                         .await?;
                         let quinn_conn = endpoint_self
-                            .connect_with_fallback(
-                                endpoint,
-                                &addrs,
-                                &sni_host_clone,
-                                deadline,
-                                started,
-                            )
+                            .connect_with_fallback(&addrs, &sni_host_clone, deadline, started)
                             .await?;
                         Self::establish_h3_sender(
                             quinn_conn,
@@ -1291,13 +1301,22 @@ impl H3Connector {
         // as `Timeout{Write}` here and must not evict the connection.
         // Body-phase failures are post-commit (bytes may have been
         // delivered) and never safe for silent fallback.
+        // A typed remote H3_NO_ERROR while sending DATA is the same
+        // intentional request-side stop as at FIN (RFC 9114 §4.1).
+        // Stop pulling the producer immediately, and require a response.
+        // Producer errors and every other send error remain failures.
+        let classify_send = |result| match result {
+            Ok(()) => Ok(false),
+            Err(h3::error::StreamError::RemoteTerminate {
+                code: h3::error::Code::H3_NO_ERROR,
+                ..
+            }) => Ok(true),
+            Err(e) => Err(Error::H3Protocol(format!("send data: {e}"))),
+        };
         let send_body_result = async {
             match body {
-                RequestBody::Empty => Ok(()),
-                RequestBody::Bytes(bytes) => request_stream
-                    .send_data(bytes)
-                    .await
-                    .map_err(|e| Error::H3Protocol(format!("send data: {e}"))),
+                RequestBody::Empty => Ok(false),
+                RequestBody::Bytes(bytes) => classify_send(request_stream.send_data(bytes).await),
                 RequestBody::Stream {
                     stream: body_stream,
                     ..
@@ -1306,43 +1325,54 @@ impl H3Connector {
                     let mut body_stream = body_stream;
                     while let Some(chunk) = body_stream.next().await {
                         let bytes = chunk?;
-                        request_stream
-                            .send_data(bytes)
-                            .await
-                            .map_err(|e| Error::H3Protocol(format!("send data: {e}")))?;
+                        if classify_send(request_stream.send_data(bytes).await)? {
+                            return Ok(true);
+                        }
                     }
-                    Ok(())
+                    Ok(false)
                 }
             }
         }
         .await;
-        if let Err(e) = send_body_result {
-            // Write-phase timeouts (`Timeout{Write}`) and body producer
-            // errors are request scoped and must not evict the shared
-            // connection. H3 transport failures evict so the next attempt
-            // reconnects. All body-phase outcomes are post-commit for
-            // fallback gating.
-            let transport_failure = matches!(
-                e,
-                Error::H3Protocol(_)
-                    | Error::H3ConnectionClosed(_)
-                    | Error::H3Stream(_)
-                    | Error::H3Connect(_)
-            );
-            if transport_failure {
-                self.evict_if_current(&cache_key, &cell);
+        let stopped = match send_body_result {
+            Ok(stopped) => stopped,
+            Err(e) => {
+                // Write-phase timeouts and body producer errors are request
+                // scoped. H3 transport failures evict. All outcomes here
+                // remain post-commit for fallback gating.
+                let transport_failure = matches!(
+                    e,
+                    Error::H3Protocol(_)
+                        | Error::H3ConnectionClosed(_)
+                        | Error::H3Stream(_)
+                        | Error::H3Connect(_)
+                );
+                if transport_failure {
+                    self.evict_if_current(&cache_key, &cell);
+                }
+                return Err(map_err(with_route_evidence(e), true, false));
             }
-            return Err(map_err(with_route_evidence(e), true, false));
-        }
+        };
 
-        // Signal end of request body (post-commit).
-        if let Err(err) = request_stream.finish().await {
-            self.evict_if_current(&cache_key, &cell);
-            return Err(map_err(
-                with_route_evidence(Error::H3Protocol(format!("finish stream: {err}"))),
-                true,
-                false,
-            ));
+        // Signal end of request body only if the peer has not stopped it.
+        // Accept only a typed remote stream stop with H3_NO_ERROR here as
+        // well. Neither a DATA stop nor a FIN stop proves response success.
+        if !stopped {
+            match request_stream.finish().await {
+                Ok(())
+                | Err(h3::error::StreamError::RemoteTerminate {
+                    code: h3::error::Code::H3_NO_ERROR,
+                    ..
+                }) => {}
+                Err(err) => {
+                    self.evict_if_current(&cache_key, &cell);
+                    return Err(map_err(
+                        with_route_evidence(Error::H3Protocol(format!("finish stream: {err}"))),
+                        true,
+                        false,
+                    ));
+                }
+            }
         }
 
         // Receive response headers (post-commit: request was delivered).
@@ -1406,11 +1436,11 @@ impl H3Connector {
                                 }
                                 Ok(None) => {}
                                 Err(e) => {
-                                    if h3_cache_get(&cache_for_body, &key_for_body).is_some_and(
-                                        |current| Arc::ptr_eq(&current, &cell_for_body),
-                                    ) {
-                                        h3_cache_remove(&cache_for_body, &key_for_body);
-                                    }
+                                    h3_cache_remove_if_current(
+                                        &cache_for_body,
+                                        &key_for_body,
+                                        &cell_for_body,
+                                    );
                                     return Some((
                                         Err(Self::route_error_override(
                                             route_for_body.as_ref(),
@@ -1423,11 +1453,11 @@ impl H3Connector {
                             None
                         }
                         Err(e) => {
-                            if h3_cache_get(&cache_for_body, &key_for_body)
-                                .is_some_and(|current| Arc::ptr_eq(&current, &cell_for_body))
-                            {
-                                h3_cache_remove(&cache_for_body, &key_for_body);
-                            }
+                            h3_cache_remove_if_current(
+                                &cache_for_body,
+                                &key_for_body,
+                                &cell_for_body,
+                            );
                             Some((
                                 Err(Self::route_error_override(
                                     route_for_body.as_ref(),
@@ -1563,7 +1593,7 @@ mod tests {
     #[tokio::test]
     async fn connector_derives_policy_from_pool() {
         let pool = pool_with(Some(Duration::from_secs(7)), Some(12));
-        let connector = H3Connector::new(None, &pool).expect("connector");
+        let connector = H3Connector::new(None, &pool);
         assert_eq!(connector.quinn_idle_timeout(), Duration::from_secs(7));
         assert_eq!(connector.max_bidi_streams(), 12);
     }
@@ -1571,7 +1601,7 @@ mod tests {
     #[cfg(any(test, feature = "test-util"))]
     #[tokio::test]
     async fn connector_defaults_match_legacy_behavior() {
-        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector");
+        let connector = H3Connector::new(None, &PoolConfig::default());
         assert_eq!(connector.quinn_idle_timeout(), Duration::from_secs(30));
         assert_eq!(connector.max_bidi_streams(), 100);
         assert_eq!(connector.cache_len(), 0);
@@ -1579,13 +1609,12 @@ mod tests {
 
     #[tokio::test]
     async fn cache_bound_evicts_without_losing_current_origin() {
-        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
+        let connector = H3Connector::new(None, &PoolConfig::default());
         // Fill beyond capacity through the same bounded-insert path used by
         // `send_request` so the test pins the production eviction policy.
         for i in 0..(H3_CACHE_MAX_ENTRIES + 10) {
             let key = format!("host-{i}.example:443");
-            connector.ensure_cache_bound(&key);
-            h3_cache_get_or_insert_default(&connector.sender_cache, key);
+            connector.bounded_cell(&key);
         }
         assert!(
             connector.cache_len() <= H3_CACHE_MAX_ENTRIES,
@@ -1601,12 +1630,10 @@ mod tests {
     async fn evictions_increment_transport_metrics() {
         let metrics = Arc::new(crate::transport::metrics::TransportMetrics::new());
         let connector =
-            H3Connector::with_metrics(None, &PoolConfig::default(), Some(metrics.clone()))
-                .expect("connector builds");
+            H3Connector::with_metrics(None, &PoolConfig::default(), Some(metrics.clone()));
         for i in 0..(H3_CACHE_MAX_ENTRIES + 5) {
             let key = format!("host-{i}.example:443");
-            connector.ensure_cache_bound(&key);
-            h3_cache_get_or_insert_default(&connector.sender_cache, key);
+            connector.bounded_cell(&key);
         }
         let evictions = metrics
             .h3_cache_evictions
@@ -1615,6 +1642,54 @@ mod tests {
             evictions >= 5,
             "bounded evictions must be counted, got {evictions}"
         );
+    }
+
+    #[test]
+    fn concurrent_cold_cache_insert_never_exceeds_bound() {
+        let connector = H3Connector::new(None, &PoolConfig::default());
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let peak = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for worker in 0..16 {
+                let connector = connector.clone();
+                let barrier = barrier.clone();
+                let peak = &peak;
+                scope.spawn(move || {
+                    for round in 0..128 {
+                        barrier.wait();
+                        let key = format!("origin-{worker}-{round}.example:443");
+                        let cell = connector.bounded_cell(&key);
+                        // Record peak without panicking before the next shared barrier.
+                        peak.fetch_max(connector.cache_len(), Ordering::Relaxed);
+                        // Failed generation removal must never remove a replacement.
+                        if round % 4 == 0 {
+                            connector.evict_if_current(&key, &cell);
+                        }
+                    }
+                });
+            }
+        });
+        assert!(peak.load(Ordering::Relaxed) <= H3_CACHE_MAX_ENTRIES);
+        assert!(connector.cache_len() <= H3_CACHE_MAX_ENTRIES);
+    }
+
+    #[test]
+    fn hot_cache_hit_at_capacity_never_evicts() {
+        let metrics = Arc::new(crate::transport::metrics::TransportMetrics::new());
+        let connector =
+            H3Connector::with_metrics(None, &PoolConfig::default(), Some(metrics.clone()));
+        let first = connector.bounded_cell("hot.example:443");
+        for i in 1..H3_CACHE_MAX_ENTRIES {
+            connector.bounded_cell(&format!("origin-{i}.example:443"));
+        }
+        for _ in 0..128 {
+            assert!(Arc::ptr_eq(
+                &first,
+                &connector.bounded_cell("hot.example:443")
+            ));
+            assert_eq!(connector.cache_len(), H3_CACHE_MAX_ENTRIES);
+        }
+        assert_eq!(metrics.h3_cache_evictions.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1628,13 +1703,18 @@ mod tests {
 
     #[tokio::test]
     async fn evict_if_current_scopes_to_failed_generation() {
-        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
+        let connector = H3Connector::new(None, &PoolConfig::default());
         let key = "example.com:443".to_owned();
-        let first: CachedH3SenderCell = Arc::new(tokio::sync::OnceCell::new());
-        h3_cache_insert(&connector.sender_cache, key.clone(), first.clone());
+        let first = connector.bounded_cell(&key);
         // A stale generation must not drop a fresh replacement.
-        let second: CachedH3SenderCell = Arc::new(tokio::sync::OnceCell::new());
-        h3_cache_insert(&connector.sender_cache, key.clone(), second.clone());
+        connector.evict_if_current(&key, &first);
+        let second = connector.bounded_cell(&key);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(!h3_cache_remove_if_current(
+            &connector.sender_cache,
+            &key,
+            &first
+        ));
         connector.evict_if_current(&key, &first);
         assert!(
             connector.contains_origin(&key),
@@ -1674,12 +1754,11 @@ mod tests {
 
     #[cfg(test)]
     impl LocalH3Server {
-        #[allow(
-            clippy::unused_async,
-            clippy::unused_async_trait_impl,
-            reason = "kept async to match the integration-test fixture shape; the awaits live in the spawned task"
-        )]
-        async fn start(body: Vec<u8>) -> Self {
+        fn start(body: Vec<u8>) -> Self {
+            Self::start_at(body, "127.0.0.1:0")
+        }
+
+        fn start_at(body: Vec<u8>, bind_addr: &str) -> Self {
             use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
             let cert_key =
                 rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("rcgen cert");
@@ -1702,7 +1781,7 @@ mod tests {
             transport.max_concurrent_bidi_streams(100u32.into());
             transport.max_concurrent_uni_streams(100u32.into());
             server_config.transport_config(Arc::new(transport));
-            let endpoint = quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap())
+            let endpoint = quinn::Endpoint::server(server_config, bind_addr.parse().unwrap())
                 .expect("bind server");
             let addr = endpoint.local_addr().expect("addr");
             let body = bytes::Bytes::from(body);
@@ -1724,11 +1803,16 @@ mod tests {
                                 loop {
                                     let Ok(Some(resolver)) = server.accept().await else { break };
                                     let body = body.clone();
-                                    let Ok((_req, mut stream)) =
+                                    let Ok((req, mut stream)) =
                                         resolver.resolve_request().await
                                     else {
                                         continue;
                                     };
+                                    if req.uri().path() == "/no-response" {
+                                        stream.stop_sending(h3::error::Code::H3_NO_ERROR);
+                                        stream.stop_stream(h3::error::Code::H3_NO_ERROR);
+                                        continue;
+                                    }
                                     while stream.recv_data().await.ok().flatten().is_some() {}
                                     let resp = http::Response::builder()
                                         .status(200)
@@ -1780,6 +1864,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn connector_construction_requires_no_udp_or_runtime() {
+        let connector = H3Connector::new(None, &PoolConfig::default());
+        assert!(connector.direct_v4.get().is_none());
+        assert!(connector.direct_v6.get().is_none());
+        let clone = connector.clone();
+        assert!(Arc::ptr_eq(&connector.direct_v4, &clone.direct_v4));
+        assert!(Arc::ptr_eq(&connector.direct_v6, &clone.direct_v6));
+    }
+
+    #[tokio::test]
+    async fn direct_endpoint_reuses_only_selected_family() {
+        let connector = H3Connector::new(None, &PoolConfig::default());
+        let addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let first = connector.direct_endpoint(addr).await.expect("v4 endpoint");
+        let clone = connector.clone();
+        let second = clone.direct_endpoint(addr).await.expect("reuse v4");
+        assert!(std::ptr::eq(first, second));
+        assert!(connector.direct_v6.get().is_none());
+        let v6: SocketAddr = "[::1]:443".parse().unwrap();
+        let first_v6 = connector.direct_endpoint(v6).await.expect("v6 endpoint");
+        let second_v6 = clone.direct_endpoint(v6).await.expect("reuse v6");
+        assert!(std::ptr::eq(first_v6, second_v6));
+        assert!(!std::ptr::eq(first, first_v6));
+    }
+
     #[tokio::test]
     async fn failed_init_does_not_poison_origin() {
         // Connect to a closed localhost UDP port: no server answers, so with
@@ -1795,16 +1905,12 @@ mod tests {
             s.local_addr().expect("probe addr").port()
         };
         let _ = &blackhole;
-        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
+        let connector = H3Connector::new(None, &PoolConfig::default());
         let started = std::time::Instant::now();
         let deadline = Some(started + Duration::from_millis(300));
         let bad = vec![SocketAddr::from(([127, 0, 0, 1], closed_port))];
-        let endpoint = connector
-            .endpoint
-            .as_ref()
-            .expect("unit tests use a direct connector");
         let first = connector
-            .connect_with_fallback(endpoint, &bad, "localhost", deadline, started)
+            .connect_with_fallback(&bad, "localhost", deadline, started)
             .await;
         assert!(first.is_err(), "expected handshake failure, got {first:?}");
         // No cache entry is created by `connect_with_fallback` itself; the
@@ -1828,7 +1934,7 @@ mod tests {
 
     #[tokio::test]
     async fn fallback_skips_unreachable_address() {
-        let server = LocalH3Server::start(b"fallback-ok".to_vec()).await;
+        let server = LocalH3Server::start(b"fallback-ok".to_vec());
         let closed_port = {
             let s = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe bind");
             s.local_addr().expect("probe addr").port()
@@ -1836,8 +1942,7 @@ mod tests {
         let tls = crate::tls::TlsConfig::builder()
             .danger_accept_invalid_certs(true)
             .build();
-        let connector =
-            H3Connector::new(Some(tls), &PoolConfig::default()).expect("connector builds");
+        let connector = H3Connector::new(Some(tls), &PoolConfig::default());
         let started = std::time::Instant::now();
         // The closed port stalls (QUIC has no fast refuse); the fair-share
         // budget gives it half and reserves half for the reachable server.
@@ -1845,16 +1950,7 @@ mod tests {
         let addrs = vec![SocketAddr::from(([127, 0, 0, 1], closed_port)), server.addr];
         let conn = tokio::time::timeout(
             Duration::from_secs(20),
-            connector.connect_with_fallback(
-                connector
-                    .endpoint
-                    .as_ref()
-                    .expect("unit tests use a direct connector"),
-                &addrs,
-                "localhost",
-                deadline,
-                started,
-            ),
+            connector.connect_with_fallback(&addrs, "localhost", deadline, started),
         )
         .await
         .expect("fallback test must not hang")
@@ -1863,18 +1959,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mixed_family_fallback_without_caller_deadline() {
+        // Hold the losing UDP address open so packets are actually blackholed,
+        // not answered with an ICMP error. Exercise both address-family orders.
+        for (unreachable, reachable) in [("[::1]:0", "127.0.0.1:0"), ("127.0.0.1:0", "[::1]:0")] {
+            let blackhole = std::net::UdpSocket::bind(unreachable).expect("blackhole");
+            blackhole.set_nonblocking(true).expect("nonblocking");
+            let server = LocalH3Server::start_at(b"mixed-family".to_vec(), reachable);
+            let tls = crate::tls::TlsConfig::builder()
+                .danger_accept_invalid_certs(true)
+                .build();
+            let connector = H3Connector::new(Some(tls), &PoolConfig::default());
+            let addrs = [blackhole.local_addr().expect("addr"), server.addr];
+            let started = std::time::Instant::now();
+            let conn = tokio::time::timeout(
+                Duration::from_secs(8),
+                connector.connect_with_fallback(&addrs, "localhost", None, started),
+            )
+            .await
+            .expect("first-family blackhole must not consume full QUIC idle timeout")
+            .expect("reachable second address");
+            assert_eq!(conn.remote_address(), server.addr);
+            assert!(
+                blackhole
+                    .recv_from(&mut [0u8; 2048])
+                    .expect("first family UDP")
+                    .0
+                    > 0
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn connect_budget_fires_connect_phase_timeout() {
         let blackhole = Blackhole::bind();
-        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
+        let connector = H3Connector::new(None, &PoolConfig::default());
         let started = std::time::Instant::now();
         let budget = Duration::from_millis(200);
         let deadline = Some(started + budget);
         let err = connector
             .connect_with_fallback(
-                connector
-                    .endpoint
-                    .as_ref()
-                    .expect("unit tests use a direct connector"),
                 std::slice::from_ref(&blackhole.addr),
                 "localhost",
                 deadline,
@@ -1894,16 +2018,12 @@ mod tests {
     #[tokio::test]
     async fn fallback_cancellation_aborts_promptly() {
         let blackhole = Blackhole::bind();
-        let connector = H3Connector::new(None, &PoolConfig::default()).expect("connector builds");
+        let connector = H3Connector::new(None, &PoolConfig::default());
         let started = std::time::Instant::now();
         let deadline = Some(started + Duration::from_secs(30));
         // Abort well before the 30s budget: dropping the future must stop the
         // remaining attempts instead of stalling to the deadline.
         let pending = connector.connect_with_fallback(
-            connector
-                .endpoint
-                .as_ref()
-                .expect("unit tests use a direct connector"),
             std::slice::from_ref(&blackhole.addr),
             "localhost",
             deadline,
@@ -1917,16 +2037,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_error_stop_without_response_is_committed_failure() {
+        use futures_util::StreamExt;
+        let server = LocalH3Server::start(b"unused".to_vec());
+        let tls = crate::tls::TlsConfig::builder()
+            .danger_accept_invalid_certs(true)
+            .build();
+        let connector = H3Connector::new(Some(tls), &PoolConfig::default());
+        for with_data in [false, true] {
+            let producer = futures_util::stream::once(async move {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                with_data.then(|| Ok(bytes::Bytes::from_static(b"data")))
+            })
+            .filter_map(|chunk| async { chunk });
+            let body = RequestBody::from_stream(producer, None);
+            let address = format!("https://127.0.0.1:{}/no-response", server.addr.port());
+            let request = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(&address)
+                .version(http::Version::HTTP_3)
+                .body(body)
+                .unwrap();
+            let error = tokio::time::timeout(
+                Duration::from_secs(5),
+                connector.send_request_with_alt(
+                    request,
+                    url::Url::parse(&address).unwrap(),
+                    None,
+                    Some(Duration::from_secs(2)),
+                ),
+            )
+            .await
+            .expect("response failure must terminate promptly")
+            .expect_err("NO_ERROR without response must not succeed");
+            assert!(error.body_committed);
+            assert!(!error.safe_for_fallback());
+            assert!(
+                matches!(error.error, Error::H3Protocol(ref message) if message.starts_with("recv response:")),
+                "{:?}",
+                error.error
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn body_producer_error_is_not_a_peer_stop() {
+        let server = LocalH3Server::start(b"unused".to_vec());
+        let tls = crate::tls::TlsConfig::builder()
+            .danger_accept_invalid_certs(true)
+            .build();
+        let connector = H3Connector::new(Some(tls), &PoolConfig::default());
+        let producer = futures_util::stream::once(async {
+            Err(Error::RequestBuild("producer sentinel".into()))
+        });
+        let body = RequestBody::from_stream(producer, None);
+        let address = format!("https://127.0.0.1:{}/", server.addr.port());
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(&address)
+            .version(http::Version::HTTP_3)
+            .body(body)
+            .unwrap();
+        let error = connector
+            .send_request_with_alt(
+                request,
+                url::Url::parse(&address).unwrap(),
+                None,
+                Some(Duration::from_secs(2)),
+            )
+            .await
+            .expect_err("producer failure must not become response success");
+        assert!(error.body_committed);
+        assert!(!error.safe_for_fallback());
+        assert!(
+            matches!(error.error, Error::RequestBuild(ref message) if message == "producer sentinel")
+        );
+    }
+
+    #[tokio::test]
     async fn write_timeout_propagates_without_masking() {
         // A stalled producer wrapped with the pipeline's write timeout must
         // surface as `Timeout{Write}` through the H3 send path, not as a
         // generic H3 protocol error.
-        let server = LocalH3Server::start(b"ok".to_vec()).await;
+        let server = LocalH3Server::start(b"ok".to_vec());
         let tls = crate::tls::TlsConfig::builder()
             .danger_accept_invalid_certs(true)
             .build();
-        let connector =
-            H3Connector::new(Some(tls), &PoolConfig::default()).expect("connector builds");
+        let connector = H3Connector::new(Some(tls), &PoolConfig::default());
         let stalled = futures_util::stream::pending::<std::result::Result<bytes::Bytes, Error>>();
         let wrapped =
             crate::stream::write_timeout_stream(Box::pin(stalled), Duration::from_millis(100));
