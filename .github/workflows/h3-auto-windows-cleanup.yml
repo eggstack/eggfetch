@@ -1,0 +1,73 @@
+name: EggFetch Windows fixture cleanup qualification
+on:
+  push:
+    branches: [work/h3-auto-windows-cleanup]
+    paths: [.github/workflows/h3-auto-windows-cleanup.yml]
+permissions:
+  contents: read
+jobs:
+  installed:
+    name: installed (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            suffix: ".exe"
+            machine: AMD64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: bba1046f6d6d362a8cb0f162798cc63a237f232c
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Verify frozen source and native host architecture
+        run: |
+          test "$(git rev-parse HEAD)" = bba1046f6d6d362a8cb0f162798cc63a237f232c
+          test "$(git hash-object Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
+          rustc -vV
+          python -c 'import platform; print(platform.platform(), platform.machine()); assert platform.machine().lower() == "${{ matrix.machine }}".lower()'
+      - name: Build stock CLI and install native wheel without feature overrides
+        run: |
+          cargo build --locked --release -p eggfetch-cli --bin eggfetch
+          python -m pip install 'maturin==1.14.1' 'aioquic==1.3.0'
+          (cd crates/eggfetch-python && maturin build --locked --release --interpreter python --out ../../stock-wheel)
+          python -m pip install stock-wheel/*.whl
+          python -I -c 'import eggfetch, pathlib; print("Installed eggfetch", eggfetch.__file__); assert "site-packages" in pathlib.Path(eggfetch.__file__).parts'
+      - name: Strict installed CLI and sync/async native H3 against independent peer
+        run: |
+          python -I scripts/qualify-http3-artifacts.py target/release/eggfetch${{ matrix.suffix }}
+      - name: Prepare disposable instrumented fixture with deterministic teardown
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("scripts/h3-qualification/native-auto.py")
+          s=p.read_text()
+          edits=[["import asyncio, runpy, ssl, tempfile, sys, time, subprocess","import asyncio, runpy, ssl, tempfile, sys, time, subprocess, faulthandler\nfaulthandler.dump_traceback_later(30, repeat=True)"],["        async def tcp(reader, writer):\n            try:","        tasks = set()\n        writers = set()\n        errors = []\n        async def tcp(reader, writer):\n            drained = False\n            try:"],["                await writer.drain()\n            finally:\n                writer.close()\n                await writer.wait_closed()\n        server = await asyncio.start_server(tcp, \"127.0.0.1\", 0, ssl=tls)","                await writer.drain()\n                drained = True\n            finally:\n                writer.close()\n                try:\n                    await asyncio.wait_for(writer.wait_closed(), 5)\n                except (ConnectionResetError, ConnectionAbortedError) as exc:\n                    if not drained:\n                        raise\n                    print(\"Peer closed after response drain\", repr(exc), flush=True)\n        def accept(reader, writer):\n            writers.add(writer)\n            task = asyncio.create_task(tcp(reader, writer))\n            tasks.add(task)\n            def done(completed):\n                tasks.discard(completed)\n                writers.discard(writer)\n                if completed.cancelled():\n                    errors.append(RuntimeError(\"TCP handler cancelled\"))\n                elif completed.exception() is not None:\n                    errors.append(completed.exception())\n            task.add_done_callback(done)\n        server = await asyncio.start_server(accept, \"127.0.0.1\", 0, ssl=tls, ssl_shutdown_timeout=3)"],["            server.close()\n            await server.wait_closed()\n            udp.close()\n            peer.close()\nasyncio.run(main())","            print(\"TEARDOWN start\", len(tasks), flush=True)\n            server.close()\n            try:\n                if tasks:\n                    await asyncio.wait_for(asyncio.gather(*tuple(tasks), return_exceptions=True), 10)\n                await asyncio.wait_for(server.wait_closed(), 10)\n                assert not tasks and not writers and not errors, (tasks, writers, errors)\n                print(\"TEARDOWN TCP handlers drained\", flush=True)\n            finally:\n                for writer in tuple(writers):\n                    writer.transport.abort()\n                udp.close()\n                peer.close()\n                await asyncio.sleep(0)\n                print(\"TEARDOWN UDP and QUIC peer closed\", flush=True)\nif sys.platform == \"win32\":\n    # Windows Proactor SSL close callbacks can raise before resolving the\n    # stream close waiter. The fixture needs only loopback TCP/UDP and\n    # does not need asynchronous subprocess support (uses to_thread).\n    print(\"Fixture Windows selector event loop\", flush=True)\n    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:\n        runner.run(main())\nelse:\n    asyncio.run(main())\nprint(\"FIXTURE main and event loop shutdown completed\", flush=True)\nfaulthandler.cancel_dump_traceback_later()"]]
+          for old,new in edits:
+              assert s.count(old)==1, old
+              s=s.replace(old,new)
+          p.write_text(s)
+          PY
+          python -m py_compile scripts/h3-qualification/native-auto.py
+          git diff -- scripts/h3-qualification/native-auto.py
+      - name: Native explicit opt-out and facade contracts
+        run: |
+          unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy SSL_CERT_FILE SSL_CERT_DIR
+          export NO_PROXY='*' no_proxy='*'
+          python -c 'import subprocess,sys; subprocess.run([sys.executable,"-I","scripts/h3-qualification/native-auto.py","optout","target/release/eggfetch${{ matrix.suffix }}"],check=True,timeout=180)'
+      - name: Native omitted options learn H3, blackholed UDP fallback and no committed replay
+        run: |
+          unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy SSL_CERT_FILE SSL_CERT_DIR
+          export NO_PROXY='*' no_proxy='*'
+          python -c 'import subprocess,sys; subprocess.run([sys.executable,"-I","scripts/h3-qualification/native-auto.py","candidate","target/release/eggfetch${{ matrix.suffix }}"],check=True,timeout=180)'
