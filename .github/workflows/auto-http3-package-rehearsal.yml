@@ -21,13 +21,13 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 1eeaac925eb4c01042cb99639db1530e43c69fcc
+          ref: bba1046f6d6d362a8cb0f162798cc63a237f232c
           persist-credentials: false
 
       - name: Verify exact frozen source and lock
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 1eeaac925eb4c01042cb99639db1530e43c69fcc
+          test "$(git rev-parse HEAD)" = bba1046f6d6d362a8cb0f162798cc63a237f232c
           test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
@@ -277,13 +277,13 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 1eeaac925eb4c01042cb99639db1530e43c69fcc
+          ref: bba1046f6d6d362a8cb0f162798cc63a237f232c
           persist-credentials: false
 
       - name: Verify exact frozen source and lock
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 1eeaac925eb4c01042cb99639db1530e43c69fcc
+          test "$(git rev-parse HEAD)" = bba1046f6d6d362a8cb0f162798cc63a237f232c
           test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
@@ -408,13 +408,13 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 1eeaac925eb4c01042cb99639db1530e43c69fcc
+          ref: bba1046f6d6d362a8cb0f162798cc63a237f232c
           persist-credentials: false
 
       - name: Verify exact frozen source and lock
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 1eeaac925eb4c01042cb99639db1530e43c69fcc
+          test "$(git rev-parse HEAD)" = bba1046f6d6d362a8cb0f162798cc63a237f232c
           test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
@@ -489,13 +489,13 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: 1eeaac925eb4c01042cb99639db1530e43c69fcc
+          ref: bba1046f6d6d362a8cb0f162798cc63a237f232c
           persist-credentials: false
 
       - name: Verify exact frozen source and lock
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 1eeaac925eb4c01042cb99639db1530e43c69fcc
+          test "$(git rev-parse HEAD)" = bba1046f6d6d362a8cb0f162798cc63a237f232c
           test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
 
       - name: Set up Python
