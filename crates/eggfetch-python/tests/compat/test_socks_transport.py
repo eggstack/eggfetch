@@ -130,6 +130,7 @@ class _SocksHandler(socketserver.BaseRequestHandler):
         client.settimeout(None)
         upstream.settimeout(None)
         request_prefix = bytearray()
+        inspect_plaintext = True
         while True:
             readable, _, _ = select.select([client, upstream], [], [], 4)
             if not readable:
@@ -140,13 +141,69 @@ class _SocksHandler(socketserver.BaseRequestHandler):
                     return
                 destination = upstream if source is client else client
                 destination.sendall(data)
-                if source is client and record["origin_target"] is None:
+                if (
+                    source is client
+                    and inspect_plaintext
+                    and record["origin_target"] is None
+                ):
                     request_prefix.extend(data)
-                    if b"\r\n" in request_prefix:
+                    # TLS record content types are control bytes, never valid
+                    # HTTP method token bytes. Decide once, even if the first
+                    # record is fragmented; later ciphertext is entirely opaque.
+                    if request_prefix[0] in (20, 21, 22, 23, 24):
+                        inspect_plaintext = False
+                        request_prefix.clear()
+                    elif b"\r\n" in request_prefix:
                         first_line = bytes(request_prefix).split(b"\r\n", 1)[0]
                         fields = first_line.split(b" ", 2)
                         if len(fields) >= 2:
                             record["origin_target"] = fields[1].decode("ascii")
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [b"\x16\x03\x03\x00\x07 A\xed B\r\n"],
+        [b"\x16", b"\x03\x03\x00\x07 A\xed B\r\n"],
+    ],
+)
+def test_socks_relay_does_not_parse_tls_as_http(chunks):
+    # The handshake's binary payload contains spaces, CRLF and non-ASCII.
+    # Exercise the relay in both directions; neither handshake nor ciphertext
+    # should terminate the tunnel or be mistaken for a request target.
+    client, relay_client = socket.socketpair()
+    upstream, relay_upstream = socket.socketpair()
+    record = {"origin_target": None}
+    errors = []
+
+    def relay():
+        try:
+            _SocksHandler._relay(relay_client, relay_upstream, record)
+        except Exception as exc:
+            errors.append(exc)
+
+    with client, relay_client, upstream, relay_upstream:
+        client.settimeout(2)
+        upstream.settimeout(2)
+        worker = threading.Thread(target=relay, daemon=True)
+        worker.start()
+        try:
+            for chunk in chunks:
+                client.sendall(chunk)
+                assert _read_exact(upstream, len(chunk)) == chunk
+            # Subsequent client bytes that resemble a request are also opaque.
+            ciphertext = b"GET /not-plaintext HTTP/1.1\r\n"
+            client.sendall(ciphertext)
+            assert _read_exact(upstream, len(ciphertext)) == ciphertext
+            answer = b"\x16\x03\x03\x00\x01\xff"
+            upstream.sendall(answer)
+            assert _read_exact(client, len(answer)) == answer
+        finally:
+            client.shutdown(socket.SHUT_RDWR)
+            worker.join(timeout=3)
+        assert not worker.is_alive()
+        assert not errors
+        assert record["origin_target"] is None
 
 
 class _SocksServer(socketserver.ThreadingTCPServer):
