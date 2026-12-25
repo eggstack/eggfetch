@@ -102,3 +102,24 @@ once, with valid response status/body and retained normal upload/stream/cancel
 coverage. Cargo.lock is unchanged; all exact final release gates require
 requalification on the new freeze. Prior partial artifacts are historical.
 True IPv6-only network qualification remains outstanding.
+
+### Windows installed fixture correction
+
+The release artifact and executable freeze remains
+`bba1046f6d6d362a8cb0f162798cc63a237f232c` (unchanged Cargo.lock).
+Three Windows installed-platform attempts had completed the opt-out wire
+assertions but hung during Python Proactor SSL fixture shutdown. The
+[corrective Windows rehearsal](https://github.com/eggstack/eggfetch/actions/runs/51803530604)
+built and installed that exact frozen source and applied only the reviewed
+fixture cleanup. The stock CLI and sync/async strict HTTP/3 checks passed;
+wrong trust was refused. Opt-out and facade requests stayed HTTP/1.1 with
+zero UDP attempts and 16 closed TCP handlers. Omitted native options learned
+HTTP/3, the committed POST occurred once with no TCP replay, and three UDP
+blackhole datagrams preceded TCP recovery. All four candidate TCP handlers
+and the event loop closed cleanly.
+
+This follow-up integrates the identical fixture-only cleanup, retaining
+owned tasks and bounded shutdown; runtime source, manifests, lockfile and
+package build configuration are unchanged. Artifact provenance remains the
+frozen commit above, not this fixture/documentation revision. A true
+IPv6-only network and remaining macOS release evidence are still outstanding.

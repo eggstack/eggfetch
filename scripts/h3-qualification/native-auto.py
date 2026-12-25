@@ -1,4 +1,5 @@
-import asyncio, runpy, ssl, tempfile, sys, time, subprocess
+import asyncio, runpy, ssl, tempfile, sys, time, subprocess, faulthandler
+faulthandler.dump_traceback_later(30, repeat=True)
 from pathlib import Path
 import eggfetch
 from aioquic.asyncio import QuicConnectionProtocol, serve
@@ -69,7 +70,9 @@ async def main():
         blackhole = Hole()
         udp, _ = await asyncio.get_running_loop().create_datagram_endpoint(lambda: blackhole, local_addr=("127.0.0.1", 0))
         hole_port = udp.get_extra_info("sockname")[1]
+        accepted = []
         async def tcp(reader, writer):
+            drained = False
             try:
                 selected = writer.get_extra_info("ssl_object").selected_alpn_protocol()
                 print("TCP selected ALPN", repr(selected), flush=True)
@@ -85,10 +88,19 @@ async def main():
                 reply = f'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\nAlt-Svc: h3="127.0.0.1:{port}"; ma=60\r\n\r\n'.encode() + b"h1"
                 writer.write(reply)
                 await writer.drain()
+                drained = True
             finally:
                 writer.close()
-                await writer.wait_closed()
-        server = await asyncio.start_server(tcp, "127.0.0.1", 0, ssl=tls)
+                try:
+                    await asyncio.wait_for(writer.wait_closed(), 5)
+                except (ConnectionResetError, ConnectionAbortedError) as exc:
+                    if not drained:
+                        raise
+                    print("Peer closed after response drain", repr(exc), flush=True)
+        def accept(reader, writer):
+            task = asyncio.create_task(tcp(reader, writer))
+            accepted.append((task, writer))
+        server = await asyncio.start_server(accept, "127.0.0.1", 0, ssl=tls, ssl_shutdown_timeout=3)
         base = f"https://localhost:{server.sockets[0].getsockname()[1]}"
         try:
             if mode == "optout":
@@ -147,9 +159,35 @@ async def main():
                 assert not h3_seen and blackhole.count == 0
                 print("Both installed compatibility facades preserved H1", flush=True)
         finally:
+            print("TEARDOWN start", len(accepted), flush=True)
             server.close()
-            await server.wait_closed()
-            udp.close()
-            peer.close()
-asyncio.run(main())
+            try:
+                await asyncio.wait_for(server.wait_closed(), 10)
+                # Server stopped accepting and all transport closes completed.
+                # Inspect every accepted handler, independent of callback timing.
+                results = await asyncio.wait_for(
+                    asyncio.gather(*(task for task, _ in accepted), return_exceptions=True), 10)
+                assert all(result is None for result in results), results
+                assert all(task.done() and not task.cancelled() and writer.is_closing()
+                           for task, writer in accepted)
+                print("TEARDOWN TCP handlers drained", len(accepted), flush=True)
+            finally:
+                for task, writer in accepted:
+                    if not task.done():
+                        writer.transport.abort()
+                udp.close()
+                peer.close()
+                await asyncio.sleep(0)
+                print("TEARDOWN UDP and QUIC peer closed", flush=True)
+if sys.platform == "win32":
+    # Windows Proactor SSL close callbacks can raise before resolving the
+    # stream close waiter. The fixture needs only loopback TCP/UDP and
+    # does not need asynchronous subprocess support (uses to_thread).
+    print("Fixture Windows selector event loop", flush=True)
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(main())
+else:
+    asyncio.run(main())
+print("FIXTURE main and event loop shutdown completed", flush=True)
+faulthandler.cancel_dump_traceback_later()
 
