@@ -48,4 +48,16 @@ async fn independent_quicgo_wire() {
  drop(s);drop(r);
  let mut r=tokio::time::timeout(Duration::from_secs(5),auto.get(&u(&tcp,"/recovery")).unwrap().send()).await.unwrap().unwrap();
  assert_eq!(r.version(),http::Version::HTTP_3);assert_eq!(r.text().await.unwrap(),"/recovery");
+ // The peer rejects before the delayed first nonempty DATA chunk. The
+ // second poll would panic: an accepted request-side stop must drop the
+ // producer rather than continue reading it or attempt to replay it.
+ let delayed_data=|| RequestBody::from_stream(stream::once(async {
+     tokio::time::sleep(Duration::from_millis(700)).await;
+     Ok(Bytes::from_static(b"delayed nonempty payload"))
+ }).chain(stream::once(async { panic!("producer polled after STOP_SENDING") })),None);
+ let mut r=auto.post(&u(&tcp,"/early-data")).unwrap().body(delayed_data()).send().await.unwrap();
+ assert_eq!(r.version(),http::Version::HTTP_3);assert_eq!(r.status().as_u16(),413);
+ assert_eq!(r.text().await.unwrap(),"declined");
+ let err=auto.post(&u(&tcp,"/early-data-abort")).unwrap().body(delayed_data()).send().await.expect_err("non-NO_ERROR stop must fail without fallback");
+ assert!(format!("{err:?}").contains("H3_INTERNAL_ERROR"),"{err:?}");
 }
