@@ -17,6 +17,20 @@ use crate::retry::RetryPolicy;
 #[cfg(feature = "advanced-routing")]
 use crate::transport::dialer::Dialer;
 
+#[cfg(feature = "http3")]
+#[derive(Clone, Copy)]
+pub(crate) enum H3Discovery {
+    Disabled,
+    Enabled,
+}
+
+#[cfg(feature = "http3")]
+impl H3Discovery {
+    pub(crate) fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
 /// Shared client configuration. This module is private; public builder
 /// methods remain declared in the parent `client` module.
 #[derive(Clone)]
@@ -51,7 +65,7 @@ pub(crate) struct ClientConfig {
     )]
     pub(crate) http_version_policy: HttpVersionPolicy,
     #[cfg(feature = "http3")]
-    pub(crate) h3_discovery_enabled: bool,
+    pub(crate) h3_discovery_enabled: H3Discovery,
 }
 
 impl std::fmt::Debug for ClientConfig {
@@ -118,7 +132,7 @@ impl Default for ClientConfig {
             uds_configured: false,
             http_version_policy: HttpVersionPolicy::default(),
             #[cfg(feature = "http3")]
-            h3_discovery_enabled: false,
+            h3_discovery_enabled: H3Discovery::Disabled,
         }
     }
 }

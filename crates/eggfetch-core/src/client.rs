@@ -1303,13 +1303,12 @@ impl ClientBuilder {
         let _ = self.http3_discovery;
         #[cfg(feature = "http3")]
         let h3_connector = if enabler.use_http3() || h3_discovery_enabled {
-            crate::transport::http3::H3Connector::with_datagram_route(
+            Some(crate::transport::http3::H3Connector::with_datagram_route(
                 self.tls_config.clone(),
                 &pool_config,
                 Some(transport_metrics.clone()),
                 self.datagram_dialer.clone(),
-            )
-            .ok()
+            ))
         } else {
             None
         };
@@ -1466,7 +1465,11 @@ impl ClientBuilder {
             uds_configured: self.uds_path.is_some(),
             http_version_policy: self.http_version_policy,
             #[cfg(feature = "http3")]
-            h3_discovery_enabled,
+            h3_discovery_enabled: if h3_discovery_enabled {
+                config::H3Discovery::Enabled
+            } else {
+                config::H3Discovery::Disabled
+            },
         };
 
         let pool = Pool::new(pool_config);
