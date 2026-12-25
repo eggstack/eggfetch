@@ -19,3 +19,47 @@ Decision baseline: `164c6b8068acb2ca7a04d04f865050d20c87c074`. This checklist re
 Existing CI: [explicit artifacts](https://github.com/eggstack/eggfetch/actions/runs/50705195376), [loopback lifecycle](https://github.com/eggstack/eggfetch/actions/runs/50705195390), [stock hybrid TLS](https://github.com/eggstack/eggfetch/actions/runs/50705195196). These are baseline evidence, not a pass for a changed default. The added loopback CI cases qualify explicit Auto policy and are not tests of the packaged defaults.
 
 References: [HTTP/3 connection management](https://www.rfc-editor.org/rfc/rfc9114.html#section-3), [Alt-Svc host authentication](https://www.rfc-editor.org/rfc/rfc7838.html#section-2.1).
+
+## Candidate evidence (Dec 25, 2026)
+
+The isolated candidate adds lazy per-family UDP endpoints, atomic bounded cache
+ownership, safe mixed-family address probing and native Python learned Alt-Svc.
+Rust callers retain their existing default; opt in on `ClientBuilder` with
+`http3_discovery(true)`. Native Python omission of all protocol options selects
+H1 plus learned H3. Set `http3=False` (optionally with `http2=True`) to opt out
+without changing the requested TCP policy; `http3=True` remains strict H3.
+Explicit protocol options, HTTPX/HTTPX2 facade defaults, and the cold one-shot
+CLI behavior are unchanged. No cross-invocation Alt-Svc persistence.
+
+The following are successful **staged Linux** runs, not final-release evidence:
+
+- [Lazy family and authenticated routing](https://github.com/eggstack/eggfetch/actions/runs/51549369558)
+- [Mixed family and installed explicit Auto](https://github.com/eggstack/eggfetch/actions/runs/51581696306)
+- [Bounded cache under cold churn](https://github.com/eggstack/eggfetch/actions/runs/51609331039)
+- [Independent discovery policy with and without H2](https://github.com/eggstack/eggfetch/actions/runs/51638743430)
+- [Installed native omission/opt-out and frozen facade wire behavior](https://github.com/eggstack/eggfetch/actions/runs/51640676129)
+- [Independent quic-go streaming, trailers and cancellation](https://github.com/eggstack/eggfetch/actions/runs/51664681682)
+- [UDP socket denial, authenticated CONNECT and IPv6 loopback](https://github.com/eggstack/eggfetch/actions/runs/51666594224)
+- [Transient-client lifetime and resource reclamation](https://github.com/eggstack/eggfetch/actions/runs/51689052166)
+- [IPv6 strict/learned H3 with kernel-denied IPv4 socket creation](https://github.com/eggstack/eggfetch/actions/runs/51712098429)
+
+The last gate is process-level, not a true IPv6-only network test. The
+unprivileged namespace was unavailable on the Linux CI runner; the retained
+namespace probe explicitly reports that gap and exercises ordinary IPv6 loopback
+instead. Resource reclamation measures cache ownership, transient socket/task
+counts and peer connections, not a universal bound on active connections.
+
+The consolidated non-publishing workflow `.github/workflows/http3-auto-qualification.yml`
+runs one set of Linux core tests, one installed native/CLI build with independent
+aioquic and network denial fixtures, and independent quic-go interoperability.
+Its scripts under `scripts/h3-qualification/` retain the wire assertions and
+private CA setup from the rehearsals. Process measurement and quic-go tests use
+temporary isolated Rust integration test targets and remove them after execution.
+
+**Still required:** successful consolidated exact candidate gate; reviewed
+eight-profile Rust API oracle snapshot update and semver; freeze final
+source/lockfile; advertised target installed tests; full wheel/sdist rehearsal
+and renewed Stage C HTTPX/HTTPX2 compatibility evidence, security and ordinary
+CI. A true IPv6-only network remains unqualified until actually tested or an
+explicit support decision is recorded. No merge/publication follows from
+these staged results alone.
