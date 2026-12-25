@@ -82,3 +82,23 @@ and the test-only binary-safe SOCKS fixture from
 The Cargo.lock blob is unchanged. Prior runs remain historical evidence; all
 final qualification must bind to the corrected candidate. True IPv6-only
 network qualification is still outstanding.
+
+### Early-response correction
+
+The exact corrective freeze `1eeaac925eb4c01042cb99639db1530e43c69fcc`
+passed ordinary and Stage C checks but exposed a real peer STOP_SENDING
+H3_NO_ERROR race in the independent quic-go strict request. As permitted by
+[RFC 9114 §4.1](https://www.rfc-editor.org/rfc/rfc9114.html#section-4.1),
+only a typed remote H3_NO_ERROR during DATA or FIN allows receipt of the
+actual response; no response, other reset codes, and producer errors remain
+failures after commit, never permitting fallback or replay. The producer
+ceases polling immediately when a DATA send detects that stop. This is not a
+promise to receive an early response while the producer is indefinitely
+stalled before its next DATA send. Reviewed source `29a539df03cf3e6b7b3944d2318faad46d510043`
+passed the three [consolidated gates](https://github.com/eggstack/eggfetch/actions/runs/51781189194)
+and [format, Clippy and committed negative regressions](https://github.com/eggstack/eggfetch/actions/runs/51781205992).
+The independent peer observed each FIN/DATA early-response and abort request
+once, with valid response status/body and retained normal upload/stream/cancel
+coverage. Cargo.lock is unchanged; all exact final release gates require
+requalification on the new freeze. Prior partial artifacts are historical.
+True IPv6-only network qualification remains outstanding.

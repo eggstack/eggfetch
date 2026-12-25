@@ -1301,13 +1301,22 @@ impl H3Connector {
         // as `Timeout{Write}` here and must not evict the connection.
         // Body-phase failures are post-commit (bytes may have been
         // delivered) and never safe for silent fallback.
+        // A typed remote H3_NO_ERROR while sending DATA is the same
+        // intentional request-side stop as at FIN (RFC 9114 §4.1).
+        // Stop pulling the producer immediately, and require a response.
+        // Producer errors and every other send error remain failures.
+        let classify_send = |result| match result {
+            Ok(()) => Ok(false),
+            Err(h3::error::StreamError::RemoteTerminate {
+                code: h3::error::Code::H3_NO_ERROR,
+                ..
+            }) => Ok(true),
+            Err(e) => Err(Error::H3Protocol(format!("send data: {e}"))),
+        };
         let send_body_result = async {
             match body {
-                RequestBody::Empty => Ok(()),
-                RequestBody::Bytes(bytes) => request_stream
-                    .send_data(bytes)
-                    .await
-                    .map_err(|e| Error::H3Protocol(format!("send data: {e}"))),
+                RequestBody::Empty => Ok(false),
+                RequestBody::Bytes(bytes) => classify_send(request_stream.send_data(bytes).await),
                 RequestBody::Stream {
                     stream: body_stream,
                     ..
@@ -1316,43 +1325,54 @@ impl H3Connector {
                     let mut body_stream = body_stream;
                     while let Some(chunk) = body_stream.next().await {
                         let bytes = chunk?;
-                        request_stream
-                            .send_data(bytes)
-                            .await
-                            .map_err(|e| Error::H3Protocol(format!("send data: {e}")))?;
+                        if classify_send(request_stream.send_data(bytes).await)? {
+                            return Ok(true);
+                        }
                     }
-                    Ok(())
+                    Ok(false)
                 }
             }
         }
         .await;
-        if let Err(e) = send_body_result {
-            // Write-phase timeouts (`Timeout{Write}`) and body producer
-            // errors are request scoped and must not evict the shared
-            // connection. H3 transport failures evict so the next attempt
-            // reconnects. All body-phase outcomes are post-commit for
-            // fallback gating.
-            let transport_failure = matches!(
-                e,
-                Error::H3Protocol(_)
-                    | Error::H3ConnectionClosed(_)
-                    | Error::H3Stream(_)
-                    | Error::H3Connect(_)
-            );
-            if transport_failure {
-                self.evict_if_current(&cache_key, &cell);
+        let stopped = match send_body_result {
+            Ok(stopped) => stopped,
+            Err(e) => {
+                // Write-phase timeouts and body producer errors are request
+                // scoped. H3 transport failures evict. All outcomes here
+                // remain post-commit for fallback gating.
+                let transport_failure = matches!(
+                    e,
+                    Error::H3Protocol(_)
+                        | Error::H3ConnectionClosed(_)
+                        | Error::H3Stream(_)
+                        | Error::H3Connect(_)
+                );
+                if transport_failure {
+                    self.evict_if_current(&cache_key, &cell);
+                }
+                return Err(map_err(with_route_evidence(e), true, false));
             }
-            return Err(map_err(with_route_evidence(e), true, false));
-        }
+        };
 
-        // Signal end of request body (post-commit).
-        if let Err(err) = request_stream.finish().await {
-            self.evict_if_current(&cache_key, &cell);
-            return Err(map_err(
-                with_route_evidence(Error::H3Protocol(format!("finish stream: {err}"))),
-                true,
-                false,
-            ));
+        // Signal end of request body only if the peer has not stopped it.
+        // Accept only a typed remote stream stop with H3_NO_ERROR here as
+        // well. Neither a DATA stop nor a FIN stop proves response success.
+        if !stopped {
+            match request_stream.finish().await {
+                Ok(())
+                | Err(h3::error::StreamError::RemoteTerminate {
+                    code: h3::error::Code::H3_NO_ERROR,
+                    ..
+                }) => {}
+                Err(err) => {
+                    self.evict_if_current(&cache_key, &cell);
+                    return Err(map_err(
+                        with_route_evidence(Error::H3Protocol(format!("finish stream: {err}"))),
+                        true,
+                        false,
+                    ));
+                }
+            }
         }
 
         // Receive response headers (post-commit: request was delivered).
@@ -1783,11 +1803,16 @@ mod tests {
                                 loop {
                                     let Ok(Some(resolver)) = server.accept().await else { break };
                                     let body = body.clone();
-                                    let Ok((_req, mut stream)) =
+                                    let Ok((req, mut stream)) =
                                         resolver.resolve_request().await
                                     else {
                                         continue;
                                     };
+                                    if req.uri().path() == "/no-response" {
+                                        stream.stop_sending(h3::error::Code::H3_NO_ERROR);
+                                        stream.stop_stream(h3::error::Code::H3_NO_ERROR);
+                                        continue;
+                                    }
                                     while stream.recv_data().await.ok().flatten().is_some() {}
                                     let resp = http::Response::builder()
                                         .status(200)
@@ -2008,6 +2033,84 @@ mod tests {
         assert!(
             aborted.is_err(),
             "cancellation must abort the pending connect promptly"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_error_stop_without_response_is_committed_failure() {
+        use futures_util::StreamExt;
+        let server = LocalH3Server::start(b"unused".to_vec());
+        let tls = crate::tls::TlsConfig::builder()
+            .danger_accept_invalid_certs(true)
+            .build();
+        let connector = H3Connector::new(Some(tls), &PoolConfig::default());
+        for with_data in [false, true] {
+            let producer = futures_util::stream::once(async move {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                with_data.then(|| Ok(bytes::Bytes::from_static(b"data")))
+            })
+            .filter_map(|chunk| async { chunk });
+            let body = RequestBody::from_stream(producer, None);
+            let address = format!("https://127.0.0.1:{}/no-response", server.addr.port());
+            let request = http::Request::builder()
+                .method(http::Method::POST)
+                .uri(&address)
+                .version(http::Version::HTTP_3)
+                .body(body)
+                .unwrap();
+            let error = tokio::time::timeout(
+                Duration::from_secs(5),
+                connector.send_request_with_alt(
+                    request,
+                    url::Url::parse(&address).unwrap(),
+                    None,
+                    Some(Duration::from_secs(2)),
+                ),
+            )
+            .await
+            .expect("response failure must terminate promptly")
+            .expect_err("NO_ERROR without response must not succeed");
+            assert!(error.body_committed);
+            assert!(!error.safe_for_fallback());
+            assert!(
+                matches!(error.error, Error::H3Protocol(ref message) if message.starts_with("recv response:")),
+                "{:?}",
+                error.error
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn body_producer_error_is_not_a_peer_stop() {
+        let server = LocalH3Server::start(b"unused".to_vec());
+        let tls = crate::tls::TlsConfig::builder()
+            .danger_accept_invalid_certs(true)
+            .build();
+        let connector = H3Connector::new(Some(tls), &PoolConfig::default());
+        let producer = futures_util::stream::once(async {
+            Err(Error::RequestBuild("producer sentinel".into()))
+        });
+        let body = RequestBody::from_stream(producer, None);
+        let address = format!("https://127.0.0.1:{}/", server.addr.port());
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(&address)
+            .version(http::Version::HTTP_3)
+            .body(body)
+            .unwrap();
+        let error = connector
+            .send_request_with_alt(
+                request,
+                url::Url::parse(&address).unwrap(),
+                None,
+                Some(Duration::from_secs(2)),
+            )
+            .await
+            .expect_err("producer failure must not become response success");
+        assert!(error.body_committed);
+        assert!(!error.safe_for_fallback());
+        assert!(
+            matches!(error.error, Error::RequestBuild(ref message) if message == "producer sentinel")
         );
     }
 

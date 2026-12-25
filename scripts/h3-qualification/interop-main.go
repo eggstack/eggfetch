@@ -31,6 +31,14 @@ func main() {
   case "/strict","/learned","/recovery":
    if r.Method!="GET" {http.Error(w,"wrong method",400);return}
    log.Printf("WIRE H3 GET %s",r.URL.Path);io.WriteString(w,r.URL.Path)
+  case "/early","/early-data":
+   if r.Method!="POST" {http.Error(w,"wrong method",400);return}
+   log.Printf("WIRE H3 POST %s",r.URL.Path)
+   w.WriteHeader(413);io.WriteString(w,"declined")
+  case "/early-abort","/early-data-abort":
+   if r.Method!="POST" {http.Error(w,"wrong method",400);return}
+   log.Printf("WIRE H3 POST %s",r.URL.Path)
+   panic("fixture intentionally aborts before response")
   case "/buffered","/upload":
    body,err:=io.ReadAll(io.LimitReader(r.Body,65537));if err!=nil {http.Error(w,"body",400);return}
    want:=byte(0x5a);if r.URL.Path=="/upload"{want=0x33}
