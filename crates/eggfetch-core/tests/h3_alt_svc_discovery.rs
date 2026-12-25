@@ -627,14 +627,7 @@ async fn discovery_uses_cached_h3_on_subsequent_request() {
 async fn authenticated_ipv6_alternative_uses_h3() {
     let ca = CertAuthority::new();
     let (h3_cert, h3_key) = ca.generate_server_cert(&["localhost"]);
-    let h3 = VerifiedH3Server::start_at(
-        h3_cert,
-        h3_key,
-        b"h3-v6".to_vec(),
-        false,
-        "[::1]:0",
-    )
-    .await;
+    let h3 = VerifiedH3Server::start_at(h3_cert, h3_key, b"h3-v6".to_vec(), false, "[::1]:0").await;
     let alt_value = format!("h3=\"[::1]:{}\"; ma=60", h3.addr.port());
     let h1 =
         HttpsAltSvcServer::start(&ca, &["localhost"], Some(alt_value), b"h1-body".to_vec()).await;
@@ -1093,18 +1086,37 @@ async fn h1_policy_discovery_is_independent_of_h2() {
     let alt = format!("h3=\":{}\"; ma=60", h3.addr.port());
     let h1 = HttpsAltSvcServer::start(&ca, &["localhost"], Some(alt), b"h1-cold".to_vec()).await;
     for enabled in [false, true] {
-        let tls = TlsConfig::builder().ca_certificate_pem(&ca.cert_pem()).expect("ca").build();
+        let tls = TlsConfig::builder()
+            .ca_certificate_pem(&ca.cert_pem())
+            .expect("ca")
+            .build();
         let client = Client::builder()
             .http_version_policy(HttpVersionPolicy::Http1Only)
             .http3_discovery(enabled)
             .tls_config(tls)
             .automatic_decompression(false)
             .build();
-        let mut first = client.get(&h1.url()).unwrap().send().await.expect("cold TCP");
+        let mut first = client
+            .get(&h1.url())
+            .unwrap()
+            .send()
+            .await
+            .expect("cold TCP");
         assert_eq!(first.text().await.expect("body"), "h1-cold");
         assert_eq!(client.transport_metrics().snapshot().h3_route_attempted, 0);
-        let mut second = client.get(&h1.url()).unwrap().send().await.expect("learned route");
-        assert_eq!(second.text().await.expect("body"), if enabled { "h3-discovered" } else { "h1-cold" });
-        assert_eq!(client.transport_metrics().snapshot().h3_route_attempted > 0, enabled);
+        let mut second = client
+            .get(&h1.url())
+            .unwrap()
+            .send()
+            .await
+            .expect("learned route");
+        assert_eq!(
+            second.text().await.expect("body"),
+            if enabled { "h3-discovered" } else { "h1-cold" }
+        );
+        assert_eq!(
+            client.transport_metrics().snapshot().h3_route_attempted > 0,
+            enabled
+        );
     }
 }

@@ -1291,8 +1291,14 @@ impl ClientBuilder {
             ))
         };
         #[cfg(feature = "http3")]
-        let h3_discovery_enabled = matches!(self.http_version_policy, HttpVersionPolicy::Auto { allow_http3: true })
-            || (self.http3_discovery && matches!(self.http_version_policy, HttpVersionPolicy::Http1Only | HttpVersionPolicy::Auto { .. }));
+        let h3_discovery_enabled = matches!(
+            self.http_version_policy,
+            HttpVersionPolicy::Auto { allow_http3: true }
+        ) || (self.http3_discovery
+            && matches!(
+                self.http_version_policy,
+                HttpVersionPolicy::Http1Only | HttpVersionPolicy::Auto { .. }
+            ));
         #[cfg(not(feature = "http3"))]
         let _ = self.http3_discovery;
         #[cfg(feature = "http3")]
@@ -1813,11 +1819,15 @@ mod tests {
             (HttpVersionPolicy::Http3Only, true, true),
             (HttpVersionPolicy::Auto { allow_http3: true }, false, true),
         ] {
-            let client = Client::builder().http_version_policy(policy).http3_discovery(discover).build();
+            let client = Client::builder()
+                .http_version_policy(policy)
+                .http3_discovery(discover)
+                .build();
             assert_eq!(client.inner.config.http_version_policy, policy);
             assert_eq!(client.inner.h3_connector.is_some(), has_h3);
             if policy == HttpVersionPolicy::Http1Only {
-                let enabler = HttpVersionPolicyEnabler::from_policy(client.inner.config.http_version_policy);
+                let enabler =
+                    HttpVersionPolicyEnabler::from_policy(client.inner.config.http_version_policy);
                 assert!(enabler.enable_http1());
                 assert!(!enabler.enable_http2());
             }

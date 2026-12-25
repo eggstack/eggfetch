@@ -269,15 +269,14 @@ fn h3_cache_get(cache: &H3SenderCache, key: &str) -> Option<CachedH3SenderCell> 
 }
 
 /// Remove only the generation that actually failed, atomically.
-fn h3_cache_remove_if_current(
-    cache: &H3SenderCache,
-    key: &str,
-    cell: &CachedH3SenderCell,
-) -> bool {
+fn h3_cache_remove_if_current(cache: &H3SenderCache, key: &str, cell: &CachedH3SenderCell) -> bool {
     let mut table = cache
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if table.get(key).is_some_and(|current| Arc::ptr_eq(current, cell)) {
+    if table
+        .get(key)
+        .is_some_and(|current| Arc::ptr_eq(current, cell))
+    {
         table.remove(key);
         true
     } else {
@@ -689,19 +688,21 @@ impl H3Connector {
         let mut last_err: Option<Error> = None;
         for (idx, addr) in addrs.iter().enumerate() {
             let addrs_left = u32::try_from(addrs.len().saturating_sub(idx)).unwrap_or(u32::MAX);
-            let remaining = remaining_connect_budget(deadline).map(|r| {
-                let share = r.checked_div(addrs_left.max(1)).unwrap_or(r);
-                // Never hand an attempt a zero budget while time remains;
-                // the deadline check below reports exhaustion instead.
-                share
-            }).or_else(|| {
-                // An absent caller deadline is not an instruction to let a
-                // blackholed first address starve all later candidates for
-                // the full QUIC idle timeout. Bound only the intermediate
-                // address probe; the final attempt still has no request
-                // deadline and retains the configured QUIC idle policy.
-                (addrs_left > 1).then_some(Duration::from_secs(3))
-            });
+            let remaining = remaining_connect_budget(deadline)
+                .map(|r| {
+                    let share = r.checked_div(addrs_left.max(1)).unwrap_or(r);
+                    // Never hand an attempt a zero budget while time remains;
+                    // the deadline check below reports exhaustion instead.
+                    share
+                })
+                .or_else(|| {
+                    // An absent caller deadline is not an instruction to let a
+                    // blackholed first address starve all later candidates for
+                    // the full QUIC idle timeout. Bound only the intermediate
+                    // address probe; the final attempt still has no request
+                    // deadline and retains the configured QUIC idle policy.
+                    (addrs_left > 1).then_some(Duration::from_secs(3))
+                });
             if deadline.is_some_and(|d| std::time::Instant::now() >= d)
                 || remaining.is_some_and(|r| r.is_zero())
             {
@@ -1418,7 +1419,11 @@ impl H3Connector {
                                 }
                                 Ok(None) => {}
                                 Err(e) => {
-                                    h3_cache_remove_if_current(&cache_for_body, &key_for_body, &cell_for_body);
+                                    h3_cache_remove_if_current(
+                                        &cache_for_body,
+                                        &key_for_body,
+                                        &cell_for_body,
+                                    );
                                     return Some((
                                         Err(Self::route_error_override(
                                             route_for_body.as_ref(),
@@ -1431,7 +1436,11 @@ impl H3Connector {
                             None
                         }
                         Err(e) => {
-                            h3_cache_remove_if_current(&cache_for_body, &key_for_body, &cell_for_body);
+                            h3_cache_remove_if_current(
+                                &cache_for_body,
+                                &key_for_body,
+                                &cell_for_body,
+                            );
                             Some((
                                 Err(Self::route_error_override(
                                     route_for_body.as_ref(),
@@ -1659,7 +1668,10 @@ mod tests {
             connector.bounded_cell(&format!("origin-{i}.example:443"));
         }
         for _ in 0..128 {
-            assert!(Arc::ptr_eq(&first, &connector.bounded_cell("hot.example:443")));
+            assert!(Arc::ptr_eq(
+                &first,
+                &connector.bounded_cell("hot.example:443")
+            ));
             assert_eq!(connector.cache_len(), H3_CACHE_MAX_ENTRIES);
         }
         assert_eq!(metrics.h3_cache_evictions.load(Ordering::Relaxed), 0);
@@ -1683,7 +1695,11 @@ mod tests {
         connector.evict_if_current(&key, &first);
         let second = connector.bounded_cell(&key);
         assert!(!Arc::ptr_eq(&first, &second));
-        assert!(!h3_cache_remove_if_current(&connector.sender_cache, &key, &first));
+        assert!(!h3_cache_remove_if_current(
+            &connector.sender_cache,
+            &key,
+            &first
+        ));
         connector.evict_if_current(&key, &first);
         assert!(
             connector.contains_origin(&key),
@@ -1732,7 +1748,10 @@ mod tests {
             Self::start_at(body, "127.0.0.1:0").await
         }
 
-        #[allow(clippy::unused_async, reason = "fixture shape; awaits live in the spawned task")]
+        #[allow(
+            clippy::unused_async,
+            reason = "fixture shape; awaits live in the spawned task"
+        )]
         async fn start_at(body: Vec<u8>, bind_addr: &str) -> Self {
             use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
             let cert_key =
@@ -1933,18 +1952,14 @@ mod tests {
     async fn mixed_family_fallback_without_caller_deadline() {
         // Hold the losing UDP address open so packets are actually blackholed,
         // not answered with an ICMP error. Exercise both address-family orders.
-        for (unreachable, reachable) in [
-            ("[::1]:0", "127.0.0.1:0"),
-            ("127.0.0.1:0", "[::1]:0"),
-        ] {
+        for (unreachable, reachable) in [("[::1]:0", "127.0.0.1:0"), ("127.0.0.1:0", "[::1]:0")] {
             let blackhole = std::net::UdpSocket::bind(unreachable).expect("blackhole");
             blackhole.set_nonblocking(true).expect("nonblocking");
             let server = LocalH3Server::start_at(b"mixed-family".to_vec(), reachable).await;
             let tls = crate::tls::TlsConfig::builder()
                 .danger_accept_invalid_certs(true)
                 .build();
-            let connector =
-                H3Connector::new(Some(tls), &PoolConfig::default()).expect("connector");
+            let connector = H3Connector::new(Some(tls), &PoolConfig::default()).expect("connector");
             let addrs = [blackhole.local_addr().expect("addr"), server.addr];
             let started = std::time::Instant::now();
             let conn = tokio::time::timeout(
@@ -1955,7 +1970,13 @@ mod tests {
             .expect("first-family blackhole must not consume full QUIC idle timeout")
             .expect("reachable second address");
             assert_eq!(conn.remote_address(), server.addr);
-            assert!(blackhole.recv_from(&mut [0u8; 2048]).expect("first family UDP").0 > 0);
+            assert!(
+                blackhole
+                    .recv_from(&mut [0u8; 2048])
+                    .expect("first family UDP")
+                    .0
+                    > 0
+            );
         }
     }
 
