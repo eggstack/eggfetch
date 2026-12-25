@@ -1794,11 +1794,16 @@ mod tests {
                                 loop {
                                     let Ok(Some(resolver)) = server.accept().await else { break };
                                     let body = body.clone();
-                                    let Ok((_req, mut stream)) =
+                                    let Ok((req, mut stream)) =
                                         resolver.resolve_request().await
                                     else {
                                         continue;
                                     };
+                                    if req.uri().path() == "/no-response" {
+                                        stream.stop_sending(h3::error::Code::H3_NO_ERROR);
+                                        stream.stop_stream(h3::error::Code::H3_NO_ERROR);
+                                        continue;
+                                    }
                                     while stream.recv_data().await.ok().flatten().is_some() {}
                                     let resp = http::Response::builder()
                                         .status(200)
@@ -2019,6 +2024,47 @@ mod tests {
         assert!(
             aborted.is_err(),
             "cancellation must abort the pending connect promptly"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_error_stop_without_response_is_committed_failure() {
+        use futures_util::StreamExt;
+        let server = LocalH3Server::start(b"unused".to_vec());
+        let tls = crate::tls::TlsConfig::builder()
+            .danger_accept_invalid_certs(true)
+            .build();
+        let connector = H3Connector::new(Some(tls), &PoolConfig::default());
+        let producer = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        })
+        .filter_map(|()| async { None::<Result<bytes::Bytes>> });
+        let body = RequestBody::from_stream(producer, None);
+        let address = format!("https://127.0.0.1:{}/no-response", server.addr.port());
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(&address)
+            .version(http::Version::HTTP_3)
+            .body(body)
+            .unwrap();
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            connector.send_request_with_alt(
+                request,
+                url::Url::parse(&address).unwrap(),
+                None,
+                Some(Duration::from_secs(2)),
+            ),
+        )
+        .await
+        .expect("response failure must terminate promptly")
+        .expect_err("NO_ERROR without response must not succeed");
+        assert!(error.body_committed);
+        assert!(!error.safe_for_fallback());
+        assert!(
+            matches!(error.error, Error::H3Protocol(ref message) if message.starts_with("recv response:")),
+            "{:?}",
+            error.error
         );
     }
 
