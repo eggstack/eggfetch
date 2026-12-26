@@ -1,10 +1,4 @@
-//! Connect-phase timeout wrapper for the hyper connector.
-//!
-//! Wraps an inner connector (typically `hyper_rustls::HttpsConnector`) and
-//! applies a deadline to the connection establishment phase (DNS resolution,
-//! TCP connect, TLS handshake).  The timeout does **not** cover request
-//! sending or response reading – those are handled by the `write` and `read`
-//! fields of [`Timeout`](crate::Timeout).
+//! Connect-phase deadline wrapper for Hyper's connector service.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -14,14 +8,7 @@ use std::time::Duration;
 use http::Uri;
 use tower_service::Service;
 
-/// A wrapper around a connector that enforces a connect-phase timeout.
-///
-/// The timeout bounds the entire connection-establishment sequence:
-/// DNS resolution → TCP connect → TLS handshake.  This is the behaviour
-/// expected by HTTPX's `timeout.connect` field.
-///
-/// When no timeout is configured (`None`), the inner connector is called
-/// directly without any wrapping overhead.
+/// Connector wrapper that bounds DNS, TCP, and TLS establishment.
 #[derive(Clone)]
 pub(crate) struct ConnectTimeout<C> {
     inner: C,

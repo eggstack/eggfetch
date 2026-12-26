@@ -11,15 +11,10 @@ pub struct PyLimits {
 impl PyLimits {
     /// Create new Limits.
     ///
-    /// Args:
-    ///     `max_connections`: Maximum concurrent connections (optional).
-    ///     `max_keepalive_connections`: Maximum idle keep-alive connections (optional).
-    ///         Maps to both the total idle cap and the per-host idle cap
-    ///         (matching `eggfetch_core::Limits::compat`, where both are 20
-    ///         by default). Multi-origin idle totals are therefore bounded by
-    ///         this value, mirroring the pinned HTTPX 0.28.1 profile.
-    ///     `keepalive_expiry`: Keep-alive timeout in seconds (optional).
-    ///     `max_connections_per_host`: Maximum connections per host (optional).
+    /// Args: `max_connections`, `max_keepalive_connections` (maps to both the
+    /// total idle cap and per-host idle cap, matching HTTPX 0.28.1 where both
+    /// default to 20), `keepalive_expiry` (seconds), and
+    /// `max_connections_per_host` (optional).
     #[new]
     #[pyo3(signature = (*, max_connections=None, max_keepalive_connections=None, keepalive_expiry=None, max_connections_per_host=None))]
     fn new(

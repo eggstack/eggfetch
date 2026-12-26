@@ -1,4 +1,4 @@
-"""Track 2: Client.stream() preserves per-call overrides.
+"""Client.stream() preserves per-call overrides.
 
 Tests that auth, follow_redirects, and timeout overrides are preserved
 through Client.stream() and AsyncClient.stream().
@@ -15,9 +15,6 @@ import pytest
 from eggfetch.compat.httpx import Client, AsyncClient, Timeout
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _StreamOverrideHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -65,9 +62,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Sync stream overrides
-# ---------------------------------------------------------------------------
 
 class TestSyncStreamOverrides:
     def test_stream_preserves_auth_override(self, server):
@@ -105,9 +99,6 @@ class TestSyncStreamOverrides:
                 assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Async stream overrides
-# ---------------------------------------------------------------------------
 
 class TestAsyncStreamOverrides:
     @pytest.mark.asyncio

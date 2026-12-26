@@ -1,9 +1,4 @@
-//! Redirect handling engine.
-//!
-//! Implements configurable redirect following with method rewrite rules,
-//! cross-origin header stripping, body replayability checks, and loop
-//! detection. The redirect engine lives entirely in the Rust core; the
-//! Python layer only configures policy and exposes response history.
+//! Redirect policy, request rewriting, and downgrade checks.
 
 use http::Method;
 #[cfg(feature = "high-level-url")]
@@ -18,24 +13,10 @@ use crate::headers::Headers;
 #[cfg(feature = "high-level-url")]
 use crate::request::Request;
 
-/// Policy for HTTPS-to-HTTP redirect downgrades.
-///
-/// This is a transport-security boundary, not an updater or
-/// application policy. When [`RedirectDowngradePolicy::Deny`] is selected,
-/// a redirect whose origin uses `https` and whose resolved target uses
-/// `http` is rejected before the next hop is dispatched. No request bytes
-/// are sent to the downgraded destination.
-///
-/// Relative and scheme-relative `Location` values resolve against the
-/// originating URL first, so a relative redirect from an `https` origin
-/// remains `https` and is allowed under `Deny`. Only an explicit
-/// downgrade to the `http` scheme is rejected.
+/// Controls whether HTTPS-to-HTTP redirect downgrades are allowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RedirectDowngradePolicy {
-    /// Allow HTTPS -> HTTP redirects (historical compatibility default).
-    ///
-    /// This preserves the pre-existing redirect behavior for callers that
-    /// have not opted into strict transport policy.
+    /// Allow HTTPS-to-HTTP redirects.
     #[default]
     Allow,
     /// Reject HTTPS -> HTTP redirects before second-hop I/O.
@@ -49,16 +30,12 @@ pub struct RedirectPolicy {
     pub follow: bool,
     /// Maximum number of redirects to follow before erroring.
     pub max_redirects: usize,
-    /// How to handle HTTPS -> HTTP redirect downgrades.
-    ///
-    /// Defaults to [`RedirectDowngradePolicy::Allow`] for compatibility.
-    /// Select [`RedirectDowngradePolicy::Deny`] to reject downgrades
-    /// before the downgraded request is dispatched.
+    /// Policy for HTTPS-to-HTTP redirect downgrades.
     pub downgrade: RedirectDowngradePolicy,
 }
 
 impl Default for RedirectPolicy {
-    /// Default: do not follow redirects. This matches HTTPX's default.
+    /// Uses the default redirect policy.
     fn default() -> Self {
         Self {
             follow: false,
@@ -69,12 +46,7 @@ impl Default for RedirectPolicy {
 }
 
 impl RedirectPolicy {
-    /// Create a new redirect policy with explicit settings.
-    ///
-    /// The downgrade policy defaults to
-    /// [`RedirectDowngradePolicy::Allow`] for compatibility. Use
-    /// [`RedirectPolicy::strict`] or [`RedirectPolicy::with_downgrade`]
-    /// to opt into downgrade rejection.
+    /// Creates a policy with the given follow setting and redirect limit.
     #[must_use]
     pub fn new(follow: bool, max_redirects: usize) -> Self {
         Self {
@@ -84,8 +56,7 @@ impl RedirectPolicy {
         }
     }
 
-    /// Create a strict policy that follows redirects but rejects
-    /// HTTPS -> HTTP downgrades before second-hop I/O.
+    /// Creates a policy that follows redirects but denies HTTPS downgrades.
     #[must_use]
     pub fn strict(max_redirects: usize) -> Self {
         Self {
@@ -102,46 +73,29 @@ impl RedirectPolicy {
         self
     }
 
-    /// Check whether a redirect from `from` to `to` is permitted by this
-    /// policy's downgrade rule.
-    ///
-    /// Returns `Ok(())` when the hop is allowed. Returns
-    /// [`Error::InvalidRedirectLocation`] when the hop is an HTTPS -> HTTP
-    /// downgrade and the policy is [`RedirectDowngradePolicy::Deny`].
-    /// Scheme allow-listing (`http`/`https` only) and userinfo rejection
-    /// are enforced separately by `validate_redirect_url`; this method
-    /// only enforces the downgrade boundary.
+    /// Checks whether a resolved hop violates this policy's downgrade rule.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidRedirectLocation`] on a denied downgrade.
+    /// Returns [`Error::InvalidRedirectLocation`] for a denied downgrade.
     #[cfg(feature = "high-level-url")]
     pub fn check_downgrade(&self, from: &Url, to: &Url) -> Result<()> {
         check_https_downgrade(from, to, self.downgrade)
     }
 }
 
-/// Returns `true` when a redirect moves from `https` to `http`.
-///
-/// Both URLs must already be resolved (relative and scheme-relative
-/// `Location` values resolved against the originating URL), so this is a
-/// plain scheme comparison.
+/// Tests whether resolved URLs move from HTTPS to HTTP.
 #[must_use]
 #[cfg(feature = "high-level-url")]
 pub fn is_https_downgrade(from: &Url, to: &Url) -> bool {
     from.scheme() == "https" && to.scheme() == "http"
 }
 
-/// Enforce a downgrade policy for a resolved redirect hop.
-///
-/// Returns `Ok(())` when the hop is allowed. When `policy` is
-/// [`RedirectDowngradePolicy::Deny`] and `to` is an `http` downgrade of an
-/// `https` origin, returns [`Error::InvalidRedirectLocation`] before any
-/// request is dispatched to `to`.
+/// Enforces the downgrade policy for a resolved redirect hop.
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidRedirectLocation`] on a denied downgrade.
+/// Returns [`Error::InvalidRedirectLocation`] for a denied downgrade.
 #[cfg(feature = "high-level-url")]
 pub fn check_https_downgrade(from: &Url, to: &Url, policy: RedirectDowngradePolicy) -> Result<()> {
     if policy == RedirectDowngradePolicy::Deny && is_https_downgrade(from, to) {
@@ -152,8 +106,7 @@ pub fn check_https_downgrade(from: &Url, to: &Url, policy: RedirectDowngradePoli
     Ok(())
 }
 
-/// Headers that should be removed when the body is dropped (e.g., on
-/// POST→GET rewrite).
+/// Body-specific headers removed when a redirect drops the body.
 #[cfg(feature = "high-level-url")]
 const BODY_HEADERS: &[&str] = &["content-length", "content-type", "transfer-encoding"];
 
@@ -163,12 +116,7 @@ pub fn is_redirect_status(status: http::StatusCode) -> bool {
     matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
 }
 
-/// Determine the method to use for a redirect request.
-///
-/// Rules:
-/// - 303 (See Other): all non-HEAD methods become GET, body dropped
-/// - 301/302: POST becomes GET (body dropped); other methods preserved
-/// - 307/308: method and body preserved
+/// Computes the method for a redirect response per HTTP redirect rules.
 #[must_use]
 pub fn redirect_method(status: http::StatusCode, current_method: &Method) -> Method {
     match status.as_u16() {
@@ -190,12 +138,7 @@ pub fn redirect_method(status: http::StatusCode, current_method: &Method) -> Met
     }
 }
 
-/// Returns `true` if the redirect drops the request payload.
-///
-/// Rules (RFC 9110 §15.4.3/§15.4.4):
-/// - 303: the method is rewritten to GET (except HEAD) and the payload
-///   plus content-related headers are removed for **all** methods.
-/// - 301/302: POST→GET rewrites drop the body; other methods preserved.
+/// Returns whether redirect rules remove the request body (RFC 9110 §15.4).
 #[must_use]
 pub fn drops_body_on_redirect(status: http::StatusCode, current_method: &Method) -> bool {
     if status.as_u16() == 303 {
@@ -205,27 +148,14 @@ pub fn drops_body_on_redirect(status: http::StatusCode, current_method: &Method)
     current_method == Method::POST && new_method == Method::GET
 }
 
-/// Build a follow-up request from a redirect response and the original
-/// request.
+/// Builds the follow-up request and applies redirect method and header rules.
 ///
-/// Applies method rewrite rules, strips sensitive headers on cross-origin
-/// redirects, removes body-specific headers when the body is dropped,
-/// and returns the new request with an empty body.
-///
-/// This compatibility entry point preserves the historical behavior of
-/// allowing HTTPS -> HTTP downgrades. Callers that need downgrade
-/// rejection should use
-/// [`build_redirect_request_with_redirect_policy`] with a
-/// [`RedirectPolicy`] whose [`downgrade`](RedirectPolicy::downgrade) is
-/// [`RedirectDowngradePolicy::Deny`]; the redirect pipeline enforces the
-/// client policy automatically.
+/// HTTPS-to-HTTP downgrades are allowed; use
+/// [`build_redirect_request_with_redirect_policy`] to enforce a policy.
 ///
 /// # Errors
 ///
-/// Returns an error if:
-/// - The redirect location is missing or invalid
-/// - The redirect URL uses an unsupported scheme
-/// - The body needs to be resent but is not replayable
+/// Returns an error for an invalid location, unsupported scheme, or non-replayable body.
 #[cfg(feature = "high-level-url")]
 pub fn build_redirect_request(
     original: &Request,
@@ -243,17 +173,11 @@ pub fn build_redirect_request(
     )
 }
 
-/// Build a follow-up request while enforcing a [`RedirectPolicy`]'s
-/// downgrade rule.
-///
-/// Behaves like [`build_redirect_request`], except an HTTPS -> HTTP
-/// downgrade is rejected before the returned request could be dispatched
-/// when `policy.downgrade` is [`RedirectDowngradePolicy::Deny`].
+/// Builds a follow-up request while enforcing the policy's downgrade rule.
 ///
 /// # Errors
 ///
-/// Same as [`build_redirect_request`], plus
-/// [`Error::InvalidRedirectLocation`] on a denied downgrade.
+/// Returns redirect construction errors or a denied-downgrade error.
 #[cfg(feature = "high-level-url")]
 pub fn build_redirect_request_with_redirect_policy(
     original: &Request,
@@ -266,18 +190,6 @@ pub fn build_redirect_request_with_redirect_policy(
     build_redirect_request_with_method(original, location, new_method, drop_body, policy.downgrade)
 }
 
-/// Build a follow-up request using a precomputed redirect method and
-/// body-dropping decision.
-///
-/// Internal fast path for the pipeline, which already evaluated
-/// [`redirect_method`] and [`drops_body_on_redirect`] for the hop. The
-/// `downgrade` policy is enforced after URL resolution and before the
-/// caller can dispatch the next hop.
-///
-/// # Errors
-///
-/// Same as [`build_redirect_request`], plus
-/// [`Error::InvalidRedirectLocation`] on a denied downgrade.
 #[cfg(feature = "high-level-url")]
 pub(crate) fn build_redirect_request_with_policy(
     original: &Request,
@@ -289,16 +201,6 @@ pub(crate) fn build_redirect_request_with_policy(
     build_redirect_request_with_method(original, location, new_method, drop_body, downgrade)
 }
 
-/// Shared redirect-request constructor.
-///
-/// Kept private so the public surface stays at the two entry points
-/// above plus the pipeline path. `downgrade` is enforced after scheme
-/// validation and before headers/body are finalized.
-///
-/// # Errors
-///
-/// Same as [`build_redirect_request`], plus
-/// [`Error::InvalidRedirectLocation`] on a denied downgrade.
 #[cfg(feature = "high-level-url")]
 fn build_redirect_request_with_method(
     original: &Request,
@@ -325,11 +227,7 @@ fn build_redirect_request_with_method(
     let mut redirect_request = Request::new(new_method, new_url);
     *redirect_request.headers_mut() = new_headers;
     redirect_request.set_body(new_body);
-    // Deliberately do not carry the original request's wire version:
-    // the redirect target may be a different host whose negotiated
-    // protocol differs (matching httpx, which rebuilds the request).
-    // ALPN governs TLS paths and the version policy lives on the
-    // client config.
+    // The client negotiates protocol independently for the redirect target.
 
     Ok(redirect_request)
 }
@@ -367,21 +265,12 @@ fn strip_headers_for_redirect(
     new_url: &Url,
     drop_body: bool,
 ) {
-    // Always strip `authorization` and `proxy-authorization`. The pipeline
-    // re-applies configured auth via `resolve_request_auth`, and leaving
-    // the prior hop's header in place would trigger `ConflictingAuth` on
-    // same-origin redirects that inherit the header. Stripping here is
-    // safe because the pipeline decides whether to re-attach credentials
-    // based on the `credentials_allowed` flag for the hop.
+    // Strip auth headers here; the pipeline reapplies credentials only when allowed.
     for name in ["authorization", "proxy-authorization"] {
         headers.remove(name);
     }
 
-    // Strip remaining sensitive headers on cross-origin redirects.
-    // `authorization` and `proxy-authorization` were already stripped above,
-    // so only the cross-origin-specific entries remain here. `referer` and
-    // `origin` are credential-adjacent (they leak the source URL) and are
-    // stripped with the strict jar policy.
+    // Cross-origin redirects also strip cookies and source metadata.
     let cross_origin = original_url.origin() != new_url.origin();
     if cross_origin {
         for name in ["cookie", "host", "referer", "origin"] {
@@ -554,15 +443,8 @@ mod tests {
         assert!(!drops_body_on_redirect(StatusCode::FOUND, &Method::GET));
     }
 
-    // --- build_redirect_request tests ---
-
     #[test]
     fn build_redirect_same_origin_strips_authorization() {
-        // The pipeline re-applies configured auth via `resolve_request_auth`;
-        // leaving the prior hop's `Authorization` in place would trigger
-        // `ConflictingAuth` on a same-origin redirect that inherits the
-        // header. `cookie` and `host` survive same-origin redirects so the
-        // server sees the same session state.
         let mut req = Request::new(Method::GET, Url::parse("https://example.com/a").unwrap());
         req.headers_mut()
             .insert("authorization", "Bearer tok")
@@ -684,9 +566,6 @@ mod tests {
 
     #[test]
     fn build_redirect_does_not_preserve_original_version() {
-        // The redirect target may negotiate a different protocol than the
-        // original host; the rebuilt request must not inherit the old
-        // wire version.
         let mut req = Request::new(Method::GET, Url::parse("https://example.com/a").unwrap());
         req.set_version(http::Version::HTTP_2);
 
@@ -712,8 +591,6 @@ mod tests {
         assert!(redirect.body().is_empty());
     }
 
-    // --- RedirectPolicy tests ---
-
     #[test]
     fn redirect_policy_default() {
         let policy = RedirectPolicy::default();
@@ -727,8 +604,6 @@ mod tests {
         let policy = RedirectPolicy::new(true, 5);
         assert!(policy.follow);
         assert_eq!(policy.max_redirects, 5);
-        // Compatibility: historical behavior allows downgrades unless the
-        // caller opts into strict mode.
         assert_eq!(policy.downgrade, RedirectDowngradePolicy::Allow);
     }
 
@@ -756,7 +631,6 @@ mod tests {
         assert!(is_https_downgrade(&https, &http));
         assert!(!is_https_downgrade(&https, &https_other));
         assert!(!is_https_downgrade(&http_origin, &http));
-        // Upgrades are never downgrades.
         assert!(!is_https_downgrade(&http_origin, &https));
     }
 
@@ -770,8 +644,6 @@ mod tests {
 
     #[test]
     fn strict_policy_allows_relative_https_equivalent() {
-        // A relative Location resolves against the https origin, so the
-        // resolved target stays https and must succeed under Deny.
         let policy = RedirectPolicy::strict(5);
         let req = Request::new(Method::GET, Url::parse("https://example.com/a").unwrap());
         let redirect =
@@ -806,8 +678,6 @@ mod tests {
 
     #[test]
     fn compat_policy_allows_https_to_http() {
-        // Default/compat behavior is unchanged when strict mode is not
-        // selected: downgrades still build.
         let policy = RedirectPolicy::new(true, 5);
         let req = Request::new(Method::GET, Url::parse("https://example.com/a").unwrap());
         let redirect = build_redirect_request_with_redirect_policy(
@@ -822,7 +692,6 @@ mod tests {
 
     #[test]
     fn compat_build_redirect_request_allows_downgrade() {
-        // The historical entry point stays compatibility-preserving.
         let req = Request::new(Method::GET, Url::parse("https://example.com/a").unwrap());
         let redirect = build_redirect_request(&req, StatusCode::FOUND, "http://example.com/b")
             .expect("compat entry point allows downgrade");
@@ -831,9 +700,6 @@ mod tests {
 
     #[test]
     fn strict_build_redirect_rejects_downgrade_before_dispatch() {
-        // The builder returns Err without producing a dispatchable
-        // request: there is no next-hop request object to send, so no
-        // second-hop I/O can occur.
         let policy = RedirectPolicy::strict(5);
         let req = Request::new(Method::GET, Url::parse("https://example.com/a").unwrap());
         let err = build_redirect_request_with_redirect_policy(
@@ -848,8 +714,6 @@ mod tests {
 
     #[test]
     fn strict_multi_hop_chain_rejects_on_downgrade_hop() {
-        // Simulate a multi-hop HTTPS chain followed by a downgrade: the
-        // first hops succeed, the downgrade hop fails.
         let policy = RedirectPolicy::strict(5);
         let first = Request::new(Method::GET, Url::parse("https://a.example/1").unwrap());
         let second = build_redirect_request_with_redirect_policy(
@@ -873,8 +737,6 @@ mod tests {
 
     #[test]
     fn strict_cross_origin_https_preserves_header_stripping() {
-        // Sensitive-header stripping is unchanged for allowed
-        // cross-origin redirects under strict mode.
         let policy = RedirectPolicy::strict(5);
         let mut req = Request::new(Method::GET, Url::parse("https://example.com/a").unwrap());
         req.headers_mut()

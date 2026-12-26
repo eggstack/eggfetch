@@ -108,9 +108,6 @@ class BasicAuth(Auth):
         return "BasicAuth(<redacted>)"
 
 
-# ---------------------------------------------------------------------------
-# Digest auth helpers
-# ---------------------------------------------------------------------------
 
 def _parse_challenge(header_value: str) -> dict[str, str]:
     """Parse a ``WWW-Authenticate: Digest …`` header into a dict.

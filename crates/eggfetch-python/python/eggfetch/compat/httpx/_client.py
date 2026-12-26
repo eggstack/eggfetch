@@ -53,7 +53,6 @@ _USE_CLIENT_DEFAULT = object()
 _MOUNT_NO_MATCH = object()
 
 
-# ── Client state ────────────────────────────────────────────────────────
 
 class _ClientState(enum.Enum):
     UNOPENED = "unopened"
@@ -61,7 +60,6 @@ class _ClientState(enum.Enum):
     CLOSED = "closed"
 
 
-# ── Auth normalization ──────────────────────────────────────────────────
 
 class _FunctionAuth(Auth):
     """Adapter wrapping a callable as a compatibility Auth object.
@@ -139,7 +137,6 @@ def _extract_url_credentials(url: URL) -> Auth | None:
     return None
 
 
-# ── Protocol validation ─────────────────────────────────────────────────
 
 def _validate_protocol_options(http1: bool, http2: bool) -> None:
     """Validate protocol combination.  Raises ValueError on invalid combos."""
@@ -149,7 +146,6 @@ def _validate_protocol_options(http1: bool, http2: bool) -> None:
         )
 
 
-# ── Transport option validation ───────────────────────────────────────
 
 def _convert_socket_option(option: tuple) -> tuple[int, int, bytes]:
     """Convert a socket option tuple to (level, option, value) ints.
@@ -191,10 +187,9 @@ def _convert_socket_option(option: tuple) -> tuple[int, int, bytes]:
             if value < 0:
                 value = value.to_bytes(4, byteorder=sys.byteorder, signed=True)
             else:
-                # The native connector interprets buffer sizes as u32 while
-                # boolean options read the same bytes as i32. Preserve the
-                # full four-byte socket value instead of rejecting valid
-                # values above the signed 32-bit range.
+                # Native connector reads buffer sizes as u32 and boolean
+                # options as i32; preserve the full unsigned 4-byte value
+                # instead of rejecting values above the signed range.
                 value = value.to_bytes(4, byteorder=sys.byteorder, signed=False)
         except OverflowError as exc:
             raise ValueError("socket option integer must fit in 32 bits") from exc
@@ -241,7 +236,6 @@ def _validate_transport_options(
                 )
 
 
-# ── Default headers ─────────────────────────────────────────────────────
 
 def _default_httpx_headers() -> Headers:
     """Return HTTPX-equivalent default headers."""
@@ -271,11 +265,9 @@ def _merge_default_headers(user_headers) -> Headers:
 
 def _convert_timeout(timeout):
     if isinstance(timeout, Timeout):
-        # NOTE: `Timeout.total` is intentionally not forwarded. Like HTTPX,
-        # this layer enforces only the four phases (connect/read/write/pool);
-        # the project policy is to never synthesize a native outer deadline
-        # from `total` (see `Timeout.total` docs). A scalar `Timeout(5.0)`
-        # already fans out into the four phases, so nothing is lost.
+        # `Timeout.total` is deliberately not forwarded: like HTTPX, this
+        # layer enforces only the four phases, never synthesizing an outer
+        # deadline; scalar `Timeout(5.0)` already fans out to all four.
         return eggfetch.Timeout(
             connect=timeout.connect,
             read=timeout.read,
@@ -364,10 +356,9 @@ def _convert_proxy(proxy):
             )
         return url
     if isinstance(proxy, str):
-        # Keep URL user-info inside the compatibility Proxy object. The
-        # native adapter deliberately rejects credential-bearing URL strings,
-        # while HTTPX accepts them and sends the decoded credentials on the
-        # proxy leg (including SOCKS username/password negotiation).
+        # Keep URL user-info inside the compat Proxy object: the native
+        # adapter rejects credential-bearing URL strings, while HTTPX sends
+        # decoded credentials on the proxy leg (including SOCKS auth).
         return Proxy(proxy)
     return None
 
@@ -387,12 +378,9 @@ def _map_exception(native_exc, compat_request=None):
     if isinstance(native_exc, eggfetch.WriteTimeout):
         return WriteTimeout(message=msg, request=compat_request)
     if isinstance(native_exc, eggfetch.TimeoutException):
-        # Typed phases arrive as distinct native subclasses (PoolTimeout,
-        # ConnectTimeout, ReadTimeout, WriteTimeout) handled above. A bare
-        # TimeoutException is the total-phase wall-clock deadline, which
-        # stays generic (matching httpx, where `total` has no dedicated
-        # subclass). Branch on type only — never message substrings — so a
-        # core error-message rewording cannot silently mis-map.
+        # Typed phases are distinct native subclasses handled above; a bare
+        # TimeoutException is the total-phase deadline, generic as in httpx.
+        # Branch on type only (never message substrings) to avoid drift.
         return TimeoutException(message=msg, request=compat_request)
 
     if isinstance(native_exc, eggfetch.NetworkError):
@@ -513,10 +501,8 @@ def _wrap_streaming_response(native_resp, compat_request=None, default_encoding=
     if hasattr(native_resp, "reason_phrase") and native_resp.reason_phrase:
         extensions.setdefault("reason_phrase", native_resp.reason_phrase)
 
-    # Preserve buffered content when wrapping a compat Response that was
-    # constructed with content= but is being streamed.  This matches
-    # HTTPX's expectation that a buffered response still yields its body
-    # through streaming iteration.
+    # Preserve buffered content when wrapping a compat Response with
+    # content= as a stream, matching HTTPX's streaming-iteration behavior.
     if existing_content is not None and stream_obj is None:
         def _buffer_iter():
             yield existing_content
@@ -573,7 +559,6 @@ def _build_native_kwargs(request, follow_redirects=None, timeout=_USE_CLIENT_DEF
     return kwargs
 
 
-# ── Mount pattern matching (Track 3) ───────────────────────────────────
 
 def _parse_mount_pattern(pattern: str):
     """Parse a mount pattern into ``(scheme, host, port, path)`` components.
@@ -628,23 +613,11 @@ def _host_matches(url_host: str | None, pat_host: str | None, is_wildcard: bool)
 def _match_mount(url, mounts):
     """Find the best matching transport for *url* from *mounts* dict.
 
-    Priority follows HTTPX 0.28.1 ordering (highest wins):
-
-    1. Exact host + port + path                                      — 10 000
-    2. Wildcard domain + port + path                                  — 9 500
-    3. Exact host + port (no path)                                    — 500
-    4. Wildcard domain + port (no path)                               — 450
-    5. Exact host + path (no port)                                    — 200 + len(path)
-    6. Wildcard domain + path (no port)                               — 150 + len(path)
-    7. Exact host only                                                — 200
-    8. Wildcard domain only                                           — 150
-    9. Scheme only (``http://`` or ``https://``)                       — 10
-    10. Catch-all (``all://``)                                         — 0
-
-    Returns:
-    - The matched transport object, or
-    - ``None`` if a pattern matched ``None`` (explicit bypass), or
-    - ``_MOUNT_NO_MATCH`` if nothing matched.
+    Priority follows HTTPX 0.28.1 (highest wins): exact host+port+path, then
+    wildcard domain+port+path, exact/wildcard host+port, exact/wildcard
+    host+path, exact/wildcard host, scheme only, and catch-all ``all://``.
+    Returns the matched transport, ``None`` for an explicit bypass, or
+    ``_MOUNT_NO_MATCH`` when nothing matches.
     """
     if not mounts:
         return _MOUNT_NO_MATCH
@@ -747,7 +720,6 @@ def _validate_mount_pattern(pattern: str) -> None:
         )
 
 
-# ── Effective timeout extension (Track 1.3) ────────────────────────────
 
 def _timeout_mapping(timeout):
     if isinstance(timeout, Timeout):
@@ -785,7 +757,6 @@ def _ensure_timeout_extension(request: Request, timeout) -> None:
         request.extensions["timeout"] = _timeout_mapping(timeout)
 
 
-# ── Redirect helpers (Phase 4, Track 2) ────────────────────────────────
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
@@ -827,19 +798,14 @@ def _is_https_redirect(url: URL, location: URL) -> bool:
     )
 
 
-# ── Body replay classifier (Track 3) ──────────────────────────────────
 
 class _BodyReplay:
     """Classify a Request body for redirect replay.
 
-    Classifications:
-    - ``empty``: no body present
-    - ``buffered``: stable ``_content`` bytes, always replayable
-    - ``reusable-stream``: ``ByteStream`` with known-good content
-    - ``multipart-reconstructable``: ``_files`` + ``_multipart_data`` with
-      all-immutable parts (bytes/tuple with bytes content)
-    - ``one-shot``: generator or iterator that cannot be replayed
-    - ``unsupported``: body state that cannot be safely replayed
+    Kinds: ``empty``, ``buffered`` (stable ``_content``), ``reusable-stream``
+    (``ByteStream``), ``multipart-reconstructable`` (immutable ``_files`` and
+    ``_multipart_data``), ``one-shot`` (generator/iterator), and
+    ``unsupported`` (cannot be safely replayed).
     """
 
     __slots__ = ("kind", "content", "files", "multipart_data")
@@ -972,10 +938,8 @@ def _redirect_url(request: Request, response: Response) -> URL:
         return request.url
 
     try:
-        # RFC 3986 reference resolution against the current request URL.
-        # This handles relative locations ("./b", "../baz"), absolute
-        # paths ("/b"), and protocol-relative locations ("//other.com/x",
-        # which inherits the scheme from the base URL).
+        # RFC 3986 reference resolution against the request URL: handles
+        # relative locations, absolute paths, and protocol-relative locations.
         url = URL(urllib.parse.urljoin(str(request.url), location))
     except Exception:
         raise InvalidURL(f"Invalid URL in location header: {location}")
@@ -1127,25 +1091,20 @@ def _clean_redirect_extensions(request: Request) -> dict:
     """Build extensions dict for a redirect request."""
     extensions = dict(request.extensions)
     extensions.pop("_eggfetch_started_at", None)
-    # Wire-level transport hints are single-hop only: native redirect hops
-    # clear `target`/`sni_hostname`/`trace` (except same-origin resolved
-    # destination, which is Rust-only and never set from Python). The compat
-    # facade reimplements redirects in Python with native redirects disabled,
-    # so clear them here to prevent an attacker-controlled 302 from pinning
-    # the next hop's wire target/SNI/trace to the wrong origin.
+    # Wire-level transport hints are single-hop only: clear them so a
+    # redirect cannot pin the next hop's target/SNI/trace to the wrong origin
+    # (the facade reimplements redirects in Python).
     extensions.pop("target", None)
     extensions.pop("sni_hostname", None)
     extensions.pop("trace", None)
     return extensions
 
 
-# ── Client ──────────────────────────────────────────────────────────────
 
 class Client:
-    # NOTE: no `decompress` parameter, by design. HTTPX 0.28.1 `Client` has
-    # no such knob (decoding is automatic), so the facade keeps the exact
-    # HTTPX signature for parity. Native `eggfetch.Client` (and per-request
-    # `decompress=`) remains the escape hatch for direct users.
+    # No `decompress` parameter by design: HTTPX 0.28.1 `Client` has no such
+    # knob, and the facade keeps its exact signature. Native `eggfetch.Client`
+    # remains the escape hatch for per-request decompression control.
     def __init__(
         self,
         *,
@@ -1244,10 +1203,8 @@ class Client:
                     kwargs["proxy"] = _convert_proxy(self._proxy)
             kwargs["http1"] = self._http1
             kwargs["http2"] = self._http2
-            # The facade is HTTPX-shaped: it must use HTTPX 0.28.1's
-            # `NO_PROXY` rules and normalize `socks5://` to `socks5h://`.
-            # The native `eggfetch` surface keeps native semantics by
-            # default, so the facade opts in explicitly (ADR-0009 rule 5).
+            # The facade opts into HTTPX-shaped proxy env semantics:
+            # HTTPX 0.28.1 `NO_PROXY` rules and `socks5://` -> `socks5h://`.
             kwargs["proxy_env"] = "httpx"
             try:
                 self._native_client = eggfetch.Client(**kwargs)
@@ -1369,19 +1326,13 @@ class Client:
             extensions=merged_extensions if merged_extensions else None,
         )
 
-    # ── One-hop dispatch (Track 1) ──────────────────────────────────────
 
     def _dispatch_one_hop(self, request, *, stream=False):
         """Send exactly one prepared Request through exactly one transport.
 
-        This function must not:
-        - apply auth
-        - follow redirects
-        - run user event hooks
-        - mutate cookie state
-        - append history
-
-        Native dispatches always use ``follow_redirects=False``.
+        Must not apply auth, follow redirects, run event hooks, mutate cookie
+        state, or append history; native dispatches always use
+        ``follow_redirects=False``.
         """
         request.extensions.setdefault("_eggfetch_started_at", time.monotonic())
         _ensure_timeout_extension(request, self._timeout)
@@ -1423,7 +1374,7 @@ class Client:
 
     def _send_via_native(self, request, *, stream=False):
         self._ensure_client()
-        # Track 1.2: Force one-hop mode — never follow redirects internally.
+        # Force one-hop mode — never follow redirects internally.
         kwargs = _build_native_kwargs(
             request, follow_redirects=False, timeout=_request_timeout(request, self._timeout),
         )
@@ -1440,7 +1391,6 @@ class Client:
             return _wrap_streaming_response(native_resp, request, self._default_encoding)
         return _wrap_response(native_resp, request, self._default_encoding)
 
-    # ── Per-hop send (Track 4) ──────────────────────────────────────────
 
     def _send_single_request(self, request, *, stream=False):
         """Dispatch a single request through the transport layer.
@@ -1772,7 +1722,6 @@ class Client:
             if response is not None:
                 response.close()
 
-    # ── Ownership and close (Track 6) ───────────────────────────────────
 
     def close(self) -> None:
         if self._state == _ClientState.CLOSED:
@@ -1917,11 +1866,9 @@ class AsyncClient:
         self._max_redirects = max_redirects
         self._event_hooks = event_hooks or {"request": [], "response": []}
         self._base_url = URL(base_url) if not isinstance(base_url, URL) else base_url
-        # HTTPX's ``transport=`` argument is the async transport for
-        # AsyncClient.  Keep the legacy explicit ``async_transport`` alias,
-        # but dispatch the public argument through the async path as well.
-        # ``_transport`` still tracks the object so it participates in
-        # ownership tracking and close deduplication.
+        # HTTPX's ``transport=`` is the async transport for AsyncClient; keep
+        # the legacy ``async_transport`` alias, but ``_transport`` still tracks
+        # the object for ownership and close deduplication.
         self._transport = transport
         self._async_transport = async_transport or transport
         self._default_encoding = default_encoding
@@ -1982,10 +1929,8 @@ class AsyncClient:
                     kwargs["proxy"] = _convert_proxy(self._proxy)
             kwargs["http1"] = self._http1
             kwargs["http2"] = self._http2
-            # The facade is HTTPX-shaped: it must use HTTPX 0.28.1's
-            # `NO_PROXY` rules and normalize `socks5://` to `socks5h://`.
-            # The native `eggfetch` surface keeps native semantics by
-            # default, so the facade opts in explicitly (ADR-0009 rule 5).
+            # The facade opts into HTTPX-shaped proxy env semantics:
+            # HTTPX 0.28.1 `NO_PROXY` rules and `socks5://` -> `socks5h://`.
             kwargs["proxy_env"] = "httpx"
             try:
                 self._native_client = eggfetch.AsyncClient(**kwargs)
@@ -2107,19 +2052,13 @@ class AsyncClient:
             extensions=merged_extensions if merged_extensions else None,
         )
 
-    # ── One-hop dispatch (Track 1) ──────────────────────────────────────
 
     async def _dispatch_one_hop(self, request, *, stream=False):
         """Send exactly one prepared Request through exactly one transport.
 
-        This function must not:
-        - apply auth
-        - follow redirects
-        - run user event hooks
-        - mutate cookie state
-        - append history
-
-        Native dispatches always use ``follow_redirects=False``.
+        Must not apply auth, follow redirects, run event hooks, mutate cookie
+        state, or append history; native dispatches always use
+        ``follow_redirects=False``.
         """
         request.extensions.setdefault("_eggfetch_started_at", time.monotonic())
         _ensure_timeout_extension(request, self._timeout)
@@ -2183,7 +2122,7 @@ class AsyncClient:
 
     async def _send_via_native(self, request, *, stream=False):
         self._ensure_client()
-        # Track 1.2: Force one-hop mode — never follow redirects internally.
+        # Force one-hop mode — never follow redirects internally.
         kwargs = _build_native_kwargs(
             request, follow_redirects=False, timeout=_request_timeout(request, self._timeout),
         )
@@ -2275,7 +2214,6 @@ class AsyncClient:
 
         return response
 
-    # ── Per-hop send (Track 4) ──────────────────────────────────────────
 
     async def _run_request_hooks(self, request):
         """Run request hooks, awaiting if necessary."""
@@ -2535,7 +2473,6 @@ class AsyncClient:
                 else:
                     response.close()
 
-    # ── Ownership and close (Track 6) ───────────────────────────────────
 
     async def close(self) -> None:
         if self._state == _ClientState.CLOSED:

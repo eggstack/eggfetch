@@ -15,14 +15,7 @@ use crate::response::Response;
 use crate::trace::{OnEventAction, TraceEvent, TraceObserver, TracePhase};
 use crate::transport::HyperRequestBody;
 
-/// Emit the `send_request_headers/Started` trace event.
-///
-/// Shared by the standard Hyper, specialized-direct, SNI-direct, and UDS
-/// paths so trace start/abort semantics cannot diverge.
-///
-/// # Errors
-///
-/// Returns [`Error::TraceCallbackAborted`] when the observer aborts dispatch.
+/// Emit the request-start trace event or return if the observer aborts.
 pub(crate) fn emit_send_start(
     trace: Option<&dyn TraceObserver>,
     method: &str,
@@ -41,9 +34,7 @@ pub(crate) fn emit_send_start(
     Ok(())
 }
 
-/// Emit the `receive_response_headers/Complete` trace event.
-///
-/// Shared by all Hyper response converters.
+/// Emit the response-complete trace event.
 pub(crate) fn emit_receive_complete(trace: Option<&dyn TraceObserver>, status: u16) {
     if let Some(observer) = trace {
         observer.on_event(&TraceEvent::ReceiveResponseHeaders {
@@ -53,9 +44,7 @@ pub(crate) fn emit_receive_complete(trace: Option<&dyn TraceObserver>, status: u
     }
 }
 
-/// Emit the `send_request_headers/Failed` trace event.
-///
-/// Shared by all Hyper dispatch error paths.
+/// Emit the request-failed trace event.
 pub(crate) fn emit_send_failed(trace: Option<&dyn TraceObserver>) {
     if let Some(observer) = trace {
         let _ = observer.on_event(&TraceEvent::SendRequestHeaders {
@@ -66,15 +55,7 @@ pub(crate) fn emit_send_failed(trace: Option<&dyn TraceObserver>) {
     }
 }
 
-/// Convert a Hyper response into the core streaming `Response`.
-///
-/// Captures the upgrade future before consuming the body (for 101
-/// responses `into_body()` would block forever because Hyper transfers the
-/// connection IO to the upgrade handler), builds either an empty buffered
-/// body (upgrading) or a streaming body, emits the receive-complete trace
-/// event, awaits the upgrade future, and attaches the resulting
-/// [`UpgradedStream`]. This is the single response-lifecycle implementation
-/// shared by the standard and specialized-direct paths.
+/// Convert a Hyper response into a streaming core response.
 #[cfg(feature = "high-level-url")]
 async fn finish_hyper_response(
     mut hyper_response: http::Response<hyper::body::Incoming>,
@@ -85,10 +66,7 @@ async fn finish_hyper_response(
 
     emit_receive_complete(trace, status);
 
-    // Always try to capture the upgrade future before consuming the body.
-    // For 101 responses, `into_body()` would block forever because hyper
-    // transfers the connection IO to the upgrade handler — we must not
-    // consume the Incoming body.
+    // Capture upgrade state before consuming the body; 101 transfers the IO.
     let on_upgrade = hyper::upgrade::on(&mut hyper_response);
     let upgrading = is_upgrade_status(status);
     let (parts, incoming) = hyper_response.into_parts();
@@ -96,8 +74,7 @@ async fn finish_hyper_response(
     let resp_headers = parts.headers;
 
     let mut response = if upgrading {
-        // For upgrade responses, do NOT consume the body via into_body().
-        // The Incoming body would block forever. Use an empty buffered body.
+        // Hyper transfers the IO for upgrades, so use an empty body.
         let body = ResponseBody::buffered(Bytes::new());
         Response::new(
             http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::OK),
@@ -121,8 +98,6 @@ async fn finish_hyper_response(
         response
     };
 
-    // For upgrade-eligible responses, await the upgrade future and attach
-    // the resulting UpgradedStream to the response.
     if upgrading {
         let upgraded = await_upgrade(on_upgrade).await;
         if let Some(stream) = upgraded {
@@ -133,15 +108,7 @@ async fn finish_hyper_response(
     response
 }
 
-/// Issue a hyper request and return a streaming `Response` bound to the
-/// caller's URL.
-///
-/// When a trace observer is provided, emits `send_request_headers` and
-/// `receive_response_headers` lifecycle events.
-///
-/// For 101 Switching Protocols responses, captures the upgrade future and
-/// attaches an [`UpgradedStream`] to the response. For ordinary responses,
-/// attaches read-only connection metadata when available.
+/// Send a request and return a streaming response bound to the caller's URL.
 #[cfg(feature = "high-level-url")]
 pub(crate) async fn send_request<C>(
     hyper_client: &hyper_util::client::legacy::Client<C, HyperRequestBody>,
@@ -175,9 +142,7 @@ where
     }
 }
 
-/// Issue a request through a forward proxy. Hyper owns framing and pooling,
-/// but parse-size failures retain eggfetch's proxy-specific public error
-/// classification.
+/// Send a forward-proxy request with proxy-specific parse-size errors.
 #[cfg(feature = "proxy")]
 pub(crate) async fn send_proxy_request<C>(
     hyper_client: &hyper_util::client::legacy::Client<C, HyperRequestBody>,
@@ -209,10 +174,7 @@ where
     }
 }
 
-/// Issue a Hyper request and return its raw response body for the native
-/// frame-preserving API. This deliberately stops at the response-header
-/// boundary; body ownership is transferred to `NativeResponseBody` by the
-/// pipeline.
+/// Send a request and return the raw body for the native frame-preserving API.
 pub(crate) async fn send_raw_request<C>(
     hyper_client: &hyper_util::client::legacy::Client<C, HyperRequestBody>,
     mut request: http::Request<HyperRequestBody>,
@@ -238,15 +200,7 @@ where
     }
 }
 
-/// Issue a request through the direct connector and return a streaming
-/// `Response`. Used for requests with advanced socket options, local
-/// address binding, and the SNI-override path.
-///
-/// Shares the single [`finish_hyper_response`] lifecycle with the standard
-/// Hyper path; only the concrete Hyper client type differs.
-///
-/// When a trace observer is provided, emits `send_request_headers` and
-/// `receive_response_headers` lifecycle events.
+/// Send through the specialized direct connector and return a streaming response.
 #[cfg(feature = "high-level-url")]
 pub(crate) async fn send_direct_request<C>(
     hyper_client: &hyper_util::client::legacy::Client<C, HyperRequestBody>,
@@ -280,11 +234,7 @@ where
     }
 }
 
-/// Bound response-header wait after Hyper consumes the request body.
-///
-/// Connection setup and request-body production keep their existing connect
-/// and write budgets. When the total deadline is earlier than or tied with
-/// the read deadline, the outer total wrapper remains authoritative.
+/// Bound the response-header wait while preserving connect, write, and total deadlines.
 pub(crate) async fn send_with_read_timeout<F, T>(
     send_future: F,
     completion: Option<tokio::sync::oneshot::Receiver<tokio::time::Instant>>,
@@ -342,49 +292,23 @@ where
     }
 }
 
-/// Returns `true` for HTTP status codes that indicate a protocol upgrade
-/// on the direct (non-proxy) send path.
-///
-/// Only `101 Switching Protocols` triggers upgrade handling here.
-/// Successful CONNECT (200) is handled in the proxy transport path.
+/// Return whether the response starts a direct-path upgrade (101 only).
 pub(crate) fn is_upgrade_status(status: u16) -> bool {
     status == 101
 }
 
-/// Await the upgrade future and convert the result into an
-/// [`UpgradedStream`].
-///
-/// Hyper's `Upgraded` preserves leading data in its internal `Rewind`
-/// buffer. When the concrete IO type is known (custom direct connector
-/// or UDS), the upgrade is downcast to recover real socket/TLS metadata
-/// captured at the connector where it is observable; leading bytes are
-/// carried as `leading_data`. For the standard opaque Hyper path the
-/// socket addresses remain explicitly unavailable (`None`) and the
-/// `Rewind` buffer is preserved inside the adapter.
-///
-/// No secret-bearing metadata is captured and no fake zero/default
-/// addresses are reported as real observations.
+/// Await a Hyper upgrade, preserving leading data and observable connection metadata.
 pub(crate) async fn await_upgrade(on_upgrade: hyper::upgrade::OnUpgrade) -> Option<UpgradedStream> {
     match on_upgrade.await {
         Ok(upgraded) => Some(upgrade_with_connector_metadata(upgraded)),
         Err(_e) => {
-            // Upgrade future failed — response headers are still valid;
-            // the upgrade just couldn't be captured.
+            // Keep valid response headers when upgrade capture fails.
             None
         }
     }
 }
 
-/// Convert an [`hyper::upgrade::Upgraded`] into an [`UpgradedStream`],
-/// recovering connector-observable metadata where possible.
-///
-/// Attempt order: direct-connector `DirectStream` (real local/remote
-/// addrs + TLS version/cipher/ALPN), UDS `UdsStream` (UDS transport
-/// without inventing IPs), then opaque fallback (explicitly unavailable
-/// metadata, `Rewind` preserved). Leading data handling differs per
-/// branch: downcast branches carry `read_buf` explicitly; the opaque
-/// branch preserves Hyper's internal `Rewind` and yields it on first
-/// reads (see `upgraded_stream_leading_data_through_hyper`).
+/// Convert an upgraded stream, recovering connector-observable metadata when available.
 #[allow(
     clippy::too_many_lines,
     reason = "Upgrade classification must cover direct, lifecycle-wrapped direct, UDS, and opaque Hyper branches in one exhaustive downcast path"
@@ -418,7 +342,6 @@ pub(crate) fn upgrade_with_connector_metadata(
         Err(upgraded) => upgraded,
     };
 
-    // Direct connector: real socket addresses + TLS info observable.
     match upgraded
         .downcast::<hyper_util::rt::TokioIo<crate::transport::direct_connector::DirectStream>>()
     {
@@ -438,7 +361,6 @@ pub(crate) fn upgrade_with_connector_metadata(
             }
         }
         Err(upgraded) => {
-            // UDS connector: report UDS transport without IP addresses.
             #[cfg(all(unix, feature = "advanced-routing"))]
             let upgraded = match upgraded
                 .downcast::<crate::transport::lifecycle::LifecycleConnection<
@@ -516,10 +438,6 @@ pub(crate) fn upgrade_with_connector_metadata(
     }
 }
 
-/// Opaque fallback: socket metadata explicitly unavailable.
-///
-/// Preserves Hyper's internal `Rewind` buffer (leading bytes yielded on
-/// first reads) by wrapping the full `Upgraded` value.
 fn opaque_upgraded(upgraded: hyper::upgrade::Upgraded) -> UpgradedStream {
     let leading = Bytes::new();
     let adapter = hyper_util::rt::TokioIo::new(upgraded);
@@ -527,16 +445,7 @@ fn opaque_upgraded(upgraded: hyper::upgrade::Upgraded) -> UpgradedStream {
     UpgradedStream::from_adapter(adapter, leading, metadata)
 }
 
-/// Wrap a hyper `Incoming` body into a `BoxBytesStream`.
-///
-/// Data frames are yielded exactly as before. When a trailers frame
-/// arrives (HTTP/1.1 chunked trailers or HTTP/2 trailing HEADERS where
-/// Hyper exposes them), the headers are stored in `trailers` and the
-/// stream ends normally. Body errors before trailers remain body errors;
-/// no trailer state is fabricated. Partial consumption leaves `trailers`
-/// empty; callers must drive the stream to EOF before reading trailers.
-/// Cancellation and pool-lease lifetime are preserved: dropping the stream
-/// early simply never populates trailers.
+/// Stream body data and capture trailers when the body is driven to EOF.
 pub(crate) fn wrap_incoming(
     incoming: hyper::body::Incoming,
     trailers: SharedTrailers,
@@ -574,9 +483,7 @@ pub(crate) fn wrap_incoming(
                             }
                             return Poll::Ready(None);
                         }
-                        // The high-level adapter is byte-oriented. It cannot
-                        // expose an unknown frame, but it must keep polling
-                        // rather than treating one as EOF.
+                        // Unknown frames are not EOF; continue polling.
                     }
                     Poll::Ready(Some(Err(e))) => {
                         return Poll::Ready(Some(Err(Error::Body(e.to_string()))));
@@ -594,20 +501,7 @@ pub(crate) fn wrap_incoming(
     })
 }
 
-/// Map a hyper-util legacy client error to an eggfetch [`Error`].
-///
-/// When the underlying body reports a streaming error (such as our
-/// write-timeout adapter's [`Error::Timeout`]), the error is wrapped
-/// through hyper as `hyper::Error::User(Body, _)` inside the legacy
-/// client's `SendRequest` variant. Unwrap that path so callers see
-/// the original error directly.
-///
-/// When the `http2` feature is enabled, h2-specific error information
-/// is extracted where possible. Hyper wraps h2 errors internally; we
-/// inspect the error string for known h2 patterns and map them to
-/// specific eggfetch error variants. When the specific h2 reason code
-/// cannot be determined, the error falls through to the generic
-/// `Error::Hyper` path.
+/// Map Hyper client errors, preserving body errors and classifying HTTP/2 failures.
 pub(crate) fn map_send_error(err: hyper_util::client::legacy::Error) -> Error {
     map_send_error_with_context(err, None)
 }
@@ -659,7 +553,6 @@ pub(crate) fn map_send_error_with_context(
             }
         }
         if let Some(hyper_err) = e.downcast_ref::<hyper::Error>() {
-            // Try to extract h2-specific error information.
             #[cfg(feature = "transport-http2")]
             if let Some(h2_err) = classify_h2_hyper_error(hyper_err) {
                 return h2_err;
@@ -709,11 +602,7 @@ fn map_send_error_for_proxy(
     map_send_error_with_context(err, failure_context)
 }
 
-/// Attempt to classify a `hyper::Error` as a specific HTTP/2 error.
-///
-/// Prefer the typed `h2::Error` exposed through Hyper's source chain. The
-/// message fallback is retained for Hyper errors that do not expose that
-/// cause, but it only recognizes the existing protocol markers.
+/// Classify a Hyper error using typed h2 causes, then known message markers.
 #[cfg(feature = "transport-http2")]
 fn classify_h2_hyper_error(err: &hyper::Error) -> Option<Error> {
     let msg = err.to_string();
@@ -724,9 +613,7 @@ fn classify_h2_hyper_error(err: &hyper::Error) -> Option<Error> {
                 return None;
             }
             if h2_err.is_go_away() {
-                // h2 0.4 does not expose the GOAWAY last_stream_id through
-                // its public API (Kind::GoAway holds debug bytes/reason only),
-                // so report 0 as a placeholder with full detail in debug_data.
+                // h2 does not expose GOAWAY's last stream ID; retain details.
                 return Some(Error::Http2GoAway {
                     last_stream_id: 0,
                     debug_data: h2_err.to_string(),
@@ -754,8 +641,7 @@ fn classify_h2_message(msg: &str) -> Option<Error> {
     let lower = msg.to_ascii_lowercase();
 
     if lower.contains("goaway") || lower.contains("go away") {
-        // Same placeholder as above: the message fallback carries no
-        // last_stream_id, so report 0 with the raw message preserved.
+        // Message fallback has no last stream ID; preserve the raw message.
         return Some(Error::Http2GoAway {
             last_stream_id: 0,
             debug_data: msg.to_string(),

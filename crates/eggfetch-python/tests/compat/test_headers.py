@@ -238,7 +238,6 @@ class TestHeadersDuplicateConversion:
         assert items[0] == ("content-type", "text/plain")
 
 
-# ── MutableMapping ABC ──────────────────────────────────────────────────
 
 class TestHeadersMutableMappingABC:
     def test_isinstance_mutable_mapping(self):

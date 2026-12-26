@@ -1,23 +1,10 @@
 //! Python trace callback bridge.
 //!
-//! HTTPX's `trace` extension expects a Python callable that receives
-//! `(event_name: str, info: dict)` invocations for each lifecycle event.
-//! `eggfetch-core` exposes a typed [`TraceEvent`] enum and a
-//! [`TraceObserver`] callback trait.  This module bridges the two.
-//!
-//! Design constraints (per plan Corrective 02 §C):
-//!
-//! - Python callables never enter `eggfetch-core`.  Core only ever
-//!   sees the [`Arc<PyTraceObserver>`] wrapper, which implements
-//!   [`TraceObserver`].
-//! - Callback execution happens while the GIL is held.
-//! - Sync callbacks run inline on the transport thread.
-//! - Async callbacks must be awaited; calling an async callable
-//!   synchronously without awaiting is a contract violation and is
-//!   reported as a clear error.
-//! - Events are delivered in the order the core transport emits them.
-//! - Callback exceptions are captured in a shared error slot and
-//!   surface through the original request future.
+//! Bridges HTTPX's `(event_name: str, info: dict)` trace callable to core's
+//! typed `TraceEvent`/`TraceObserver`. Python callables never enter the core
+//! (only `PyTraceObserver` does); events arrive in transport order under the
+//! GIL, async callables are rejected as `NotAwaited`, and callback exceptions
+//! are captured in a shared slot and surfaced through the request future.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -117,10 +104,9 @@ impl PyTraceObserver {
     /// `NotAwaited` error eagerly. Both sync `Client` and `AsyncClient`
     /// reject coroutine callbacks with `TypeError` before dispatch.
     pub(crate) fn new(py: Python<'_>, callback: Bound<'_, PyAny>) -> (Self, CallbackErrorSlot) {
-        // `inspect.iscoroutinefunction` misses class instances with
-        // `async def __call__` (and some partial chains), which would
-        // otherwise yield an unawaited coroutine that is silently dropped.
-        // Check the callback itself and its `__call__` attribute.
+        // `inspect.iscoroutinefunction` misses instances with `async def
+        // __call__` and partial chains; check both the callback and its
+        // `__call__`.
         let is_async = is_coroutine_callable(py, &callback);
         let error_slot = CallbackErrorSlot::new();
         if is_async {
@@ -137,10 +123,8 @@ impl PyTraceObserver {
 
 impl TraceObserver for PyTraceObserver {
     fn on_event(&self, event: &TraceEvent) -> OnEventAction {
-        // If the callback is a coroutine function, the slot already
-        // records a `NotAwaited` error.  Do not call the callback
-        // (which would create a discarded coroutine object) and
-        // signal `Abort` so the transport stops issuing events.
+        // Async callback: slot already records `NotAwaited`; skip the call
+        // (which would create a discarded coroutine) and abort event delivery.
         if self.is_async {
             return OnEventAction::Abort;
         }
@@ -184,15 +168,12 @@ impl TraceObserver for PyTraceObserver {
     }
 }
 
-/// Build the info dict for a [`TraceEvent`], matching the
-/// `httpcore 1.0.9` vocabulary documented in
-/// `compat/httpx/0.28.1/trace-vocabulary.md`.
+/// Build the info dict for a [`TraceEvent`] using the `httpcore 1.0.9`
+/// vocabulary in `compat/httpx/0.28.1/trace-vocabulary.md`.
 ///
-/// Only the keys the vocabulary defines for that event are emitted.
-/// Unknown keys (e.g. ``request`` / ``return_value``) are deliberately
-/// not synthesized because the native binding does not hold an HTTPX
-/// `Request` object — passing Python objects into `eggfetch-core` is
-/// forbidden by the hard rule in `AGENTS.md`.
+/// Only keys defined for that event are emitted; extras like `request` or
+/// `return_value` are not synthesized because the native binding holds no
+/// HTTPX `Request` object and Python objects never enter `eggfetch-core`.
 fn build_info_dict<'py>(py: Python<'py>, event: &TraceEvent) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     match event {
@@ -283,10 +264,5 @@ fn is_awaitable(py: Python<'_>, value: &Bound<'_, PyAny>) -> bool {
     value.hasattr("__await__").unwrap_or(false)
 }
 
-// Rust-level unit tests for this module require linking the Python
-// interpreter, which is not available when running `cargo test --lib`
-// against the eggfetch-python crate (the `pyo3/extension-module` feature
-// prevents normal linkage).  Equivalent coverage is provided by the
-// Python tests in
-// `crates/eggfetch-python/tests/compat/test_corrective_02_extensions_and_wire_metadata.py`,
-// which drive the same code paths through the public Python API.
+// Rust unit tests need the Python interpreter; equivalent coverage lives in
+// the Python API tests under `crates/eggfetch-python/tests/`.

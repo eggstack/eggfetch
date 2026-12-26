@@ -1226,7 +1226,7 @@ class TestIntermediateResponseCleanup:
             Response.aclose = original_aclose
 
     def test_response_hooks_run_on_every_hop_sync(self):
-        """Per Track 4.2: response hooks run on every hop before auth decides."""
+        """Response hooks run on every hop before auth decides."""
         hook_responses = []
 
         def on_response(response):
@@ -1259,7 +1259,7 @@ class TestIntermediateResponseCleanup:
 
     @pytest.mark.asyncio
     async def test_response_hooks_run_on_every_hop_async(self):
-        """Async per Track 4.2: response hooks run on every hop."""
+        """Async response hooks run on every hop."""
         hook_responses = []
 
         async def on_response(response):

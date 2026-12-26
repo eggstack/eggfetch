@@ -1,14 +1,8 @@
-"""Network proof tests for HTTPX parity phase 01 TLS context translation.
+"""Network proof tests for TLS context translation over real local sockets.
 
-All tests use real local TCP sockets. No external internet access required.
-
-Covers the plan's "Required differential tests — Network proof" section:
-- custom CA accepted/rejected identically to HTTPX 0.28.1
-- hostname mismatch behavior
-- verification-disabled behavior
-- TLS-version negotiation success/failure
-- mTLS success for contexts created through EggFetch's helper
-- explicit rejection before dispatch for unrepresentable contexts
+Covers custom CA accept/reject parity with HTTPX 0.28.1, hostname mismatch,
+verification-disabled behavior, TLS-version negotiation, mTLS via EggFetch's
+helper, and explicit rejection before dispatch for unrepresentable contexts.
 """
 
 import http.server
@@ -43,7 +37,6 @@ from native_fixtures import (
 )
 
 
-# ── Helper: generate CA-signed cert + key pair via openssl CLI ────────
 
 
 def _generate_ca_signed_cert(
@@ -126,7 +119,6 @@ def _generate_self_signed_ca(cert_dir: str) -> tuple[str, str]:
     return ca_cert_path, ca_key_path
 
 
-# ── Custom CA server fixture ──────────────────────────────────────────
 
 
 class _CAVerifiedTLSHandler(http.server.BaseHTTPRequestHandler):
@@ -177,7 +169,6 @@ def _start_tls_server_with_ca(
     return httpd, port, thread, tmpdir
 
 
-# ── Custom CA accepted/rejected identically to HTTPX ──────────────────
 
 
 class TestCustomCAEquivalence:
@@ -283,7 +274,6 @@ class TestCustomCAEquivalence:
                     c.get(f"https://{host}:{port}/")
 
 
-# ── Hostname mismatch ─────────────────────────────────────────────────
 
 
 class TestHostnameMismatch:
@@ -306,7 +296,6 @@ class TestHostnameMismatch:
                     c.get(f"https://wrong-hostname.invalid:{port}/")
 
 
-# ── Verification disabled ─────────────────────────────────────────────
 
 
 class TestVerificationDisabled:
@@ -339,7 +328,6 @@ class TestVerificationDisabled:
                 assert resp.status_code == 200
 
 
-# ── TLS-version negotiation ───────────────────────────────────────────
 
 
 class TestTLSVersionNegotiation:
@@ -442,7 +430,6 @@ class TestTLSVersionNegotiation:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-# ── mTLS with EggFetch helper-created context ─────────────────────────
 
 
 class TestMtlsWithEggfetchHelper:
@@ -552,7 +539,6 @@ class TestMtlsWithEggfetchHelper:
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-# ── Explicit rejection before dispatch ────────────────────────────────
 
 
 class TestRejectionBeforeDispatch:
@@ -609,7 +595,6 @@ class TestRejectionBeforeDispatch:
             HTTPTransport(verify=ctx)
 
 
-# ── Async variants for key scenarios ──────────────────────────────────
 
 
 class TestAsyncNetworkProof:

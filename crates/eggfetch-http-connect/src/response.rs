@@ -76,18 +76,14 @@ pub struct ConnectResponseHead {
     pub reason_phrase: Option<Vec<u8>>,
 }
 
-/// Read one CONNECT response head from a buffered stream.
-///
-/// The stream must already be connected; this function performs no dialing,
-/// TLS, timeout, or retry. Bytes buffered past the head terminator remain
-/// in `stream`'s buffer for the caller to drain. The response body is never
-/// consumed.
+/// Read a CONNECT response head from a buffered stream; bytes buffered past
+/// the head terminator remain in `stream` for the caller to drain, and the
+/// body is never consumed.
 ///
 /// # Errors
 ///
 /// Returns [`ConnectError`] on I/O failure, truncation, malformed status or
-/// header lines, or when any caller-provided bound is exceeded. Error
-/// messages never echo unbounded proxy-controlled bytes.
+/// header lines, or an exceeded bound; errors never echo unbounded bytes.
 pub async fn read_connect_response_head<S>(
     stream: &mut BufReader<S>,
     limits: &ConnectResponseLimits,

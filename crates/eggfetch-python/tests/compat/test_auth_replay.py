@@ -1,7 +1,7 @@
 """Auth replay rejection tests for one-shot bodies.
 
-Track 4.4: Verify that sync and async iterators used as request bodies
-are correctly handled when auth requires replaying the body.
+Verify that sync and async iterators used as request bodies are correctly
+handled when auth requires replaying the body.
 
 In the native transport path, the body is consumed on first dispatch and
 buffered into request._content. On replay, the buffered content is used.

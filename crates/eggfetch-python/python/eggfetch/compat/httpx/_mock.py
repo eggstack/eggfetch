@@ -16,17 +16,10 @@ if typing.TYPE_CHECKING:
 class MockTransport(AsyncBaseTransport, BaseTransport):
     """A transport that uses a handler function to produce responses.
 
-    Usage::
-
-        def handler(request):
-            return Response(200, text="Hello")
-
-        with Client(transport=MockTransport(handler)) as client:
-            response = client.get("http://testserver/")
-
-    The handler may also return a :class:`Response` backed by a custom
-    stream (sync or async iterator).  Streaming responses are consumed
-    once, matching real network behaviour.
+    Usage: ``MockTransport(lambda request: Response(200, text="Hello"))``.
+    The handler may return a :class:`Response` backed by a custom stream (sync
+    or async iterator); streaming responses are consumed once, matching real
+    network behavior.
     """
 
     def __init__(self, handler: Callable[[Request], Response]) -> None:

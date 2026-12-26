@@ -1,7 +1,7 @@
 """Native timeout classification tests using real local sockets.
 
-Per plan §10.4: fixtures must model timeouts rather than connection refusal.
-Per plan §10.2: exact exception class assertions.
+Fixtures must model timeouts rather than connection refusal, and assert
+the exact exception class.
 """
 import http.server
 import socket
@@ -133,7 +133,7 @@ class TestNativeTimeoutPassthrough:
 
 
 class TestConnectTimeout:
-    """§10.4: connect timeout — must model actual timeout, not just refusal.
+    """Connect timeout — must model actual timeout, not just refusal.
 
     Connection refusal is a ConnectError, not a ConnectTimeout.
     A true ConnectTimeout occurs when the connection attempt hangs
@@ -151,7 +151,7 @@ class TestConnectTimeout:
             assert elapsed < 5.0, f"Timeout took too long: {elapsed:.2f}s"
 
     def _test_connect_timeout_on_stall(self):
-        """§10.4: true timeout when server accepts TCP but never responds.
+        """True timeout when server accepts TCP but never responds.
 
         This produces a ReadTimeout because the TCP connection succeeds
         but the server never sends an HTTP response.
@@ -206,7 +206,7 @@ class TestConnectTimeout:
 
 
 class TestWriteTimeout:
-    """§10.4: write timeout — verify timeout configuration accepts write parameter."""
+    """Write timeout — verify timeout configuration accepts write parameter."""
 
     def test_write_timeout_config_accepted(self):
         """Write timeout parameter is accepted by the Timeout class."""
@@ -215,7 +215,7 @@ class TestWriteTimeout:
 
 
 class TestPoolTimeout:
-    """§10.4: pool timeout — verify timeout configuration accepts pool parameter."""
+    """Pool timeout — verify timeout configuration accepts pool parameter."""
 
     def test_pool_timeout_config_accepted(self):
         """Pool timeout parameter is accepted by the Timeout class."""
@@ -224,7 +224,7 @@ class TestPoolTimeout:
 
 
 class TestProxyConnectTimeout:
-    """§10.4: proxy CONNECT timeout — verify timeout config accepts connect parameter."""
+    """Proxy CONNECT timeout — verify timeout config accepts connect parameter."""
 
     def test_connect_timeout_config_accepted(self):
         """Connect timeout parameter is accepted by the Timeout class."""

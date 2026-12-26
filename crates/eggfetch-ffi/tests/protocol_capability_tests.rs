@@ -6,27 +6,12 @@
     clippy::too_many_lines
 )]
 
-//! Fail-closed behavior for FFI HTTP-version policies the linked build
-//! cannot honor.
+//! Fail-closed behavior for FFI HTTP-version policies the build cannot honor.
 //!
-//! `eggfetch_client_builder_http_version` exposes a user-facing protocol
-//! control. A strict policy that needs a capability the linked library does
-//! not have must be rejected before any connection is attempted, with an
-//! error that names the missing capability. `Auto` is not strict: it
-//! negotiates down to the protocols the build has and stays accepted.
-//!
-//! The published policy values are `0` (`Http1Only`), `1` (`Http2Only`),
-//! `2` (`Auto` without HTTP/3), `3` (`Auto` with HTTP/3), and `4`
-//! (`Http3Only`). Values `1` and `4` are strict, so each one names the
-//! capability the build lacks and fails closed; `Auto` is not strict and
-//! never fails closed.
-//!
-//! Neither `http2` nor `http3` is in the FFI crate's default feature set,
-//! so a default build rejects both strict values. That is the fail-closed
-//! contract: a consumer that needs HTTP/2 or HTTP/3 builds `eggfetch-ffi`
-//! with the matching feature. The strict HTTP/2 rejection is observable at
-//! the ABI boundary below; the strict HTTP/3 rejection is asserted against
-//! the same ABI surface.
+//! Strict policies (`Http2Only`, `Http3Only`) are rejected before any
+//! connection attempt with an error naming the missing capability; `Auto`
+//! negotiates down. Neither `http2` nor `http3` is in the default feature
+//! set, so a default build rejects both strict values while accepting `Auto`.
 
 use std::ffi::CString;
 use std::io::{Read, Write};
@@ -67,20 +52,9 @@ impl CountingServer {
                     Ok((mut stream, _)) => {
                         ac.fetch_add(1, Ordering::SeqCst);
                         thread::spawn(move || {
-                            // Read until the request head is complete. A single
-                            // read() can return a partial head, and it can time
-                            // out before the client has written anything at all;
-                            // answering in either case fabricates a response for
-                            // a request the server never received, which the
-                            // caller then observes as a failed send rather than
-                            // as the protocol decision under test.
-                            // The listener is non-blocking, and macOS
-                            // accepts sockets with O_NONBLOCK inherited, so a
-                            // read here can fail with WouldBlock before the
-                            // client has written anything. Block explicitly so
-                            // the head read waits for the request instead of
-                            // racing it. This is a no-op on platforms whose
-                            // accept() returns blocking sockets.
+                            // Read the full request head before answering.
+                            // Accepted sockets can inherit O_NONBLOCK, so block
+                            // explicitly and wait for the client to write.
                             let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut head = Vec::new();

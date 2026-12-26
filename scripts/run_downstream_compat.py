@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
 """Validate downstream compatibility by running actual downstream test suites.
 
-Reads compat/downstream/manifest.toml, validates each entry structure,
-runs downstream package tests in isolated environments against the eggfetch
-wheel, and reports results as JSON.
-
-Usage:
-    run_downstream_compat.py --artifact-manifest <manifest.json> [--packages pkg1,pkg2] [--timeout <seconds>]
-
-Exit codes:
-    0 — all required packages passed
-    1 — one or more required packages failed
-    2 — argument or manifest error
-    3 — structured diagnostic error
+Reads compat/downstream/manifest.toml, validates entry structure, runs package
+tests in isolated environments against the eggfetch wheel, and reports JSON.
+Usage: run_downstream_compat.py --artifact-manifest <manifest.json>
+    [--packages pkg1,pkg2] [--timeout <seconds>]
+Exit codes: 0 all required passed, 1 failure, 2 argument/manifest error,
+3 structured diagnostic error.
 """
 
 from __future__ import annotations

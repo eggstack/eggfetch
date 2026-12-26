@@ -52,7 +52,6 @@ class Cookies(typing.MutableMapping[str, str]):
                 f"not {type(cookies).__name__}"
             )
 
-    # ── HTTPX-compatible API ──────────────────────────────────────────
 
     def extract_cookies(self, response: Response) -> None:
         """Load cookies from a response's ``Set-Cookie`` headers."""
@@ -193,7 +192,6 @@ class Cookies(typing.MutableMapping[str, str]):
     def values(self) -> typing.Iterator[str]:
         return (c.value for c in self.jar)
 
-    # ── MutableMapping protocol ───────────────────────────────────────
 
     def __setitem__(self, name: str, value: str) -> None:
         self.set(name, value)
@@ -232,7 +230,6 @@ class Cookies(typing.MutableMapping[str, str]):
         )
         return f"<Cookies[{items}]>" if items else "Cookies([])"
 
-    # ── Compatibility adapters for stdlib CookieJar ───────────────────
 
     class _CookieCompatRequest(urllib.request.Request):
         """Wraps a compat Request for stdlib CookieJar operations."""

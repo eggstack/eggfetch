@@ -6,17 +6,10 @@ use pyo3::prelude::*;
 
 /// A timeout configuration exposed to Python.
 ///
-/// Accepts either a float (seconds) for all phases, or keyword arguments
-/// for per-phase control. Matches HTTPX's Timeout API shape.
-///
-/// Native-vs-facade split (intentional): the compat facade
-/// (`eggfetch.compat.httpx.Timeout`) rejects an empty `Timeout()` unless
-/// a scalar or all four phases are supplied, preserving HTTPX's
-/// omitted-vs-explicit-`None` distinction. This native type accepts an
-/// empty `Timeout()` as "no timeout" (`has_any() == False`) because it
-/// cannot distinguish omitted from explicit-`None` (`Option<f64>`), and
-/// an all-`None` native timeout is the only way to express "disabled" via
-/// `_convert_timeout`. Behaviour is identical (no timeout either way).
+/// Accepts a float (seconds) applied to pool/connect/write/read (not total),
+/// or per-phase keyword arguments, matching HTTPX's Timeout shape. An empty
+/// `Timeout()` disables all timeouts natively; the compat facade rejects it to
+/// preserve HTTPX's omitted-vs-explicit-`None` distinction.
 #[pyclass(name = "Timeout", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyTimeout {
@@ -34,20 +27,11 @@ fn secs_to_duration(value: f64, name: &str) -> PyResult<Duration> {
 impl PyTimeout {
     /// Create a new Timeout.
     ///
-    /// Args:
-    ///     seconds: Timeout duration in seconds (scalar). Applied to pool,
-    ///              connect, write, and read phases. Total is not set.
-    ///     pool: Pool phase timeout in seconds (optional).
-    ///     connect: Connect phase timeout in seconds (optional).
-    ///     write: Write phase timeout in seconds (optional).
-    ///     read: Read phase timeout in seconds (optional).
-    ///     total: Total timeout in seconds (optional).
-    ///
-    /// Note: an all-`None` `Timeout()` disables all timeouts (no deadline).
-    /// This is intentional for the native type (the only way to express
-    /// "disabled" via `_convert_timeout`), but the compat facade rejects an
-    /// empty `Timeout()` to preserve HTTPX's omitted-vs-explicit-`None`
-    /// distinction. Prefer explicit per-phase values unless disabling is intended.
+    /// Args: `seconds` scalar (applies to pool, connect, write, and read; not
+    /// total), or keyword `pool`, `connect`, `write`, `read`, `total` in
+    /// seconds. An all-`None` `Timeout()` disables all timeouts; the compat
+    /// facade rejects an empty `Timeout()` to preserve HTTPX's omitted-vs-None
+    /// distinction, so prefer explicit per-phase values unless disabling.
     #[new]
     #[pyo3(signature = (seconds=None, *, pool=None, connect=None, write=None, read=None, total=None))]
     fn new(

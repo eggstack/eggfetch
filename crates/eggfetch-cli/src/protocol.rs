@@ -1,13 +1,8 @@
 //! Compiled protocol capability gate for the CLI.
 //!
-//! The CLI forwards its `http2`/`http3` crate features to the matching
-//! `eggfetch-core` features, so the compiled capability is read with `cfg!`
-//! instead of a hand-maintained list of core features.
-//!
-//! A strict protocol flag (`--http2`, `--http3`) that the built binary cannot
-//! honor fails closed before any connection is attempted: the request is
-//! rejected with an error that names the missing capability, and the CLI never
-//! silently negotiates a different protocol.
+//! Capability is read with `cfg!` from forwarded `http2`/`http3` features.
+//! A strict protocol flag the binary cannot honor fails closed before any
+//! connection is attempted, naming the missing capability.
 
 /// A protocol capability the CLI can require.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

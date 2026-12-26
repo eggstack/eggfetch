@@ -29,12 +29,7 @@
 )]
 #![cfg(feature = "http3")]
 
-//! Qualification-only HTTP/3 impairment matrix scenarios.
-//!
-//! Each test is named exactly as `qualification/http3/impairment-matrix.json` ids.
-//! Unselected scenarios skip without claiming matrix evidence. When
-//! `EGGFETCH_H3_IMPAIRMENT_OUTPUT` is set, the selected scenario writes
-//! coordinator JSON matching `scripts/h3_impairment.py`.
+//! HTTP/3 impairment scenario tests.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -51,10 +46,6 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-
-// ---------------------------------------------------------------------------
-// Coordinator JSON + scenario gating
-// ---------------------------------------------------------------------------
 
 const NETEM_SCENARIOS: &[&str] = &[
     "packet_loss_low",
@@ -123,7 +114,6 @@ fn unsupported_result(scenario: &str, names: &[&str], reason: &str) {
     );
 }
 
-/// Returns false when the test body should not run (skip or unsupported already written).
 fn gate(scenario: &str, invariants: &[&str]) -> bool {
     if !scenario_selected(scenario) {
         eprintln!(
@@ -144,10 +134,6 @@ fn timeout_phase(err: &Error) -> Option<TimeoutPhase> {
         _ => None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Fixtures (loopback QUIC+H3)
-// ---------------------------------------------------------------------------
 
 struct QuicTestServer {
     addr: SocketAddr,
@@ -294,7 +280,6 @@ impl Blackhole {
     }
 }
 
-/// Minimal TLS H1 server advertising Alt-Svc for impairment fallback scenarios.
 struct H1AltSvcServer {
     port: u16,
     shutdown_tx: watch::Sender<bool>,
@@ -401,10 +386,6 @@ fn ipv6_loopback_available() -> bool {
 fn ipv4_loopback_available() -> bool {
     std::net::UdpSocket::bind("127.0.0.1:0").is_ok()
 }
-
-// ---------------------------------------------------------------------------
-// Matrix scenarios
-// ---------------------------------------------------------------------------
 
 const UDP_BLACKHOLE_INV: &[&str] = &[
     "bounded_connect_or_total_deadline",

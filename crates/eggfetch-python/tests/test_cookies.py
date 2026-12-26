@@ -13,9 +13,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _CookieHandler(http.server.BaseHTTPRequestHandler):
     """Test server that echoes cookies and sets cookies."""
@@ -181,9 +178,6 @@ def _start_server(handler_class):
     return server, f"http://127.0.0.1:{port}"
 
 
-# ---------------------------------------------------------------------------
-# Cookie object tests
-# ---------------------------------------------------------------------------
 
 class TestCookieObject:
     """Tests for Cookie object properties."""
@@ -258,9 +252,6 @@ class TestCookieObject:
             server.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Cookies mapping tests
-# ---------------------------------------------------------------------------
 
 class TestCookiesMapping:
     """Tests for Cookies mapping protocol."""
@@ -354,9 +345,6 @@ class TestCookiesMapping:
             server.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Client.cookies tests
-# ---------------------------------------------------------------------------
 
 class TestClientCookies:
     """Tests for client-level cookie jar."""
@@ -410,9 +398,6 @@ class TestClientCookies:
             server.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Redirect cookie tests
-# ---------------------------------------------------------------------------
 
 class TestRedirectCookies:
     """Tests for cookie handling during redirects."""
@@ -427,9 +412,6 @@ class TestRedirectCookies:
             server.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Response.cookies tests
-# ---------------------------------------------------------------------------
 
 class TestResponseCookies:
     """Tests for response-level cookies."""
@@ -475,13 +457,10 @@ class TestResponseCookies:
             server.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Cookie audit tests (Track B)
-# ---------------------------------------------------------------------------
 
 
 class TestCookieAudit:
-    """Tests for cookie audit behaviors from the corrective-pass plan."""
+    """Cookie header and persistence behavior tests."""
 
     def test_raw_cookie_header_not_sent_cross_origin(self):
         """Host-only cookies set for one port are not sent to another host."""

@@ -1,4 +1,4 @@
-"""Phase 2 Track 4: Response status and redirect state parity tests."""
+"""Response status and redirect state parity tests."""
 
 import pytest
 
@@ -6,7 +6,7 @@ from eggfetch.compat.httpx import Response, Request, HTTPStatusError
 
 
 class TestStatusPredicates:
-    """4.1 Match status predicates."""
+    """Match status predicates."""
 
     def test_is_informational(self):
         assert Response(100).is_informational
@@ -69,7 +69,7 @@ class TestStatusPredicates:
 
 
 class TestRaiseForStatus:
-    """4.2 Match raise_for_status()."""
+    """Match raise_for_status()."""
 
     def test_success_returns_self(self):
         resp = Response(200, content=b"ok")
@@ -114,7 +114,7 @@ class TestRaiseForStatus:
 
 
 class TestNextRequest:
-    """4.3 Add next_request."""
+    """Add next_request."""
 
     def test_next_request_defaults_none(self):
         resp = Response(200, content=b"ok")
@@ -128,7 +128,7 @@ class TestNextRequest:
 
 
 class TestHistoryMutability:
-    """4.4 Preserve redirect history mutability semantics."""
+    """Preserve redirect history mutability semantics."""
 
     def test_history_copied_at_construction(self):
         h1 = Response(301)

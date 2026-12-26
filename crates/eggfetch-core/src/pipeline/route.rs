@@ -1,16 +1,6 @@
-//! Transport route selection: declarative precedence for dispatch.
-//!
-//! Precedence: configured UDS, caller-owned custom dialer, specialized direct
-//! connector when applicable (no proxy), effective proxy/SOCKS path, SNI
-//! override direct path, H3 where selected, standard Hyper direct path. H3
-//! never bypasses proxy rules because proxy routes are selected first.
+//! Select transport routes with proxy and advanced-route precedence.
 
-/// Declarative transport route selected after preparation.
-///
-/// Precedence: configured UDS, caller-owned custom dialer, specialized direct
-/// connector when applicable (no proxy), effective proxy/SOCKS path, SNI
-/// override direct path, H3 where selected, standard Hyper direct path. H3
-/// never bypasses proxy rules because proxy routes are selected first.
+/// Transport route selected from prepared request state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TransportRoute {
     /// Configured Unix-domain-socket client (advanced-routing only).
@@ -34,10 +24,7 @@ pub(super) enum TransportRoute {
     Standard,
 }
 
-/// Select the transport route from prepared state.
-///
-/// Pure function over availability flags so precedence is directly tested
-/// without constructing clients.
+/// Select a route from the available transport paths.
 #[allow(
     clippy::fn_params_excessive_bools,
     reason = "route selection is a pure precedence predicate over six availability flags; bundling into a struct adds indirection for tests"
@@ -69,15 +56,9 @@ pub(super) fn select_route(
     if has_sni {
         return TransportRoute::SniDirect;
     }
-    // In lean standard-route profiles the advanced flags above are always
-    // `false` (callers do not read absent client state) and the corresponding
-    // variants do not exist; an advanced hint that somehow reaches this point
-    // is rejected before selection so it can never silently take the standard
-    // path.
     #[cfg(not(feature = "advanced-routing"))]
     {
-        // Lean callers must fail closed before selection (see `pipeline/mod.rs`);
-        // an advanced hint here would otherwise silently take `Standard`.
+        // Fail closed if advanced routing state reaches this lean selector.
         debug_assert!(
             !(has_uds || has_custom || has_direct_no_proxy || has_sni),
             "advanced transport hint reached lean select_route"
@@ -97,13 +78,10 @@ mod tests {
     #[cfg(feature = "advanced-routing")]
     #[test]
     fn select_route_precedence_matches_pipeline_order() {
-        // UDS wins over everything.
         assert_eq!(
             select_route(true, false, true, true, true, true),
             TransportRoute::Uds
         );
-        // Custom dialer wins over everything except UDS; it is never
-        // silently bypassed (custom+proxy fails closed before selection).
         assert_eq!(
             select_route(true, true, true, true, true, true),
             TransportRoute::Uds
@@ -116,12 +94,10 @@ mod tests {
             select_route(false, true, false, false, false, false),
             TransportRoute::Custom
         );
-        // Specialized direct wins when no proxy (even with SNI/H3 present).
         assert_eq!(
             select_route(false, false, true, false, true, true),
             TransportRoute::Direct
         );
-        // Proxy wins over SNI/H3; H3 never bypasses proxy rules.
         assert_eq!(
             select_route(false, false, false, true, true, true),
             TransportRoute::Proxy
@@ -130,12 +106,10 @@ mod tests {
             select_route(false, false, false, true, false, true),
             TransportRoute::Proxy
         );
-        // SNI wins over H3/standard when no proxy/direct.
         assert_eq!(
             select_route(false, false, false, false, true, true),
             TransportRoute::SniDirect
         );
-        // H3 only when selected and no earlier route applies.
         assert_eq!(
             select_route(false, false, false, false, false, true),
             TransportRoute::H3
@@ -144,17 +118,11 @@ mod tests {
             select_route(false, false, false, false, false, false),
             TransportRoute::Standard
         );
-        // `has_direct_no_proxy` already encodes "no proxy": callers compute
-        // it as `direct.is_some() && !has_proxy`, so a proxy-present call
-        // always passes `false` here and selects Proxy (H3 never bypasses
-        // proxy rules).
     }
 
     #[cfg(not(feature = "advanced-routing"))]
     #[test]
     fn select_route_lean_standard_only() {
-        // Lean standard-route profile has no UDS/Custom/Direct/SNI variants.
-        // Advanced flags are ignored; proxy/H3/standard precedence remains.
         assert_eq!(
             select_route(true, true, true, true, true, true),
             TransportRoute::Proxy

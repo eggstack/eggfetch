@@ -1,35 +1,11 @@
-//! SOCKS5 proxy handshake and tunnel establishment.
-//!
-//! Implements the SOCKS5 protocol (RFC 1928) for proxy connections,
-//! including username/password authentication (RFC 1929). The
-//! implementation is bounded to the subset required for HTTPX 0.28.1
-//! parity: the pinned HTTPX/httpcore stack sends hostname destinations to the
-//! proxy for both `socks5://` and `socks5h://`.
-//!
-//! # Protocol flow
-//!
-//! 1. TCP connect to SOCKS5 proxy
-//! 2. Method negotiation (no-auth or username/password)
-//! 3. Optional username/password subnegotiation
-//! 4. CONNECT command with destination address
-//! 5. Parse reply — tunnel established
+//! SOCKS5 proxy handshake and tunnel establishment (RFC 1928; RFC 1929 auth).
 
 use crate::error::{Error, Result};
 use crate::proxy::{ProxyAuth, ProxyConfig};
 use crate::timeout::TimeoutPhase;
 use crate::transport_hints::ResolvedTarget;
 
-/// Internal cache identity for one SOCKS route. The type deliberately does
-/// not implement `Debug` or `Display`: credentials remain memory-only key
-/// material and can never be emitted by route diagnostics.
-///
-/// Connection-scoped: proxy scheme/host/port, auth, pinned proxy peer,
-/// pinned ultimate target. Origin TLS, HTTP version/ALPN, and
-/// connect-phase timeouts are immutable at `ClientInner` scope (the
-/// connector is built from client config), and proxy-only headers have no
-/// SOCKS leg, so none of those participate. Request-scoped state
-/// (total/read/write/pool deadlines, retry/redirect, body, trace/failure
-/// context, decompression limits) is never represented.
+/// Cache identity for one SOCKS route; credential-bearing fields are never formatted.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SocksRouteKey {
     scheme: String,
@@ -63,54 +39,32 @@ impl SocksRouteKey {
     }
 }
 
-/// SOCKS5 protocol version.
 const SOCKS5_VERSION: u8 = 0x05;
 
-/// No authentication method.
 const SOCKS5_METHOD_NO_AUTH: u8 = 0x00;
 
-/// Username/password authentication method.
 const SOCKS5_METHOD_USERNAME_PASSWORD: u8 = 0x02;
 
-/// No acceptable methods.
 const SOCKS5_METHOD_NO_ACCEPTABLE: u8 = 0xFF;
 
-/// Username/password subnegotiation version.
 const SOCKS5_SUBNEG_VERSION: u8 = 0x01;
 
-/// CONNECT command.
 const SOCKS5_CMD_CONNECT: u8 = 0x01;
 
-/// Address type: IPv4.
 const SOCKS5_ATYP_IPV4: u8 = 0x01;
 
-/// Address type: domain name.
 const SOCKS5_ATYP_DOMAIN: u8 = 0x03;
 
-/// Address type: IPv6.
 const SOCKS5_ATYP_IPV6: u8 = 0x04;
 
-/// Reply code: success.
 const SOCKS5_REP_SUCCESS: u8 = 0x00;
 
-/// Maximum domain name length for SOCKS5.
 const MAX_SOCKS5_DOMAIN_LEN: usize = 255;
 
-/// Maximum username/password length for SOCKS5 (RFC 1929).
 const MAX_SOCKS5_CREDENTIAL_LEN: usize = 255;
 
-/// Classifies a failed SOCKS5 target attempt without changing the public
-/// error taxonomy.
-///
-/// Only reply codes that identify the requested destination as unreachable or
-/// refused are safe candidate-specific failures. Authentication, method,
-/// protocol, and malformed-response failures belong to the proxy leg and
-/// must stop the address sequence rather than being retried against another
-/// target.
 enum TargetAttemptError {
-    /// The proxy explicitly reported a destination-specific failure.
     Retryable(Error),
-    /// The failure is not safe to attribute to this destination alone.
     Terminal(Error),
 }
 
@@ -126,30 +80,7 @@ impl TargetAttemptError {
     }
 }
 
-/// Perform a SOCKS5 handshake and establish a tunnel to the destination.
-///
-/// Returns a `BufReader<TcpStream>` connected through the SOCKS5 proxy,
-/// ready for HTTP or TLS communication with the origin.
-///
-/// # Arguments
-///
-/// * `proxy_config` — SOCKS5 proxy configuration (host, port, auth)
-/// * `dest_host` — destination hostname or IP
-/// * `dest_port` — destination port
-/// * `remote_dns` — whether to send the domain name to the proxy for remote
-///   DNS resolution. The compatibility facade passes `true` for both SOCKS
-///   schemes because that is the HTTPX 0.28.1 behavior.
-/// * `remaining_total` — optional timeout for the entire handshake
-///
-/// # Errors
-///
-/// Returns an error if:
-/// - TCP connection to the proxy fails
-/// - Method negotiation fails
-/// - Authentication fails
-/// - CONNECT command is rejected
-/// - Proxy response is malformed
-/// - Timeout expires
+/// Establishes a SOCKS5 tunnel under the supplied deadline.
 pub(crate) async fn socks5_handshake(
     proxy_config: &ProxyConfig,
     dest_host: &str,
@@ -158,8 +89,7 @@ pub(crate) async fn socks5_handshake(
     remaining_total: Option<std::time::Duration>,
     pinned_targets: Option<&[std::net::SocketAddr]>,
 ) -> Result<tokio::net::TcpStream> {
-    // `Instant::add` panics on overflow; fail closed with an immediately-expired
-    // deadline instead of dropping the deadline (unbounded handshake).
+    // Overflow expires the deadline; dropping it would make the handshake unbounded.
     let now = std::time::Instant::now();
     let deadline = remaining_total.map(|duration| now.checked_add(duration).unwrap_or(now));
 
@@ -181,13 +111,8 @@ pub(crate) async fn socks5_handshake(
         return Err(last_err.unwrap_or_else(|| Error::Connect("empty SOCKS target set".into())));
     }
 
-    // Local-DNS path with multiple resolved addresses: try each destination
-    // address with a fresh proxy connection; the first successful CONNECT
-    // wins. A failed CONNECT may leave the proxy connection unusable, so
-    // retries use a new connection rather than reusing the failed stream.
-    // Destination-specific rejections (0x03/0x04/0x05) advance to the next
-    // address; proxy-leg failures (TCP, method, auth, malformed) stop the
-    // sequence immediately, matching the pinned-target path.
+    // Retry destination-specific CONNECT failures on fresh proxy connections.
+    // Proxy-leg failures stop the address sequence.
     if !remote_dns && dest_host.parse::<std::net::IpAddr>().is_err() {
         if let Ok(addrs) = resolve_dest_ips(dest_host, deadline).await {
             if addrs.len() > 1 {
@@ -207,22 +132,16 @@ pub(crate) async fn socks5_handshake(
                     ))
                 }));
             }
-            // Zero or one address: fall through to the single-attempt path
-            // (which re-resolves; cheap and keeps the code path unified).
         }
     }
 
     let mut stream = establish_socks_proxy_connection(proxy_config, deadline).await?;
 
-    // Phase 4: CONNECT command.
     send_connect(&mut stream, dest_host, dest_port, remote_dns, deadline).await?;
 
     Ok(stream)
 }
 
-/// Establish a SOCKS5 proxy connection through method negotiation and auth.
-///
-/// Returns a stream ready for the CONNECT command (phases 1-3).
 async fn establish_socks_proxy_connection(
     proxy_config: &ProxyConfig,
     deadline: Option<std::time::Instant>,
@@ -233,7 +152,6 @@ async fn establish_socks_proxy_connection(
         .to_owned();
     let proxy_port = proxy_config.port()?;
 
-    // Phase 1: TCP connect to proxy.
     let connect_future = async {
         let addresses: Vec<std::net::SocketAddr> =
             if let Some(addresses) = proxy_config.resolved_addresses() {
@@ -291,10 +209,8 @@ async fn establish_socks_proxy_connection(
         None => connect_future.await?,
     };
 
-    // Phase 2: Method negotiation.
     let selected_method = negotiate_method(&mut stream, proxy_config.auth(), deadline).await?;
 
-    // Phase 3: Username/password authentication (if configured).
     if selected_method == SOCKS5_METHOD_USERNAME_PASSWORD {
         let auth = proxy_config.auth().ok_or_else(|| {
             Error::ProxyConnect(
@@ -307,17 +223,13 @@ async fn establish_socks_proxy_connection(
     Ok(stream)
 }
 
-/// Full handshake against one pre-resolved destination IP (fresh proxy
-/// connection + CONNECT with that IP).
 async fn handshake_with_ip(
     proxy_config: &ProxyConfig,
     dest_ip: std::net::IpAddr,
     dest_port: u16,
     deadline: Option<std::time::Instant>,
 ) -> std::result::Result<tokio::net::TcpStream, TargetAttemptError> {
-    // Proxy-leg failures (TCP, method negotiation, auth) are not
-    // destination-specific: retrying them against the next resolved IP
-    // only repeats the same failing handshake, so they are terminal.
+    // Proxy-leg failures are not destination-specific and cannot be retried safely.
     let mut stream = establish_socks_proxy_connection(proxy_config, deadline)
         .await
         .map_err(TargetAttemptError::terminal)?;
@@ -325,11 +237,11 @@ async fn handshake_with_ip(
     Ok(stream)
 }
 
-/// Stream returned by the SOCKS connector after the tunnel is established.
+/// Stream returned by the SOCKS connector after tunnel establishment.
 pub(crate) enum SocksStream {
     /// Plain HTTP tunnel.
     Tcp(tokio::net::TcpStream),
-    /// Origin TLS layered over the SOCKS tunnel.
+    /// Origin TLS over the SOCKS tunnel.
     Tls(Box<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>),
 }
 
@@ -391,15 +303,7 @@ impl hyper_util::client::legacy::connect::Connection for SocksStream {
     }
 }
 
-/// Hyper connector that establishes one SOCKS5 tunnel per origin connection.
-///
-/// The connector owns only connection-scoped policy (proxy endpoint/auth,
-/// origin TLS built from immutable client config, pinned target). Its
-/// `timeout` handshake budget is always `None` for cached routes: the
-/// current request's total budget is enforced at the outer dispatch
-/// boundary and by the `ConnectTimeout` wrapper, never captured here.
-/// Request trace observers, failure contexts, bodies, and retry/redirect
-/// state are never retained.
+/// Hyper connector for SOCKS5 tunnels; request deadlines remain at dispatch.
 #[derive(Clone)]
 pub(crate) struct SocksConnector {
     proxy: ProxyConfig,
@@ -488,17 +392,12 @@ impl tower_service::Service<http::Uri> for SocksConnector {
     }
 }
 
-/// Negotiate the authentication method with the SOCKS5 proxy.
-///
-/// Sends the list of supported methods and reads the proxy's selection.
 async fn negotiate_method(
     stream: &mut tokio::net::TcpStream,
     auth: Option<&ProxyAuth>,
     deadline: Option<std::time::Instant>,
 ) -> Result<u8> {
-    // httpcore offers exactly one method: credentials select RFC 1929,
-    // otherwise the client offers no authentication. This is intentionally
-    // narrower than the set of methods the protocol could support.
+    // Offer only no-auth or RFC 1929, as selected by configured credentials.
     let expected_method = if auth.is_some() {
         SOCKS5_METHOD_USERNAME_PASSWORD
     } else {
@@ -506,7 +405,6 @@ async fn negotiate_method(
     };
     let methods = vec![expected_method];
 
-    // Send: version(1) + nmethods(1) + methods(nmethods)
     let mut greeting = Vec::with_capacity(2 + methods.len());
     greeting.push(SOCKS5_VERSION);
     greeting.push(
@@ -517,7 +415,6 @@ async fn negotiate_method(
 
     write_all_timeout(stream, &greeting, deadline, "SOCKS5 greeting").await?;
 
-    // Read: version(1) + method(1)
     let mut response = [0u8; 2];
     read_exact_timeout(stream, &mut response, deadline, "SOCKS5 method response").await?;
 
@@ -539,7 +436,6 @@ async fn negotiate_method(
     }
 }
 
-/// Perform username/password subnegotiation (RFC 1929).
 async fn authenticate(
     stream: &mut tokio::net::TcpStream,
     auth: &ProxyAuth,
@@ -560,7 +456,6 @@ async fn authenticate(
         )));
     }
 
-    // Send: version(1) + ulen(1) + username(ulen) + plen(1) + password(plen)
     let mut auth_request = Vec::with_capacity(3 + username.len() + password.len());
     auth_request.push(SOCKS5_SUBNEG_VERSION);
     auth_request.push(
@@ -576,7 +471,6 @@ async fn authenticate(
 
     write_all_timeout(stream, &auth_request, deadline, "SOCKS5 auth request").await?;
 
-    // Read: version(1) + status(1)
     let mut auth_response = [0u8; 2];
     read_exact_timeout(stream, &mut auth_response, deadline, "SOCKS5 auth response").await?;
 
@@ -596,12 +490,6 @@ async fn authenticate(
     Ok(())
 }
 
-/// Send a CONNECT command and parse the reply.
-///
-/// Establishes a tunnel to the specified destination through the SOCKS5
-/// proxy. Uses the address type appropriate for the DNS mode:
-/// - `remote_dns=true`: sends domain name (`ATYP_DOMAIN`)
-/// - `remote_dns=false`: resolves locally and sends IP (`ATYP_IPV4`/`ATYP_IPV6`)
 async fn send_connect(
     stream: &mut tokio::net::TcpStream,
     dest_host: &str,
@@ -609,7 +497,6 @@ async fn send_connect(
     remote_dns: bool,
     deadline: Option<std::time::Instant>,
 ) -> Result<()> {
-    // Build the CONNECT request.
     let mut request = Vec::with_capacity(64);
     request.push(SOCKS5_VERSION);
     request.push(SOCKS5_CMD_CONNECT);
@@ -627,7 +514,6 @@ async fn send_connect(
             }
         }
     } else if remote_dns {
-        // Send domain name to proxy for remote resolution.
         let host_bytes = dest_host.as_bytes();
         if host_bytes.len() > MAX_SOCKS5_DOMAIN_LEN {
             return Err(Error::ProxyConnect(format!(
@@ -641,7 +527,6 @@ async fn send_connect(
         );
         request.extend_from_slice(host_bytes);
     } else {
-        // Resolve locally and send IP address.
         match resolve_dest_ip(dest_host, deadline).await? {
             std::net::IpAddr::V4(ip) => {
                 request.push(SOCKS5_ATYP_IPV4);
@@ -658,11 +543,9 @@ async fn send_connect(
 
     write_all_timeout(stream, &request, deadline, "SOCKS5 CONNECT").await?;
 
-    // Parse the reply.
     parse_connect_reply(stream, deadline).await
 }
 
-/// Send a CONNECT command for a pre-resolved destination IP.
 async fn send_connect_ip(
     stream: &mut tokio::net::TcpStream,
     dest_ip: std::net::IpAddr,
@@ -689,20 +572,15 @@ async fn send_connect_ip(
         .await
         .map_err(TargetAttemptError::terminal)?;
 
-    // Parse the reply.
     parse_connect_reply_for_target(stream, deadline).await
 }
 
-/// Resolve a destination host to all IP addresses.
-///
-/// Uses Tokio's DNS resolver. Returns both IPv4 and IPv6 in resolver order.
 async fn resolve_dest_ips(
     host: &str,
     deadline: Option<std::time::Instant>,
 ) -> Result<Vec<std::net::IpAddr>> {
     use tokio::net::lookup_host;
 
-    // Try parsing as an IP literal first.
     if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
         return Ok(vec![std::net::IpAddr::V4(ip)]);
     }
@@ -710,7 +588,6 @@ async fn resolve_dest_ips(
         return Ok(vec![std::net::IpAddr::V6(ip)]);
     }
 
-    // DNS resolution.
     let lookup = lookup_host(format!("{host}:0"));
     let result = match deadline {
         Some(deadline) => {
@@ -724,7 +601,7 @@ async fn resolve_dest_ips(
         }
         None => lookup.await,
     };
-    // Preserve the DNS root cause instead of collapsing to an empty vec.
+    // Preserve the resolver error instead of collapsing it to an empty list.
     let addrs: Vec<std::net::IpAddr> = result
         .map(|addrs| addrs.map(|a| a.ip()).collect())
         .map_err(|e| {
@@ -742,10 +619,6 @@ async fn resolve_dest_ips(
     Ok(addrs)
 }
 
-/// Resolve a destination host to an IP address.
-///
-/// Uses Tokio's DNS resolver. Returns the first resolved address; callers
-/// that need multi-homed fallback should use [`resolve_dest_ips`].
 async fn resolve_dest_ip(
     host: &str,
     deadline: Option<std::time::Instant>,
@@ -758,10 +631,6 @@ async fn resolve_dest_ip(
     })
 }
 
-/// Parse the SOCKS5 CONNECT reply from the proxy.
-///
-/// Validates version, reply code, and bound address. Returns an error
-/// for any non-success reply.
 async fn parse_connect_reply(
     stream: &mut tokio::net::TcpStream,
     deadline: Option<std::time::Instant>,
@@ -771,8 +640,7 @@ async fn parse_connect_reply(
         .map_err(TargetAttemptError::into_error)
 }
 
-/// Parse a SOCKS5 CONNECT reply while preserving candidate-specific failure
-/// evidence for pinned target fallback.
+/// Parses a CONNECT reply while preserving destination-specific failures.
 async fn parse_connect_reply_for_target(
     stream: &mut tokio::net::TcpStream,
     deadline: Option<std::time::Instant>,
@@ -859,14 +727,7 @@ async fn parse_connect_reply_for_target(
     Ok(())
 }
 
-/// Write all bytes with an optional timeout.
-///
-/// All SOCKS5 stages (TCP connect, method negotiation, auth, CONNECT
-/// command) intentionally report [`TimeoutPhase::ProxyConnect`]: they are
-/// all part of proxy-connection establishment, and splitting them into
-/// dedicated phases would churn the public [`TimeoutPhase`] enum plus its
-/// exhaustive matches. The per-stage `phase` label is still carried in
-/// non-timeout errors (e.g. `"{phase} write failed: ..."`).
+/// Writes all bytes, classifying timeout as proxy connection setup.
 async fn write_all_timeout(
     stream: &mut tokio::net::TcpStream,
     data: &[u8],
@@ -893,11 +754,7 @@ async fn write_all_timeout(
     write_result.map_err(|e| Error::ProxyConnect(format!("{phase} write failed: {e}")))
 }
 
-/// Read exact bytes with an optional timeout.
-///
-/// Like [`write_all_timeout`], timeout errors intentionally share
-/// [`TimeoutPhase::ProxyConnect`] across all SOCKS5 stages; the `phase`
-/// label is preserved in non-timeout errors.
+/// Reads exact bytes, classifying timeout as proxy connection setup.
 async fn read_exact_timeout(
     stream: &mut tokio::net::TcpStream,
     buf: &mut [u8],
@@ -958,17 +815,7 @@ mod tests {
     fn socks_route_key_compatibility_matrix() {
         use crate::proxy::Proxy;
         use crate::transport_hints::ResolvedTarget;
-        // Connection-scoped: scheme/host/port, auth, pinned proxy peer,
-        // pinned target. Origin TLS, HTTP version, and connect-phase
-        // timeouts are immutable at `ClientInner` scope for SOCKS (the
-        // connector is built from client config; its handshake timeout is
-        // `None` so the outer dispatch total plus `ConnectTimeout` apply),
-        // and proxy-only headers have no SOCKS leg, so none of those
-        // appear in the key. Request-scoped (never in key): total/read/
-        // write/pool deadlines, retry/redirect, body, cookies/auth headers,
-        // decompression limits, trace/failure context.
-        // Keys intentionally lack `Debug`/`Display` (credential material),
-        // so compare with `==`/`!=` rather than `assert_eq!`/`assert_ne!`.
+        // Route keys contain credentials and are compared without formatting.
         let base = Proxy::all("socks5://proxy.example:1080").unwrap();
         let key_a = SocksRouteKey::from_proxy(&base.config(), None).unwrap();
         let key_b = SocksRouteKey::from_proxy(&base.config(), None).unwrap();
@@ -1023,11 +870,6 @@ mod tests {
             "adding a pinned SOCKS target must fragment identity"
         );
 
-        // Request-only state is not represented: same connection policy
-        // with different logical timeouts/budgets still reuses the route.
-        // (Totals are not constructor inputs by design; this asserts the
-        // type-level invariant alongside the behavior tests in
-        // `proxy_tests.rs`.)
         let key_c = SocksRouteKey::from_proxy(&base.config(), None).unwrap();
         assert!(key_a == key_c, "request-only mutations must not fragment");
     }

@@ -1,41 +1,12 @@
-//! Core trace observer abstraction for HTTPX-compatible request tracing.
+//! Typed lifecycle events and observers for request tracing.
 //!
-//! This module defines a typed event vocabulary derived from httpcore 1.0.9,
-//! plus a callback trait that transports use to emit lifecycle events.
-//! The Python binding implements this trait and bridges to user-supplied
-//! trace callables without holding the GIL during network waits.
-//!
-//! # Reconciliation with metrics and metadata
-//!
-//! Trace covers request/response lifecycle (`send_request_headers`,
-//! `receive_response_headers`) consistently across direct, proxy, SOCKS,
-//! UDS, and H3 paths. Connector-level observations (DNS/connect/TLS
-//! attempts, H3 creations/evictions, proxy CONNECT outcomes, 101 upgrades)
-//! are counted in [`crate::TransportMetrics`] instead of duplicating the
-//! event taxonomy: metrics are cheap, always-on, and atomic, while trace
-//! callbacks are per-request, synchronous, and user-controlled.
-//!
-//! `ConnectTcp`, `ConnectUnixSocket`, `StartTls`, `Retry`, `Close`, and
-//! body/close events remain part of the httpcore-compatible vocabulary
-//! for facade compatibility, but only request/response header events are
-//! emitted today. Emitting DNS/connect/TLS trace events consistently
-//! across all five transport families would require plumbing observers
-//! into tower connectors; until that is done uniformly, those phases are
-//! observed via metrics to avoid contradictory duplicate lifecycle events.
-//! Existing event names and phases remain compatible.
+//! Connector-level observations are available through [`crate::TransportMetrics`].
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-/// Typed lifecycle events emitted by the transport layer.
-///
-/// Event names and phases match httpcore 1.0.9's `Trace` context manager
-/// vocabulary. Each event has a phase (`Started`, `Complete`, `Failed`)
-/// and carries structured metadata as a map of string keys to opaque values.
-///
-/// The Python compatibility layer maps these to the dotted event names
-/// that HTTPX's `trace` extension expects (e.g. `connect_tcp.started`).
+/// Typed lifecycle events mapped to HTTPX-compatible dotted names.
 #[derive(Debug, Clone)]
 pub enum TraceEvent {
     /// TCP connection to the target host.
@@ -127,11 +98,7 @@ impl fmt::Display for TracePhase {
     }
 }
 
-/// Map a [`TraceEvent`] to the httpcore 1.0.9 dotted event name.
-///
-/// Returns `(prefix, event_name)` where `prefix` is the httpcore
-/// logger name suffix (e.g. `"http11"`, `"connection"`) and
-/// `event_name` is the full dotted name (e.g. `"send_request_headers.started"`).
+/// Map a [`TraceEvent`] to its logger prefix and dotted event name.
 #[must_use]
 pub fn event_to_httpcore_name(event: &TraceEvent) -> (&'static str, String) {
     match event {
@@ -156,8 +123,7 @@ pub fn event_to_httpcore_name(event: &TraceEvent) -> (&'static str, String) {
     }
 }
 
-/// Convert a [`TraceEvent`] into the flat dictionary representation
-/// that httpcore's trace callback receives.
+/// Convert a [`TraceEvent`] into its callback metadata map.
 pub fn event_to_info(event: &TraceEvent) -> HashMap<String, EventValue> {
     let mut info = HashMap::new();
     match event {
@@ -202,25 +168,12 @@ pub enum EventValue {
     U64(u64),
 }
 
-/// Callback trait for receiving trace events from the transport layer.
+/// Synchronous callback for transport trace events.
 ///
-/// Implementations must be `Send + Sync` because trace observers are
-/// stored on requests that may be sent across tokio tasks. The callback
-/// is invoked synchronously within the transport's async context; it
-/// must not block or perform I/O.
-///
-/// For Python bindings, the implementation acquires the GIL only at
-/// callback delivery points, never across network waits.
-///
-/// The return value controls whether the transport should continue or
-/// abort.  On `Abort`, the transport should short-circuit and return
-/// an error; the binding layer checks the error slot and surfaces the
-/// original callback exception.
+/// Implementations must be `Send + Sync` and must not block or perform I/O.
+/// Returning `Abort` stops the request and lets the binding surface errors.
 pub trait TraceObserver: Send + Sync + fmt::Debug {
-    /// Called when a trace event occurs.
-    ///
-    /// Returns `Continue` to let the transport proceed, or `Abort` to
-    /// signal that the transport should stop immediately.
+    /// Handle an event and continue or abort the request.
     fn on_event(&self, event: &TraceEvent) -> OnEventAction;
 }
 
@@ -229,9 +182,7 @@ pub trait TraceObserver: Send + Sync + fmt::Debug {
 pub enum OnEventAction {
     /// The transport should continue processing.
     Continue,
-    /// The transport should abort immediately.  The observer has
-    /// recorded an error in its binding-owned slot; the caller should
-    /// surface that error after stopping.
+    /// Abort the request; the caller should surface any observer error.
     Abort,
 }
 
@@ -245,9 +196,7 @@ impl TraceObserver for NoopTraceObserver {
     }
 }
 
-/// A trace observer that collects events into a shared vector.
-///
-/// Primarily used for testing and debugging.
+/// A trace observer that collects events.
 #[derive(Debug, Clone)]
 pub struct CollectingTraceObserver {
     events: Arc<std::sync::Mutex<Vec<TraceEvent>>>,
@@ -269,9 +218,6 @@ impl CollectingTraceObserver {
     }
 
     /// Drain and return all collected events.
-    ///
-    /// The collector protects a plain vector with no invariants, so lock
-    /// poisoning is recovered from instead of cascading panics.
     pub fn drain(&self) -> Vec<TraceEvent> {
         std::mem::take(
             &mut *self

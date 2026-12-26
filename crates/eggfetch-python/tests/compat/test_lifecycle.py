@@ -19,9 +19,6 @@ import pytest
 from eggfetch.compat.httpx import Client, AsyncClient, Response
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _LifecycleHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -71,9 +68,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Sync client lifecycle
-# ---------------------------------------------------------------------------
 
 class TestSyncClientLifecycle:
     def test_clean_shutdown_after_request(self, server):
@@ -134,9 +128,6 @@ class TestSyncClientLifecycle:
         assert client.is_closed
 
 
-# ---------------------------------------------------------------------------
-# Async client lifecycle
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientLifecycle:
     @pytest.mark.asyncio
@@ -212,9 +203,6 @@ class TestAsyncClientLifecycle:
         assert client.is_closed
 
 
-# ---------------------------------------------------------------------------
-# Response lifecycle
-# ---------------------------------------------------------------------------
 
 class TestResponseLifecycle:
     def test_response_close_is_idempotent(self, server):
@@ -275,9 +263,6 @@ class TestResponseLifecycle:
             assert resp._is_closed
 
 
-# ---------------------------------------------------------------------------
-# Multiple clients — no resource leaks
-# ---------------------------------------------------------------------------
 
 class TestMultipleClientLifecycle:
     def test_repeated_create_and_close(self, server):
@@ -300,9 +285,6 @@ class TestMultipleClientLifecycle:
             await asyncio.sleep(0.05)
 
 
-# ---------------------------------------------------------------------------
-# Native lifecycle: fully consumed, unread, partial, close-while-response
-# ---------------------------------------------------------------------------
 
 class TestNativeResponseLifecycle:
     """Tests using real local sockets for resource lifecycle proof."""

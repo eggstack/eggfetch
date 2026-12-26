@@ -91,14 +91,9 @@ class Proxy:
 def _normalize_headers(headers) -> list[tuple[str, str]]:
     """Normalize proxy headers to a list of ``(name, value)`` tuples.
 
-    Accepts the same input forms HTTPX's ``Headers`` type accepts:
-    - ``None`` → empty list
-    - a ``dict`` → list of tuples (preserving insertion order)
-    - a sequence of two-tuples → copied as-is
-    - anything else → ``TypeError``
-
-    Header names and values are converted to ``str``.
-    Duplicate names are preserved (no deduplication).
+    Accepts ``None``, a ``dict`` (insertion order preserved), or a sequence of
+    two-tuples; anything else raises ``TypeError``. Names and values are
+    converted to ``str`` and duplicate names are preserved.
     """
     if headers is None:
         return []

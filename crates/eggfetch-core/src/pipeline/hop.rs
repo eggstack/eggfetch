@@ -1,18 +1,4 @@
-//! Shared hop preparation for the lean and redirect request paths.
-//!
-//! This module owns the single preparation path used by both entry points:
-//! the exhaustive `Request::into_parts()` destructuring, the default/request
-//! header merge, the client/request timeout merge, hop request construction,
-//! cookie-jar injection, auth resolution, and the `Set-Cookie` jar update.
-//!
-//! The module is deliberately ungated with respect to `redirects`: the lean
-//! single-hop path and the redirect loop differ only in what they do *after*
-//! preparation, never in how a hop is prepared. Keeping the builder here
-//! (rather than inside either entry path) is what makes that structural
-//! instead of a convention.
-//!
-//! `retry_request` and `advance_redirect_hop` remain the only places a
-//! *subsequent* hop request is constructed; this module owns the first hop.
+//! Shared request-hop preparation for lean and redirect paths.
 
 use std::sync::Arc;
 
@@ -24,12 +10,7 @@ use crate::request::Request;
 use crate::response::Response;
 use crate::timeout::Timeout;
 
-/// Parameters for building one hop request.
-///
-/// This is the single policy path shared by the lean single-hop dispatch and
-/// every iteration of the redirect-enabled loop. Cookie injection, auth
-/// resolution, transport-hint handling, and credential scoping live here so
-/// the two entry paths cannot diverge.
+/// Policy and request data used to build one hop.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "hop policy is three orthogonal booleans (first-hop, credentials, cookies); an enum would obscure call sites"
@@ -61,24 +42,10 @@ pub(super) struct HopBuildParams {
     pub(super) failure_context: Option<Arc<crate::error::RequestFailureContext>>,
 }
 
-/// Prepare the first hop of a logical request.
-///
-/// Performs the exhaustive [`Request::into_parts`] destructuring — so a new
-/// request field fails to compile here rather than being silently dropped —
-/// then the default/request header merge and the client/request timeout
-/// merge, and returns the hop parameters for [`build_hop_request`].
-///
-/// The returned parameters carry first-hop policy: transport hints apply, and
-/// credentials and cookies are allowed. The redirect loop overrides the
-/// per-hop policy for later hops; the lean path uses them as returned.
-///
-/// The redirect policy override is intentionally *not* handled here: this
-/// module must not depend on `redirects`-gated items, so the redirect entry
-/// path resolves the effective policy from the request before handing it to
-/// this builder.
+/// Merge request and client policy into first-hop parameters.
+/// Redirect policy is resolved by the redirect entry point.
 pub(super) fn prepare_first_hop(client: &Client, request: Request) -> HopBuildParams {
-    // Destructure exhaustively so new `RequestParts` fields fail to compile
-    // here rather than being silently dropped before dispatch.
+    // Exhaustive destructuring makes new request fields visible at compile time.
     let crate::request::RequestParts {
         method,
         url,
@@ -101,7 +68,6 @@ pub(super) fn prepare_first_hop(client: &Client, request: Request) -> HopBuildPa
         failure_context,
     } = request.into_parts();
 
-    // Without the `proxy` feature the override has no transport effect.
     #[cfg(not(feature = "proxy"))]
     let _ = &request_proxy;
 
@@ -141,21 +107,8 @@ pub(super) fn prepare_first_hop(client: &Client, request: Request) -> HopBuildPa
     }
 }
 
-/// Build one hop request through the shared first-hop policy path.
-///
-/// - Transport hints (`target`, `sni_hostname`, `trace`) attach only on the
-///   first hop; redirect hops clear them because the destination changed.
-/// - Per-request decompression, decoded-body limits, and proxy overrides
-///   persist across all hops.
-/// - Auth follows the cross-origin stripping policy; cookies are injected
-///   from the jar unless an explicit `cookie` header exists or the hop no
-///   longer allows cookies.
-/// - The effective auth is resolved and applied here so both the lean path
-///   and the redirect loop observe identical header state on the wire.
-///
-/// # Errors
-///
-/// Returns an error if cookie insertion or auth application fails.
+/// Build a hop request, applying cookie, auth, and transport-hint policy.
+/// Returns errors from cookie insertion or auth application.
 pub(super) fn build_hop_request(client: &Client, params: HopBuildParams) -> Result<Request> {
     let HopBuildParams {
         method,
@@ -190,11 +143,8 @@ pub(super) fn build_hop_request(client: &Client, params: HopBuildParams) -> Resu
     hop.set_max_decompression_ratio(max_decompression_ratio);
     #[cfg(feature = "proxy")]
     hop.set_proxy_override(proxy_override);
-    // Ordinary wire hints apply only on the first hop. A resolved destination
-    // is different: it remains valid for a same-origin redirect and is
-    // retained only when the redirect loop explicitly permits it. The SNI
-    // override is retained together with the pin: keeping the IP while
-    // dropping SNI would silently change the TLS identity mid-redirect.
+    // Retain a resolved target and SNI only when allowed on same-origin hops;
+    // dropping SNI while keeping its pinned IP would change TLS identity.
     if is_first_hop {
         hop.set_transport_hints(transport_hints);
         hop.set_proxied_target(proxied_target);
@@ -247,11 +197,7 @@ pub(super) fn build_hop_request(client: &Client, params: HopBuildParams) -> Resu
     Ok(hop)
 }
 
-/// Update the client's cookie jar from a response's `Set-Cookie` headers.
-///
-/// Runs after the response is received and before it is returned to the
-/// caller, so a caller observing the jar immediately after a response sees
-/// the same state on every request path.
+/// Update the cookie jar from a response's `Set-Cookie` headers.
 pub(super) fn update_cookie_jar(client: &Client, response: &Response) {
     #[cfg(feature = "cookies")]
     {
@@ -272,25 +218,13 @@ pub(super) fn update_cookie_jar(client: &Client, response: &Response) {
     let _ = (client, response);
 }
 
-/// Record the hop request this builder produced.
-///
-/// The capture happens after the hop's headers are set and after cookie
-/// injection and auth application, so it observes the request exactly as it
-/// is handed to the transport.
+/// Capture the prepared request after cookie and auth application.
 #[cfg(test)]
 pub(super) fn record_prepared_hop(request: &Request) {
     test_support::record(request);
 }
 
-/// Test-only support for the lean/redirect preparation-equivalence fixture.
-///
-/// The lean path and the redirect path are mutually exclusive at compile
-/// time, so a single build cannot compare them directly. The fixture
-/// therefore captures the outgoing request each path prepares and compares
-/// both against the single hand-written expectation in
-/// [`test_support::expected_snapshot`]: a divergence in either path breaks
-/// its own build's assertion, and the shared expectation is what ties the
-/// two builds together.
+/// Test helpers for comparing prepared requests across pipeline paths.
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::cell::RefCell;
@@ -432,11 +366,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// The client used by the equivalence scenario.
-    ///
-    /// It carries a default header, a client-level auth scheme, and a
-    /// client-level timeout so the fixture exercises the default/request
-    /// header merge, the auth precedence rule, and the timeout merge.
     pub(crate) fn scenario_client() -> Client {
         let mut default_headers = Headers::new();
         default_headers
@@ -454,10 +383,6 @@ pub(crate) mod test_support {
             .build()
     }
 
-    /// The request used by the equivalence scenario.
-    ///
-    /// It carries a request header, a body, a request-level timeout, a
-    /// request-level auth scheme, and a wire-target transport hint.
     pub(crate) fn scenario_request(client: &Client, with_request_auth: bool) -> Request {
         let mut builder = client
             .post("http://127.0.0.1:9/path")
@@ -480,13 +405,6 @@ pub(crate) mod test_support {
         builder.build().expect("valid request")
     }
 
-    /// The single expected prepared hop, written out by hand.
-    ///
-    /// This is the contract both request paths are compared against. The
-    /// values follow the preparation policy: request headers replace
-    /// same-named default headers, the request timeout overrides the client
-    /// timeout per phase, the request auth scheme wins over the client one,
-    /// and the wire-target hint survives on the first hop.
     pub(crate) fn expected_snapshot(with_request_auth: bool) -> HopSnapshot {
         let mut headers = vec![
             ("x-custom".to_owned(), "keep".to_owned()),
@@ -528,18 +446,13 @@ pub(crate) mod test_support {
         }
     }
 
-    /// The cookie the equivalence server sets, and the jar state it must
-    /// produce.
     #[cfg(feature = "cookies")]
     pub(crate) const SET_COOKIE: &str = "session=abc";
 
-    /// The expected `Cookie` header for the jar state after the response.
     #[cfg(feature = "cookies")]
     pub(crate) const EXPECTED_COOKIE_HEADER: &str = "session=abc";
 
-    /// Start a one-shot HTTP server that answers with a `Set-Cookie` header.
-    ///
-    /// Returns the URL to request and the accept task.
+    /// Start a one-shot server that returns a `Set-Cookie` header.
     #[cfg(feature = "cookies")]
     pub(crate) async fn spawn_set_cookie_server() -> (String, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

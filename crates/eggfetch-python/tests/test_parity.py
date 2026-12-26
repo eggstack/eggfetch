@@ -17,9 +17,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -124,9 +121,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: method dispatch
-# ---------------------------------------------------------------------------
 
 
 class TestMethodParity:
@@ -152,9 +146,6 @@ class TestMethodParity:
         assert sync_resp.http_version == async_resp.http_version
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: response properties
-# ---------------------------------------------------------------------------
 
 
 class TestResponsePropertyParity:
@@ -204,9 +195,6 @@ class TestResponsePropertyParity:
         )
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: error handling
-# ---------------------------------------------------------------------------
 
 
 class TestErrorParity:
@@ -241,9 +229,6 @@ class TestErrorParity:
         asyncio.run(run_async())
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: close semantics
-# ---------------------------------------------------------------------------
 
 
 class TestCloseParity:
@@ -290,9 +275,6 @@ class TestCloseParity:
         asyncio.run(run_async())
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: request kwargs
-# ---------------------------------------------------------------------------
 
 
 class TestKwargsParity:
@@ -388,9 +370,6 @@ class TestKwargsParity:
         assert async_body["method"] == "POST"
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: redirect behavior
-# ---------------------------------------------------------------------------
 
 
 class _RedirectHandler(http.server.BaseHTTPRequestHandler):
@@ -466,9 +445,6 @@ class TestRedirectParity:
         assert len(sync_resp.history) == len(async_resp.history) == 0
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: client constructor
-# ---------------------------------------------------------------------------
 
 
 class TestConstructorParity:
@@ -511,9 +487,6 @@ class TestConstructorParity:
         asyncio.run(run_async())
 
 
-# ---------------------------------------------------------------------------
-# Enhanced handler for cookie, auth, and streaming tests
-# ---------------------------------------------------------------------------
 
 
 class _EnhancedHandler(http.server.BaseHTTPRequestHandler):
@@ -615,9 +588,6 @@ def enhanced_server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: cookie behavior
-# ---------------------------------------------------------------------------
 
 
 class TestCookieParity:
@@ -680,9 +650,6 @@ class TestCookieParity:
             assert "session" not in body["cookie"]
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: auth behavior
-# ---------------------------------------------------------------------------
 
 
 class TestAuthParity:
@@ -779,9 +746,6 @@ class TestAuthParity:
             assert body["body"] == "hello"
 
 
-# ---------------------------------------------------------------------------
-# Sync/async parity: streaming
-# ---------------------------------------------------------------------------
 
 
 class TestStreamingParity:

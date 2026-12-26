@@ -1,4 +1,4 @@
-"""Phase 4 Track 4: Cookie scope parity tests.
+"""Cookie scope parity tests.
 
 Tests for stdlib CookieJar-backed cookie handling matching HTTPX 0.28.1:
 - Domain/path scoping
@@ -70,7 +70,7 @@ class TestCookieScope:
 
 
 class TestMultipleSetCookieHeaders:
-    """4.3 Parse all Set-Cookie headers."""
+    """Parse all Set-Cookie headers."""
 
     def test_multiple_set_cookie(self):
         """Response with multiple Set-Cookie headers."""

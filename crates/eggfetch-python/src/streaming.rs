@@ -6,11 +6,6 @@
 //! methods for clarity even when elidable. Channel types are wrapped in
 //! `Mutex` to satisfy `pyclass` `Sync` requirements.
 
-// Clippy pedantic lints suppressed for pyo3 binding patterns:
-// - `needless_pass_by_value`: iterator constructors take `Option<String>` by value
-//   because callers already own the value and passing by ref would be awkward.
-// - `elidable_lifetime_names`: explicit `'py` lifetimes kept for pyo3 API clarity.
-// - `module_name_repetitions`: types are prefixed for disambiguation in __all__.
 #![allow(
     clippy::needless_pass_by_value,
     clippy::elidable_lifetime_names,
@@ -168,25 +163,9 @@ impl PyStreamingResponse {
             .unwrap_or_default();
         let http_version = version_to_string(response.version());
 
-        // For streaming responses we do not pre-extract the network
-        // stream because the underlying connection is still owned by
-        // the body stream.  Ordinary streaming responses expose
-        // connection metadata through `into_network_stream()` after the
-        // body has been drained.  Upgraded (101) responses expose their
-        // upgraded IO via `into_upgraded_stream()`.
-        //
-        // For 101 streaming responses, create the wrapper that matches
-        // the caller's context:
-        // - Sync callers get `PyNetworkStream` (uses `block_on` for IO).
-        // - Async callers get `PyAsyncNetworkStream` (uses `pyo3_async_runtimes`).
-        //
-        // Using the wrong wrapper type would deadlock: the sync wrapper's
-        // `block_on` cannot run inside a Tokio runtime, and the async
-        // wrapper's `future_into_py` cannot be awaited from sync code.
-        //
-        // `take_network_stream` removes the stream from the response
-        // without consuming the response itself, so the body iterator
-        // can still be driven from the rest of the response.
+        // The connection stays in the body stream; a 101 wrapper must match
+        // the caller's context (sync `block_on` vs async runtime, else
+        // deadlock). `take_network_stream` leaves the body iterator usable.
         let network_stream = match response.take_network_stream() {
             Some(eggfetch_core::network_stream::NetworkStream::Upgraded(u)) => {
                 if is_async {
@@ -374,11 +353,9 @@ impl StreamingBodyState {
                 "streaming body drain task ended without a result",
             )
         })??;
-        // Transition CONSUMED -> BUFFERED so later reads hit the cache.
-        // A concurrent close may already have flipped the state to CLOSED
-        // between the drain completing and this transition; the bytes
-        // were fully received, so they must still be returned rather than
-        // discarded with a spurious StreamClosed error.
+        // CONSUMED -> BUFFERED for later cache reads; a concurrent close may
+        // have flipped CLOSED, but fully received bytes must still be returned
+        // instead of discarding them with a spurious StreamClosed error.
         let _ = self.body_state.compare_exchange(
             STATE_CONSUMED,
             STATE_BUFFERED,
@@ -481,15 +458,13 @@ impl PyStreamingResponse {
         PyBytesChunkIterator::new(slf, py, chunk_size)
     }
 
-    /// Snapshot wire-level response metadata (http version, reason
-    /// phrase, network stream) into a dict compatible with HTTPX's
+    /// Snapshot wire-level response metadata (http version, reason phrase,
+    /// network stream) into a dict compatible with HTTPX's
     /// `response.extensions`.
     ///
-    /// For 101 Switching Protocols streaming responses, the upgraded
-    /// stream is exposed through `extensions["network_stream"]`.
-    /// For ordinary streaming responses the connection is held in the
-    /// body iterator; the `network_stream` field is `None` because the
-    /// dedicated `network_stream` getter is the canonical accessor.
+    /// 101 streaming responses expose the upgraded stream as
+    /// `extensions["network_stream"]`; ordinary streaming responses hold the
+    /// connection in the body iterator (the `network_stream` getter accesses it).
     #[getter]
     fn extensions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let dict = PyDict::new(py);

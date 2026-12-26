@@ -27,7 +27,6 @@ from eggfetch.compat.httpx import (
 )
 
 
-# ── create_ssl_context() construction parity ─────────────────────────
 
 
 class TestCreateSSLContextConstruction:
@@ -146,7 +145,6 @@ class TestCreateSSLContextConstruction:
         assert ctx.verify_mode == ssl.CERT_REQUIRED
 
 
-# ── Snapshot extraction ──────────────────────────────────────────────
 
 
 class TestSSLContextSnapshot:
@@ -546,7 +544,6 @@ class TestPrivateSSLContextExport:
         )
 
 
-# ── Classification ───────────────────────────────────────────────────
 
 
 class TestClassification:
@@ -608,7 +605,6 @@ class TestClassification:
         assert _classify_context(ctx) == Classification.EXACTLY_REPRESENTABLE
 
 
-# ── Registry lifecycle ───────────────────────────────────────────────
 
 
 class TestRegistry:
@@ -651,15 +647,12 @@ class TestRegistry:
         assert _eggfetch_ssl_registry.is_eggfetch_context(ctx)
         del ctx
         gc.collect()
-        # After GC, the weak reference should be dead.
-        # We can't directly query by id, but we can verify
-        # the registry doesn't hold stale strong refs.
-        # Create a new context and verify registry works.
+        # After GC the weak reference should be gone; can't query by id, so
+        # create a fresh context and verify the registry still works.
         ctx2 = create_ssl_context()
         assert _eggfetch_ssl_registry.is_eggfetch_context(ctx2)
 
 
-# ── Client interception ──────────────────────────────────────────────
 
 
 class TestClientSSLContextInterception:
@@ -747,7 +740,6 @@ class TestClientSSLContextInterception:
         assert len(captured) == 1
 
 
-# ── context_to_eggfetch_kwargs ───────────────────────────────────────
 
 
 class TestContextToKwargs:
@@ -763,10 +755,8 @@ class TestContextToKwargs:
     def test_default_context_returns_bool_verify(self):
         from eggfetch.compat.httpx._ssl_context import context_to_eggfetch_kwargs
 
-        # ``ssl.create_default_context()`` loads the system trust store
-        # into the context.  EggFetch must carry the actual DER anchors
-        # rather than inferring default trust from a CA-count heuristic
-        # that could mask a deliberately-narrowed custom CA set.
+        # Carry the actual DER anchors rather than inferring default trust
+        # from CA count, which could mask a deliberately narrowed custom set.
         ctx = ssl.create_default_context()
         kwargs = context_to_eggfetch_kwargs(ctx)
         verify = kwargs.get("verify")

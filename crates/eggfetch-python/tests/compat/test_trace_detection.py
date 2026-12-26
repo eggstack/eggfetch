@@ -1,11 +1,8 @@
-"""Tests for trace callback coroutine-function detection.
+"""Trace callback coroutine-function detection.
 
-These tests prove that `inspect.iscoroutinefunction` correctly identifies
-async callbacks and that the binding rejects coroutine trace callbacks on
-sync Client before any network use.
-
-Plan reference: ``plans/httpx-parity-corrective-06-final-semantic-truthfulness.md``
-Track B, B2/B3.
+Proves that ``inspect.iscoroutinefunction`` identifies async callbacks and that
+the binding rejects coroutine trace callbacks on sync Client before any network
+use.
 """
 
 from __future__ import annotations

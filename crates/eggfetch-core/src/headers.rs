@@ -9,14 +9,8 @@ use crate::error::{Error, Result};
 /// Maximum serialized size of an outbound request's headers.
 pub(crate) const MAX_REQUEST_HEADER_BYTES: usize = 64 * 1024;
 
-/// Case-insensitive HTTP header container.
-///
-/// `Debug` formatting redacts values for header names recognised as
-/// sensitive (see [`crate::redact::SENSITIVE_HEADERS`]) so that
-/// logging, error formatting, and panic messages do not leak
-/// credentials.  Ordinary iteration (`iter`, `get`, `get_all`,
-/// `keys`) is intentionally **not** redacted — diagnostics are the
-/// only output channel that needs to be safe by default.
+/// Case-insensitive HTTP headers with sensitive values redacted in `Debug` output.
+/// Accessors return unredacted values.
 #[derive(Default, Clone)]
 pub struct Headers {
     inner: HeaderMap,
@@ -45,14 +39,8 @@ impl Headers {
         Ok(())
     }
 
-    /// Insert a header without validation (wire-decoded path).
-    ///
-    /// This bypasses [`validate_header_value`] intentionally: proxy and
-    /// transport decoders use `HeaderValue::from_bytes` which preserves
-    /// HTTP `obs-text` (0x80..=0xFF) and may carry wire bytes that user-
-    /// supplied validation rejects (e.g., `NUL`). User-facing `insert` /
-    /// `append` always validate; `insert_raw` is only for trusted wire
-    /// data already parsed by hyper or the proxy response reader.
+    /// Insert trusted wire-decoded data without user-input validation.
+    /// Preserves `obs-text`; use only after parsing by hyper or a proxy reader.
     #[allow(
         dead_code,
         reason = "the raw-insert path is only reached from the multipart and redirect features, so it is dead code when neither is enabled"
@@ -126,15 +114,8 @@ impl Headers {
         self.inner.keys()
     }
 
-    /// Extend these headers by appending all values from another set.
-    ///
-    /// This is **append-only**: existing values for a name are preserved and
-    /// values from `other` are appended, potentially creating duplicates
-    /// (e.g. two `Content-Type` values). This preserves multi-value headers
-    /// like `Set-Cookie`. Callers that need replacement semantics should
-    /// remove the header name first, as the request pipeline does when
-    /// applying request headers over client defaults, or use
-    /// [`Self::extend_replacing`].
+    /// Append all values from another set, preserving existing values and duplicates.
+    /// Use [`Self::extend_replacing`] to replace values for matching names.
     pub fn extend(&mut self, other: &Self) {
         for name in other.inner.keys() {
             for value in other.inner.get_all(name) {
@@ -143,11 +124,7 @@ impl Headers {
         }
     }
 
-    /// Extend by replacing values for names present in `other`.
-    ///
-    /// For each header name in `other`, any existing values in `self` are
-    /// removed before appending the values from `other`. Multi-value headers
-    /// from `other` (e.g. `Set-Cookie`) are preserved.
+    /// Replace values for names in `other`, preserving its multi-value headers.
     pub fn extend_replacing(&mut self, other: &Self) {
         for name in other.inner.keys() {
             self.inner.remove(name);
@@ -278,14 +255,7 @@ fn validate_header_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate a header value for user-supplied headers.
-///
-/// Rejects `NUL` (`\0`) and other C0 controls except `\t`, matching the
-/// safe subset for outbound requests. Wire-decoded headers arriving via
-/// `insert_raw` bypass this check intentionally so `obs-text` (0x80..=0xFF)
-/// and proxy-decoded `HeaderValue::from_bytes` bytes are preserved
-/// (see `insert_raw` docs). The split is intentional: user input is
-/// strictly validated, trusted wire data is preserved verbatim.
+/// Reject unsafe controls in user-supplied values; trusted wire data uses `insert_raw`.
 fn validate_header_value(value: &str) -> Result<()> {
     if value
         .bytes()

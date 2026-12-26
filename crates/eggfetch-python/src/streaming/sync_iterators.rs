@@ -11,10 +11,6 @@ use super::decoding::{complete_lines, final_line, IncrementalDecoder};
 use super::sync_bridge::MAX_BRIDGE_CHUNK_BYTES;
 use super::{PyStreamingResponse, StreamMode, SyncBridge};
 
-// ---------------------------------------------------------------------------
-// Sync byte iterator
-// ---------------------------------------------------------------------------
-
 #[pyclass(name = "StreamingBytesIterator")]
 pub(crate) struct PyBytesChunkIterator {
     rx: Arc<SyncBridge<Result<Bytes, PyErr>>>,
@@ -164,10 +160,6 @@ impl PyBytesChunkIterator {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Sync text iterator
-// ---------------------------------------------------------------------------
-
 #[pyclass(name = "StreamingTextIterator")]
 pub(crate) struct PyTextChunkIterator {
     rx: Arc<SyncBridge<Result<String, PyErr>>>,
@@ -273,10 +265,6 @@ impl PyTextChunkIterator {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Sync lines iterator
-// ---------------------------------------------------------------------------
 
 #[pyclass(name = "StreamingLinesIterator")]
 pub(crate) struct PyLinesChunkIterator {
@@ -396,10 +384,6 @@ impl PyLinesChunkIterator {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 
 #[pyclass(name = "StreamingRawBytesIterator")]
 pub(crate) struct PyRawBytesChunkIterator {
@@ -550,5 +534,3 @@ impl PyRawBytesChunkIterator {
         }
     }
 }
-
-// ---------------------------------------------------------------------------

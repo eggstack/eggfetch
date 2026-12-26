@@ -1,11 +1,4 @@
-//! Redirect handling: hop transformation and first-hop request assembly.
-//!
-//! First-hop assembly is owned by the shared [`super::hop`] builder, which
-//! the lean single-hop path uses as well, so the two entry paths cannot
-//! diverge except for redirect-loop behavior itself.
-//! `advance_redirect_hop` performs the single method/body/header
-//! transformation step per hop with exhaustive request-state handling and
-//! same-origin resolved-target semantics.
+//! Redirect-loop orchestration and per-hop request transformation.
 
 use bytes::Bytes;
 
@@ -20,8 +13,7 @@ use crate::request::Request;
 use crate::response::{HistoryEntry, Response};
 use crate::timeout::TimeoutPhase;
 
-/// Result of advancing one redirect hop: the next hop's method, URL,
-/// headers, body, and version.
+/// Request fields that change when advancing a redirect hop.
 #[derive(Debug)]
 struct RedirectHop {
     method: http::Method,
@@ -31,20 +23,11 @@ struct RedirectHop {
     version: http::Version,
 }
 
-/// Compute the next redirect hop's request state in one transformation step.
-///
-/// Evaluates the method/body policy, enforces one-shot body replayability
-/// before any unsafe replay, delegates header stripping to the redirect
-/// engine, and returns only the fields that legitimately change across a
-/// hop (method/URL/headers/body/version). Destination-specific transport
-/// hints, auth, proxy/decompression overrides, and timeouts are managed by
-/// the redirect loop itself, not carried through the redirect builder.
+/// Computes the request state for the next redirect hop.
 ///
 /// # Errors
 ///
-/// Returns [`Error::BodyNotReplayableForRedirect`] when a method-preserving
-/// redirect requires replaying a one-shot stream body, or propagates URL
-/// and header errors from the redirect engine.
+/// Returns an error if the body cannot be replayed or redirect construction fails.
 #[allow(
     clippy::too_many_arguments,
     reason = "hop transformation needs the seven original inputs plus the downgrade policy enforced before the next hop dispatches"
@@ -62,9 +45,7 @@ fn advance_redirect_hop(
     let new_method = redirect::redirect_method(status, cur_method);
     let drop_body = redirect::drops_body_on_redirect(status, cur_method);
     if drop_body {
-        // The body is dropped on this hop. Clear any stale replay payload
-        // so a later method-preserving hop does not resurrect bytes from an
-        // earlier method-rewritten hop.
+        // Prevent a later hop from resurrecting a body dropped by a rewrite.
         *replay_body = Some(Bytes::new());
     } else if replay_body.is_none() {
         return Err(Error::BodyNotReplayableForRedirect);
@@ -72,13 +53,7 @@ fn advance_redirect_hop(
 
     let mut temp_request = Request::new(cur_method.clone(), cur_url.clone());
     *temp_request.headers_mut() = cur_headers.clone();
-    // A manually-set `Authorization` header survives same-origin hops.
-    // Reaching this point with one set means no `AuthScheme` is configured
-    // (that combination fails with `ConflictingAuth` on the first hop), so
-    // the engine's unconditional strip would otherwise drop credentials
-    // that HTTPX-compatible callers expect to be forwarded same-origin.
-    // Snapshot before the strip; re-attach below when the hop stays
-    // same-origin. Cross-origin hops drop it unconditionally.
+    // Restore manual authorization only for same-origin hops after stripping.
     let manual_authorization = cur_headers.get("authorization").cloned();
     let temp_body = if drop_body {
         RequestBody::Empty
@@ -101,8 +76,7 @@ fn advance_redirect_hop(
         downgrade,
     )?;
 
-    // Destructure exhaustively so a new `RequestParts` field fails to
-    // compile here rather than being silently dropped across hops.
+    // Exhaustive destructuring makes added request fields explicit.
     let crate::request::RequestParts {
         method: _,
         url: new_url,
@@ -127,8 +101,7 @@ fn advance_redirect_hop(
 
     if let Some(value) = manual_authorization {
         if cur_url.origin() == new_url.origin() {
-            // Preserve the raw bytes: a binary `HeaderValue` fails
-            // `to_str()`, and re-inserting via `&str` would be lossy.
+            // Preserve binary header values without lossy string conversion.
             let name = http::header::HeaderName::from_static("authorization");
             new_headers.insert_raw(name, value);
         }
@@ -143,21 +116,13 @@ fn advance_redirect_hop(
     })
 }
 
-/// Send a request through the client, following redirects if enabled.
-///
-/// This is the top-level entry point for the request pipeline. First-hop
-/// preparation (header merging, timeout computation, hop construction,
-/// cookie injection, authentication) is delegated to the shared
-/// [`super::hop`] builder that the lean path also uses; this function owns
-/// the redirect decision, the redirect loop, and response post-processing.
+/// Sends a request through the client, following redirects when enabled.
 #[allow(
     clippy::too_many_lines,
     reason = "the redirect decision, the hop loop and the response post-processing are one linear sequence whose order is the behaviour"
 )]
 pub(crate) async fn send_with_redirects(client: &Client, request: Request) -> Result<Response> {
-    // The effective redirect policy is resolved before the shared builder
-    // consumes the request: the builder owns the exhaustive request
-    // destructuring and must not depend on `redirects`-gated items.
+    // Resolve policy before the shared builder consumes the request.
     let request_redirect = request.redirect().cloned();
     let effective_redirect = request_redirect
         .as_ref()
@@ -166,9 +131,6 @@ pub(crate) async fn send_with_redirects(client: &Client, request: Request) -> Re
     let mut params = super::hop::prepare_first_hop(client, request);
     let timeout = params.timeout;
 
-    // Fast path: redirects disabled — send through the same first-hop
-    // builder as the redirect-enabled path so the two cannot diverge except
-    // for redirect-loop behavior itself.
     if !effective_redirect.follow {
         let request = build_hop_request(client, params)?;
 
@@ -282,14 +244,7 @@ pub(crate) async fn send_with_redirects(client: &Client, request: Request) -> Re
         };
 
         if let Some(total) = timeout.total {
-            // Bound the drain by the remaining total deadline, but drain
-            // with the byte-capped helper rather than buffering the whole
-            // redirect body in memory just to release the connection.
-            // Draining is best-effort connection release: if the remaining
-            // budget expires first, proceed with the redirect anyway (the
-            // undrained connection closes instead of being reused) rather
-            // than failing a redirect that could otherwise continue. The
-            // overall total deadline is still enforced around the dispatch.
+            // Drain only within the total budget; failure to drain does not block the redirect.
             let dur = total.saturating_sub(start_time.elapsed());
             let _ =
                 tokio::time::timeout(dur, drain_response_body(&mut response, timeout.read)).await;
@@ -306,11 +261,7 @@ pub(crate) async fn send_with_redirects(client: &Client, request: Request) -> Re
         }
 
         let redirect_status = response.status();
-        // Single redirect transformation step: method/body policy, replay
-        // check, downgrade policy, and header stripping live in
-        // `advance_redirect_hop`. The downgrade check runs before the next
-        // hop is dispatched, so a denied HTTPS -> HTTP target never
-        // receives request bytes.
+        // Reject denied HTTPS downgrades before dispatching the next hop.
         let hop = advance_redirect_hop(
             &cur_method,
             &cur_url,
@@ -343,9 +294,6 @@ mod tests {
     use crate::timeout::Timeout;
     use crate::transport_hints::TransportHints;
 
-    /// The redirect path's first hop must be exactly the hop the shared
-    /// builder specifies. The lean path asserts the same expectation in its
-    /// own build, which is what proves the two paths cannot diverge.
     #[tokio::test]
     async fn redirect_path_prepares_the_expected_hop() {
         use super::super::hop::test_support;
@@ -355,16 +303,10 @@ mod tests {
             let client = test_support::scenario_client();
             let request = test_support::scenario_request(&client, with_request_auth);
 
-            // The dispatch itself fails (nothing listens on the port); the
-            // prepared hop is captured before the transport is reached.
-            let _ = send_with_redirects(&client, request).await;
+            let _ = Box::pin(send_with_redirects(&client, request)).await;
 
             let captured = test_support::take_recorded().expect("a prepared hop was captured");
             let mut expected = test_support::expected_snapshot(with_request_auth);
-            // The redirect loop shrinks the hop's total deadline by the
-            // time already spent; the fast path does not. Compare against
-            // the loop's own bound so the assertion does not depend on
-            // wall-clock timing.
             let original_total = expected.timeout.total;
             expected.timeout.total = None;
             let mut actual = captured.clone();
@@ -386,8 +328,6 @@ mod tests {
         }
     }
 
-    /// The `Set-Cookie` jar update must leave the same jar state the lean
-    /// path leaves.
     #[cfg(feature = "cookies")]
     #[tokio::test]
     async fn redirect_path_updates_the_cookie_jar() {
@@ -527,19 +467,14 @@ mod tests {
         )
         .expect("redirect hop builds");
 
-        // Destination-specific hints are cleared after the first hop.
         assert!(hop.transport_hints().target.is_none());
         assert!(hop.transport_hints().sni_hostname.is_none());
         assert!(hop.transport_hints().trace.is_none());
-        // Cross-origin policy drops credentials and cookies.
         assert!(hop.auth().is_none());
-        // Cookie stripping lives behind the `cookies` feature; without it
-        // the hop builder preserves explicit headers verbatim.
         #[cfg(feature = "cookies")]
         assert!(hop.headers().get("cookie").is_none());
         #[cfg(not(feature = "cookies"))]
         assert!(hop.headers().get("cookie").is_some());
-        // Non-sensitive headers survive.
         assert_eq!(
             hop.headers().get("x-custom").unwrap().to_str().unwrap(),
             "keep"
@@ -548,9 +483,6 @@ mod tests {
 
     #[test]
     fn no_redirect_fast_path_matches_redirect_first_hop() {
-        // Both entry paths call the same `build_hop_request` with
-        // `is_first_hop: true`; construct both and assert identical wire
-        // state so a future divergence fails here.
         let client = crate::client::Client::new();
         let mk_headers = || {
             let mut h = Headers::new();

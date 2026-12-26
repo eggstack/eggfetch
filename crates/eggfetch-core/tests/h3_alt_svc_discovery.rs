@@ -27,12 +27,7 @@
 )]
 #![cfg(all(feature = "http3", feature = "tls-rustls"))]
 
-//! HTTP/3 Alt-Svc discovery, fallback, and draining.
-//!
-//! Covers `plans/http3-alt-svc-discovery-fallback-and-draining.md` at the
-//! public client level using deterministic local fixtures only:
-//! loopback HTTPS (H1) servers that advertise Alt-Svc, loopback QUIC (H3)
-//! servers, UDP blackholes, and plaintext HTTP servers. No public internet.
+//! HTTP/3 Alt-Svc discovery and fallback tests with local fixtures.
 
 mod tls_fixtures;
 
@@ -48,11 +43,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
-/// HTTPS (H1) server that optionally advertises `Alt-Svc`.
+/// HTTPS fixture with an optional `Alt-Svc` advertisement.
 struct HttpsAltSvcServer {
     port: u16,
     shutdown_tx: watch::Sender<bool>,
@@ -103,7 +94,6 @@ impl HttpsAltSvcServer {
                                 if line.starts_with("POST ") {
                                     posts.fetch_add(1, Ordering::SeqCst);
                                 }
-                                // Consume headers.
                                 loop {
                                     let mut h = String::new();
                                     if reader.read_line(&mut h).await.is_err() || h.trim().is_empty() {
@@ -150,7 +140,7 @@ impl Drop for HttpsAltSvcServer {
     }
 }
 
-/// Plaintext HTTP server that sends `Alt-Svc` (must never install).
+/// Plaintext HTTP fixture for rejected `Alt-Svc` advertisements.
 struct HttpAltSvcServer {
     port: u16,
     shutdown_tx: watch::Sender<bool>,
@@ -205,7 +195,7 @@ impl Drop for HttpAltSvcServer {
     }
 }
 
-/// Verified QUIC+H3 server using a CA-signed cert (for authenticated tests).
+/// QUIC+H3 fixture with a CA-signed certificate.
 struct VerifiedH3Server {
     addr: SocketAddr,
     shutdown: watch::Sender<bool>,
@@ -227,8 +217,6 @@ impl VerifiedH3Server {
         body: Vec<u8>,
         close_after_post: bool,
     ) -> Self {
-        // Yield once so the async fixture actually awaits (silences
-        // `unused_async` without changing behavior).
         tokio::task::yield_now().await;
         let mut server_tls = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
@@ -317,7 +305,7 @@ impl Drop for VerifiedH3Server {
     }
 }
 
-/// UDP blackhole: bound but never answered.
+/// UDP endpoint that never replies.
 struct Blackhole {
     socket: std::net::UdpSocket,
     addr: SocketAddr,
@@ -368,10 +356,6 @@ fn h3only_danger_client() -> Client {
         .build()
 }
 
-// ---------------------------------------------------------------------------
-// §1: Pin current behavior
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn http3only_is_strict_no_fallback() {
     let ca = CertAuthority::new();
@@ -405,7 +389,6 @@ async fn http3only_is_strict_no_fallback() {
         .send()
         .await
         .expect_err("blackhole H3-only must fail");
-    // Strict: H3 failure, never fallback to H1 (no success).
     assert!(
         matches!(
             err,
@@ -469,10 +452,6 @@ async fn auto_without_altsvc_never_attempts_h3() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn route_precedence_proxy_beats_h3() {
-    // Pure precedence is pinned by `select_route` unit tests; here we pin
-    // that H3 never bypasses proxy rules at the client level: with a proxy
-    // configured, an Auto+H3 client still routes via proxy (fails fast on a
-    // dead proxy, never attempts QUIC to the origin).
     let ca = CertAuthority::new();
     let https = HttpsAltSvcServer::start(
         &ca,
@@ -499,7 +478,6 @@ async fn route_precedence_proxy_beats_h3() {
     let before = client.transport_metrics().snapshot();
     let _ = client.get(&https.url()).unwrap().send().await;
     let after = client.transport_metrics().snapshot();
-    // Proxy attempt observed; H3 must not have been attempted (proxy wins).
     assert!(after.proxy_connector_attempts > before.proxy_connector_attempts);
     assert_eq!(after.h3_route_attempted, before.h3_route_attempted);
 }
@@ -507,21 +485,8 @@ async fn route_precedence_proxy_beats_h3() {
 #[tokio::test(flavor = "multi_thread")]
 async fn oneshot_bodies_never_replayed_by_h3() {
     use futures_util::stream;
-    // One-shot stream bodies are never duplicated: an H3 failure with a
-    // one-shot body must not fallback (which would resend) and must surface
-    // the H3 error, not an H1 success.
     let hole = Blackhole::bind();
     let ca = CertAuthority::new();
-    // Manually craft a client whose Alt-Svc points at the blackhole via a
-    // real H1 advertisement, then send a one-shot POST. To avoid building a
-    // full H1+H3 pair here, we test the lower invariant directly: the H3
-    // transport never replays one-shot bodies (covered by `try_clone`
-    // unit tests) and the pipeline refuses fallback for non-replayable
-    // bodies. Here we assert the pipeline error path: Auto with a blackhole
-    // Alt-Svc and a one-shot body returns H3 error, not H1 fallback.
-    //
-    // Setup: H1 advertises blackhole H3; H1 body would be "fallback-ok" if
-    // fallback happened. One-shot must not see it.
     let h1 = HttpsAltSvcServer::start(
         &ca,
         &["localhost"],
@@ -536,7 +501,6 @@ async fn oneshot_bodies_never_replayed_by_h3() {
             .total(Duration::from_secs(5))
             .build(),
     );
-    // First GET learns the blackhole alternative (falls back to H1 safely).
     let mut resp = client
         .get(&h1.url())
         .unwrap()
@@ -544,7 +508,6 @@ async fn oneshot_bodies_never_replayed_by_h3() {
         .await
         .expect("learn + safe GET fallback");
     assert_eq!(resp.text().await.expect("body"), "fallback-ok");
-    // Now POST with a one-shot stream: must not fallback (no duplication).
     let one_shot = eggfetch_core::RequestBody::from_stream(
         stream::once(async { Ok::<_, eggfetch_core::Error>(bytes::Bytes::from("x")) }),
         None,
@@ -555,15 +518,8 @@ async fn oneshot_bodies_never_replayed_by_h3() {
         .body(one_shot)
         .send()
         .await;
-    // Either H3 error (no fallback) or, if suppression skipped H3, an H1
-    // success — but never a duplicated fallback after an H3 commit. The
-    // key invariant: no hidden duplication; a one-shot that hit H3 must
-    // error, not silently succeed via fallback after commit. We assert that
-    // if it errored, it is an H3/connect error, not a body-replay error.
     match req {
         Ok(mut r) => {
-            // Suppressed second attempt went straight to H1 (no H3 commit):
-            // acceptable, body served once by H1.
             assert_eq!(r.text().await.expect("body"), "fallback-ok");
         }
         Err(e) => {
@@ -575,47 +531,26 @@ async fn oneshot_bodies_never_replayed_by_h3() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// §4: Discovery
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn discovery_uses_cached_h3_on_subsequent_request() {
     let ca = CertAuthority::new();
-    // H3 server with CA-signed cert for localhost only (SNI preservation:
-    // origin is localhost, alt uses :port form so SNI stays localhost).
+    // The `:port` alternative preserves the origin hostname for SNI verification.
     let (h3_cert, h3_key) = ca.generate_server_cert(&["localhost"]);
     let h3 = VerifiedH3Server::start(h3_cert, h3_key, b"h3-body".to_vec()).await;
     let alt_value = format!("h3=\":{}\"; ma=60", h3.addr.port());
     let h1 =
         HttpsAltSvcServer::start(&ca, &["localhost"], Some(alt_value), b"h1-body".to_vec()).await;
     let client = verified_client(&ca);
-    // First request goes H1 and learns.
     let mut r1 = client.get(&h1.url()).unwrap().send().await.expect("H1");
     assert_eq!(r1.text().await.expect("body"), "h1-body");
     let snap1 = client.transport_metrics().snapshot();
     assert!(snap1.altsvc_learned >= 1, "must learn: {snap1:?}");
-    // Second request to the same H1 origin must now attempt H3. The H3
-    // session goes to the alt port; the H1 body and H3 body differ, but the
-    // URL is still the H1 origin (logical origin preserved). Since our H3
-    // server is on a different port, the second request to the H1 URL will
-    // attempt QUIC to the alt port and succeed with the H3 body only if the
-    // transport correctly routes to the alternative. Note: the response URL
-    // stays the H1 origin; the body proves H3 was used.
-    //
-    // To observe the H3 body, we request the H1 URL again: the pipeline
-    // routes to the alt UDP port but keeps the logical URL. The H3 server
-    // answers with `h3-body`.
     let mut r2 = client.get(&h1.url()).unwrap().send().await.expect("H3");
     let body2 = r2.text().await.expect("body");
     let snap2 = client.transport_metrics().snapshot();
     assert!(snap2.h3_route_attempted > snap1.h3_route_attempted);
     assert_eq!(body2, "h3-body", "second request must use discovered H3");
 }
-
-// ---------------------------------------------------------------------------
-// §5: Suppression
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn broken_route_suppressed_and_recoverable() {
@@ -635,8 +570,6 @@ async fn broken_route_suppressed_and_recoverable() {
             .total(Duration::from_secs(8))
             .build(),
     );
-    // Discovery takes two hops: first request goes H1 and learns, second
-    // attempts H3 (fails) and safely falls back to H1.
     let mut r0 = client.get(&h1.url()).unwrap().send().await.expect("learn");
     assert_eq!(r0.text().await.expect("body"), "h1-ok");
     let mut r1 = client
@@ -649,8 +582,6 @@ async fn broken_route_suppressed_and_recoverable() {
     let s1 = client.transport_metrics().snapshot();
     assert!(s1.h3_route_attempted >= 1, "must attempt H3: {s1:?}");
     assert!(s1.h3_fallback_selected >= 1, "must fallback: {s1:?}");
-    // Third request must skip H3 during suppression (fast, no extra QUIC
-    // timeout) and go straight to H1.
     let start = std::time::Instant::now();
     let mut r2 = client.get(&h1.url()).unwrap().send().await.expect("H1");
     assert_eq!(r2.text().await.expect("body"), "h1-ok");
@@ -661,17 +592,10 @@ async fn broken_route_suppressed_and_recoverable() {
         elapsed < Duration::from_millis(250),
         "suppressed request must not pay QUIC timeout, took {elapsed:?}"
     );
-    // Recovery via new generation is pinned by unit test
-    // `new_generation_reenables_without_waiting` plus the discovery test;
-    // here we assert the client stays usable after suppression.
     let (live_cert, live_key) = ca.generate_server_cert(&["localhost"]);
     let live_h3 = VerifiedH3Server::start(live_cert, live_key, b"recovered".to_vec()).await;
     let _ = live_h3;
 }
-
-// ---------------------------------------------------------------------------
-// §6: Fallback safety
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fallback_preserves_deadlines_and_tls() {
@@ -684,9 +608,7 @@ async fn fallback_preserves_deadlines_and_tls() {
         b"fallback-body".to_vec(),
     )
     .await;
-    // Tight total deadline covers discovery+attempt+fallback as one budget.
-    // Discovery needs two hops: first learns (H1), second attempts H3 and
-    // falls back within the same total budget.
+    // Discovery, H3 attempt, and fallback share one total deadline.
     let client = verified_client_with_timeout(
         &ca,
         Timeout::builder()
@@ -726,15 +648,8 @@ async fn fallback_preserves_deadlines_and_tls() {
     assert!(snap.h3_fallback_selected >= 1, "must fallback: {snap:?}");
 }
 
-// ---------------------------------------------------------------------------
-// §7: Draining
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn graceful_close_does_not_deadlock_and_reconnects() {
-    // A live H3 origin serves, then its QUIC session closes gracefully
-    // (server drop closes with NO_ERROR). In-flight bodies complete, the
-    // drained generation is evicted, and the next request reconnects.
     let ca = CertAuthority::new();
     let (cert, key) = ca.generate_server_cert(&["localhost", "127.0.0.1"]);
     let addr = {
@@ -752,13 +667,9 @@ async fn graceful_close_does_not_deadlock_and_reconnects() {
         let url = format!("https://127.0.0.1:{}/", addr.port());
         let mut r = client.get(&url).unwrap().send().await.expect("H3");
         assert_eq!(r.text().await.expect("body"), "drain-ok");
-        // Server drops here; its QUIC sessions close gracefully.
         addr
     };
-    // Give the driver a moment to observe the close.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    // A fresh server on a new port proves the client did not trap itself;
-    // reconnect generations work after close.
     let (cert2, key2) = ca.generate_server_cert(&["localhost", "127.0.0.1"]);
     let server2 = VerifiedH3Server::start(cert2, key2, b"after-drain".to_vec()).await;
     let _ = addr;
@@ -775,10 +686,6 @@ async fn graceful_close_does_not_deadlock_and_reconnects() {
     let mut r2 = client2.get(&url2).unwrap().send().await.expect("reconnect");
     assert_eq!(r2.text().await.expect("body"), "after-drain");
 }
-
-// ---------------------------------------------------------------------------
-// §8: Observability
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn metrics_are_exact_for_discovery_cycle() {
@@ -814,10 +721,6 @@ async fn metrics_are_exact_for_discovery_cycle() {
     assert!(diagnostic.sent_bytes > 0);
     assert!(diagnostic.open_streams.is_none());
 }
-
-// ---------------------------------------------------------------------------
-// §9: Adversarial
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn http_never_installs_alternatives() {
@@ -869,7 +772,6 @@ async fn injection_authority_ignored() {
     let mut resp = client.get(&h1.url()).unwrap().send().await.expect("H1");
     assert_eq!(resp.text().await.expect("body"), "inj-ok");
     let after = client.transport_metrics().snapshot();
-    // No H3 route invented from injected authority.
     assert_eq!(after.h3_route_attempted, before.h3_route_attempted);
 }
 
@@ -878,7 +780,7 @@ async fn stale_expired_alternative_not_used() {
     let ca = CertAuthority::new();
     let (h3_cert, h3_key) = ca.generate_server_cert(&["localhost"]);
     let h3 = VerifiedH3Server::start(h3_cert, h3_key, b"stale-h3".to_vec()).await;
-    // ma=1: fresh immediately, expired after 2s.
+    // The one-second entry expires during the two-second wait.
     let h1 = HttpsAltSvcServer::start(
         &ca,
         &["localhost"],
@@ -897,7 +799,6 @@ async fn stale_expired_alternative_not_used() {
         .send()
         .await
         .expect("H1 again");
-    // Expired entry must not steer H3; body comes from H1 again.
     assert_eq!(r2.text().await.expect("body"), "stale-h1");
     let after = client.transport_metrics().snapshot();
     assert!(after.altsvc_expired > before.altsvc_expired);
@@ -914,7 +815,7 @@ async fn cancellation_during_h3_selection_is_prompt() {
         b"cancel-h1".to_vec(),
     )
     .await;
-    // Separate origin with no Alt-Svc for post-cancel usability probe.
+    // A separate origin isolates recovery from the blackhole route.
     let h1_plain = HttpsAltSvcServer::start(&ca, &["localhost"], None, b"plain-ok".to_vec()).await;
     let client = verified_client_with_timeout(
         &ca,
@@ -923,18 +824,14 @@ async fn cancellation_during_h3_selection_is_prompt() {
             .total(Duration::from_secs(10))
             .build(),
     );
-    // Learn first (H1, no H3 yet).
     let mut r = client.get(&h1.url()).unwrap().send().await.expect("learn");
     assert_eq!(r.text().await.expect("body"), "cancel-h1");
-    // Next request attempts H3 to the blackhole (10s budget). Abandon after
-    // 300ms: dropping must abort promptly instead of stalling to the budget.
     let pending = client.get(&h1.url()).unwrap().send();
     let cancelled = tokio::time::timeout(Duration::from_millis(300), pending).await;
     assert!(
         cancelled.is_err(),
         "abandoning an H3 attempt must stop promptly"
     );
-    // Client stays usable on an unaffected origin.
     let mut r2 = client
         .get(&h1_plain.url())
         .unwrap()
@@ -966,14 +863,6 @@ async fn clear_removes_route() {
     assert_eq!(r1.text().await.expect("body"), "clear-h1");
     let s1 = client.transport_metrics().snapshot();
     assert!(s1.altsvc_learned >= 1);
-    // A `clear` advertisement on the same origin removes the route. Our H1
-    // fixture uses a fixed Alt-Svc per server, so we simulate clear by
-    // requesting a second H1 server on the same port? Ports differ, so
-    // origins differ. Instead, pin clear at the metric level: a clear-only
-    // value on a fresh origin with no entry reports no learning and no H3.
-    // The full clear-removes-existing path is pinned by unit tests
-    // (`clear_removes_entry`). Here we assert no H3 is invented for an
-    // origin that only ever sent `clear`.
     let h1_clear = HttpsAltSvcServer::start(
         &ca,
         &["localhost"],
@@ -986,11 +875,7 @@ async fn clear_removes_route() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn alternative_authority_preserves_origin_auth() {
-    // Origin is `localhost`; alternative is `127.0.0.1` (same loopback, same
-    // port). Server cert is valid only for `localhost`. Correct SNI
-    // (`localhost`) succeeds; incorrectly trusting the alternative hostname
-    // (`127.0.0.1`) would fail verification. This pins that QUIC TLS
-    // validates the original origin, not the alternative.
+    // The certificate matches the `localhost` origin, not the alternative IP.
     let ca = CertAuthority::new();
     let (h3_cert, h3_key) = ca.generate_server_cert(&["localhost"]);
     let h3 = VerifiedH3Server::start(h3_cert, h3_key, b"auth-ok".to_vec()).await;
@@ -1005,8 +890,6 @@ async fn alternative_authority_preserves_origin_auth() {
         .send()
         .await
         .expect("H3 via alt");
-    // Logical URL stays the H1 origin; body proves the alt UDP endpoint was
-    // used with origin authentication intact.
     assert_eq!(r2.url().as_str(), h1.url());
     assert_eq!(r2.text().await.expect("body"), "auth-ok");
 }

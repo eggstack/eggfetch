@@ -1,14 +1,10 @@
 //! Compiled protocol capability gate for the FFI.
 //!
-//! The FFI forwards its `http2`/`http3` crate features to the matching
-//! `eggfetch-core` features, so the compiled capability is read with `cfg!`
-//! instead of a hand-maintained list of core features.
-//!
-//! A strict HTTP-version policy that the linked library cannot honor is
-//! recorded when the policy is set and rejected when a request is sent,
-//! before any connection is attempted, with an error that names the missing
-//! capability. The native Rust downgrade contract of the engine does not
-//! apply here: the FFI is a user-facing protocol control.
+//! The FFI's `http2`/`http3` features forward to core features, so compiled
+//! capability is read with `cfg!`. A strict HTTP-version policy the library
+//! cannot honor is recorded when set and rejected before the connection
+//! attempt, with an error naming the missing capability.
+//! Unlike the native engine, the FFI treats strict policies as fail-closed.
 
 use eggfetch_core::HttpVersionPolicy;
 

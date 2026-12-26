@@ -12,7 +12,6 @@ from eggfetch.compat.httpx import (
 )
 
 
-# ── Client params + request params ──────────────────────────────────────
 
 class TestParamsMerging:
     def test_client_params_used_when_no_request_params(self):
@@ -38,7 +37,6 @@ class TestParamsMerging:
         assert req.params["a"] == "1"
 
 
-# ── Client headers + request headers ────────────────────────────────────
 
 class TestHeadersMerging:
     def test_client_headers_used_when_no_request_headers(self):
@@ -69,7 +67,6 @@ class TestHeadersMerging:
         assert req.headers["x-req"] == "val"
 
 
-# ── Client cookies + request cookies ────────────────────────────────────
 
 class TestCookiesMerging:
     def test_client_cookies_used_when_no_request_cookies(self):
@@ -100,7 +97,6 @@ class TestCookiesMerging:
         assert req.cookies["a"] == "1"
 
 
-# ── base_url + relative URL ────────────────────────────────────────────
 
 class TestBaseUrlMerging:
     def test_relative_url_joined(self):
@@ -126,7 +122,6 @@ class TestBaseUrlMerging:
         assert req.url.host == "example.com"
 
 
-# ── timeout override ────────────────────────────────────────────────────
 
 class TestTimeoutOverride:
     def test_client_timeout_used(self):
@@ -139,7 +134,6 @@ class TestTimeoutOverride:
         # The per-request timeout override happens at send() level
 
 
-# ── auth override ──────────────────────────────────────────────────────
 
 class TestAuthOverride:
     def test_client_auth(self):

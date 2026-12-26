@@ -1,6 +1,4 @@
-// This target exercises the caller-supplied resolved-destination request option, which the lean profile compiles out.
-// It therefore requires `advanced-routing` and compiles to an empty
-// test binary under a profile that omits them.
+// Exercises TLS verification, client certs, and version policy; empty without advanced routing.
 #![allow(
     missing_docs,
     dead_code,
@@ -35,11 +33,9 @@ use tls_fixtures::{CertAuthority, MtlsTestServer, TlsTestServer};
 
 #[test]
 fn explicit_crypto_provider_is_local_and_survives_clone() {
-    // Other integration tests may need Rustls's process default and run in
-    // parallel with this test. Establish it before taking the snapshot so a
-    // concurrent first-use installation cannot make the locality assertion
-    // race. The configured provider below is a distinct Arc and must not
-    // replace this process-level sentinel.
+    // Other tests may install Rustls's process default in parallel, so ensure it
+    // exists before snapshotting; the configured provider is a distinct Arc and
+    // must not replace this sentinel.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }

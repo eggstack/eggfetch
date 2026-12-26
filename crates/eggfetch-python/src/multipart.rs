@@ -14,19 +14,13 @@ use crate::conversion::python_headers_to_rust;
 use crate::errors::map_err;
 use eggfetch_core::multipart::{Multipart, Part, PartBody};
 
-// ---------------------------------------------------------------------------
-// PyFile — Python-visible File wrapper
-// ---------------------------------------------------------------------------
-
 /// A file path wrapper for multipart uploads.
 ///
-/// Wraps a filesystem path so it can be passed as a value in the `files=`
-/// kwarg. The file is read synchronously when the request is sent.
+/// Wraps a filesystem path for use in the `files=` kwarg; the file is read
+/// synchronously when the request is sent.
 ///
-/// Args:
-///     path: Filesystem path to the file.
-///     filename: Override filename (default: basename of path).
-///     `content_type`: Override content type (default: application/octet-stream).
+/// Args: `path`, optional `filename` (default basename of path), and
+/// `content_type` (default `application/octet-stream`).
 #[pyclass(name = "File", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyFile {
@@ -125,10 +119,6 @@ impl PyFile {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Multipart body builder
-// ---------------------------------------------------------------------------
-
 /// Build a multipart body from Python `data` and `files` kwargs.
 ///
 /// Returns `(request_body, content_type)` where `content_type` includes the
@@ -198,16 +188,10 @@ fn add_form_fields(
 
 /// Add file parts from the `files=` kwarg.
 ///
-/// Accepts:
-/// - A mapping of `field_name` -> `file_spec`
-/// - A sequence of (`field_name`, `file_spec`) pairs
-///
-/// File spec variants:
-/// - `bytes` or `str`: bare data with `field_name` as filename
-/// - `(filename, data)`: filename + data
-/// - `(filename, data, content_type)`: filename + data + content type
-/// - `(filename, data, content_type, headers)`: full spec
-/// - `File` object: path-based file
+/// Accepts a mapping or sequence of (`field_name`, `file_spec`) pairs.
+/// File specs: `bytes`/`str` (bare data), `(filename, data)`,
+/// `(filename, data, content_type)`, `(filename, data, content_type, headers)`,
+/// or a `File` object.
 fn add_file_parts(
     multipart: &mut Multipart,
     py: Python<'_>,

@@ -1,6 +1,6 @@
 """Negative oracle tests for the API manifest comparator.
 
-Track 1.5: Prove the comparator exits nonzero on specific malformed fixtures.
+Prove the comparator exits nonzero on specific malformed fixtures.
 Each test creates a deliberately broken manifest or allowed-difference file
 and verifies the comparator detects it.
 """

@@ -180,7 +180,7 @@ class TestNativeLoopbackChurn:
 
 
 class TestSoakPolicyBinding:
-    """§10.7: verify soak policy values are declared and testable."""
+    """Verify soak policy values are declared and testable."""
 
     def test_soak_mode_declaration(self):
         """Result must declare which mode ran and exact policy values."""

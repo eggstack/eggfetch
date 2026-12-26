@@ -1,69 +1,27 @@
-//! Resource limits for the connection pool.
-//!
-//! Distinguishes between logical request concurrency (pool permits)
-//! and physical connection behavior (hyper's internal pool).
+//! Logical request concurrency and physical idle-connection limits.
 
 use std::time::Duration;
 
 use crate::pool::PoolConfig;
 
-/// Resource limits for the connection pool.
+/// Logical request concurrency and physical idle-connection limits.
 ///
-/// Distinguishes between logical request concurrency (pool permits,
-/// one per in-flight request) and physical connection behavior
-/// (Hyper's internal idle pool).
-///
-/// # Logical vs physical
-///
-/// - `max_in_flight_requests` / `max_in_flight_requests_per_origin` bound
-///   logical requests. Under H1 one request usually owns its connection
-///   slot; under H2/H3 many requests multiplex over one connection/QUIC
-///   session while each still holds a permit.
-/// - `max_idle_connections*` / `keepalive_expiry` are physical idle-pool
-///   policy passed to Hyper, not concurrency bounds.
-///
-/// `max_connections` / `max_connections_per_host` are compatibility
-/// aliases for the pre-1.0 line (same semantics as the new names; the
-/// HTTPX facade keeps `Limits(max_connections=...)` unchanged). When both
-/// alias and new name are set, the new name wins.
+/// New in-flight names take precedence over compatibility aliases.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Limits {
-    /// Maximum concurrent logical requests (pool permits).
-    ///
-    /// Compatibility alias for `max_in_flight_requests`. Maps to pool
-    /// `max_connections`.
+    /// Compatibility alias for the global logical request limit.
     pub max_connections: Option<usize>,
-    /// Maximum concurrent logical requests per origin.
-    ///
-    /// Compatibility alias for `max_in_flight_requests_per_origin`. Maps
-    /// to pool `max_connections_per_host`.
+    /// Compatibility alias for the per-origin logical request limit.
     pub max_connections_per_host: Option<usize>,
-    /// Maximum concurrent in-flight requests (logical, preferred name).
-    ///
-    /// One permit per request, not one TCP connection. H1/H2/H3 examples:
-    /// H1 serializes one request per connection; H2 multiplexes many
-    /// streams over one TCP connection up to the server's
-    /// `SETTINGS_MAX_CONCURRENT_STREAMS`; H3 multiplexes over QUIC with
-    /// bidi streams derived from the per-origin limit.
+    /// Maximum concurrent logical requests.
     pub max_in_flight_requests: Option<usize>,
-    /// Maximum concurrent in-flight requests per origin (logical,
-    /// preferred name).
+    /// Maximum concurrent logical requests per origin.
     pub max_in_flight_requests_per_origin: Option<usize>,
-    /// Maximum number of idle (kept-alive) connections.
-    /// Maps to hyper's pool idle connection limit (physical).
+    /// Maximum number of idle connections across all origins.
     pub max_idle_connections: Option<usize>,
-    /// Maximum number of idle connections per host (physical).
-    /// Maps to hyper's pool per-host idle limit.
-    ///
-    /// Together with [`Self::max_idle_connections`] this resolves to one
-    /// effective per-host cap
-    /// (`max_idle_connections_per_host.or(max_idle_connections)`) shared by
-    /// every persistent Hyper client family.
+    /// Per-origin idle cap, falling back to [`Self::max_idle_connections`].
     pub max_idle_connections_per_host: Option<usize>,
-    /// Duration after which idle connections are closed (physical).
-    ///
-    /// When set, every persistent Hyper client also receives the pool timer
-    /// Hyper requires for background idle eviction.
+    /// Duration after which idle connections are closed.
     pub keepalive_expiry: Option<Duration>,
 }
 
@@ -83,24 +41,7 @@ impl Limits {
 }
 
 impl Limits {
-    /// Create HTTPX-compatible limits.
-    ///
-    /// HTTPX 0.28.1 defaults to 100 total connections with a 5-second
-    /// keepalive expiry. Per-host idle connections default to 20. No
-    /// per-host concurrency limit is set.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use eggfetch_core::Limits;
-    ///
-    /// let limits = Limits::compat();
-    /// assert_eq!(limits.max_connections, Some(100));
-    /// assert!(limits.max_connections_per_host.is_none());
-    /// assert_eq!(limits.max_idle_connections, Some(20));
-    /// assert_eq!(limits.max_idle_connections_per_host, Some(20));
-    /// assert_eq!(limits.keepalive_expiry, Some(std::time::Duration::from_secs(5)));
-    /// ```
+    /// Create limits with HTTPX-compatible defaults.
     #[must_use]
     pub fn compat() -> Self {
         Self {
@@ -114,23 +55,7 @@ impl Limits {
         }
     }
 
-    /// Create unlimited defaults (all `None`).
-    ///
-    /// No concurrency limits or idle connection caps are applied. Idle
-    /// connections are never proactively closed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use eggfetch_core::Limits;
-    ///
-    /// let limits = Limits::native();
-    /// assert!(limits.max_connections.is_none());
-    /// assert!(limits.max_connections_per_host.is_none());
-    /// assert!(limits.max_idle_connections.is_none());
-    /// assert!(limits.max_idle_connections_per_host.is_none());
-    /// assert!(limits.keepalive_expiry.is_none());
-    /// ```
+    /// Create limits with all fields unset.
     #[must_use]
     pub fn native() -> Self {
         Self::default()

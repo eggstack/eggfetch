@@ -1,4 +1,4 @@
-"""Phase 2 Track 5: Response content, encoding, and stream state parity tests."""
+"""Response content, encoding, and stream state parity tests."""
 
 import json
 import pytest
@@ -12,7 +12,7 @@ from eggfetch.compat.httpx._exceptions import (
 
 
 class TestStreamExceptions:
-    """5.1 Raise HTTPX stream exceptions."""
+    """Raise HTTPX stream exceptions."""
 
     def test_content_raises_before_read_streaming(self):
         def gen():
@@ -59,7 +59,7 @@ class TestStreamExceptions:
 
 
 class TestStreamState:
-    """5.2 Expose stream state."""
+    """Expose stream state."""
 
     def test_is_closed_default_false(self):
         resp = Response(200, content=b"ok")
@@ -100,7 +100,7 @@ class TestStreamState:
 
 
 class TestRawVsDecodedIteration:
-    """5.3 Preserve raw versus decoded iteration."""
+    """Preserve raw versus decoded iteration."""
 
     def test_iter_bytes_yields_bytes(self):
         resp = Response(200, content=b"hello world")
@@ -129,7 +129,7 @@ class TestRawVsDecodedIteration:
 
 
 class TestEncodingBehavior:
-    """5.4 Match encoding behavior."""
+    """Match encoding behavior."""
 
     def test_encoding_override(self):
         resp = Response(200, content="héllo".encode("utf-8"))
@@ -168,7 +168,7 @@ class TestEncodingBehavior:
 
 
 class TestBodyContentAcrossWrappers:
-    """5.5 Preserve body content across wrappers."""
+    """Preserve body content across wrappers."""
 
     def test_buffered_content_survives(self):
         resp = Response(200, content=b"buffered data")

@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Validate that publishable internal dependencies form the exact expected topology.
+"""Validate that publishable internal dependencies form the expected topology.
 
 Uses `cargo metadata --format-version 1 --no-deps` and stdlib json.
-No third-party dependencies.
-
-Expected publishable internal crates and their dependency edges:
+Expected publishable internal crate edges:
   eggfetch-core   -> eggfetch-http-connect
   eggfetch-cli    -> eggfetch-core
   eggfetch-ffi    -> eggfetch-core

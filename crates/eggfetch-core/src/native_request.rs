@@ -1,32 +1,8 @@
 //! Native request builder for `http::Uri` targets.
 //!
-//! The high-level request builder is backed by `url::Url`, so it is only
-//! available with the `high-level-url` feature and carries the
-//! `url`/`idna`/ICU dependency closure with it. This module is the
-//! URL-free counterpart: a builder that takes an already-parsed
-//! [`http::Uri`] and dispatches through the same native frame-preserving
-//! transport as [`crate::Client::execute_http_body`]. It is available in
-//! every profile, including the minimal native slice that compiles without
-//! `url`.
-//!
-//! # Semantics
-//!
-//! The native path dispatches exactly once. It applies no redirects, no
-//! logical retries, no cookies, no authentication, no response
-//! decompression, and no decoded-body limits. The caller owns IDNA and
-//! punycode conversion before constructing the [`http::Uri`], and the
-//! built-in proxy and HTTP/3 routes reject native frame bodies.
-//!
-//! # Relationship to the high-level builder
-//!
-//! `crate::request::RequestBuilder` and this builder are deliberately
-//! separate types rather than one type with two target representations. The
-//! high-level builder owns URL semantics (query pairs, relative redirect
-//! resolution, cookie and proxy matching by URL) and returns the high-level
-//! `crate::response::Response`. This builder owns only the wire-level
-//! request and returns a plain [`http::Response`]. Keeping them separate
-//! means a native consumer can depend on the transport without pulling in
-//! the URL layer, and it keeps the existing high-level signatures intact.
+//! Dispatches once through the frame-preserving transport without high-level
+//! redirects, retries, cookies, authentication, or response decoding. Callers
+//! provide URI-ready hosts and own IDNA conversion.
 
 use bytes::Bytes;
 use http::Method;
@@ -39,18 +15,10 @@ use crate::redirect::RedirectPolicy;
 use crate::timeout::Timeout;
 use crate::transport_hints::{NativeRequestOptions, TransportHints};
 
-/// Builder for a native request addressed by an [`http::Uri`.
+/// Builder for a native request addressed by an [`http::Uri`].
 ///
-/// Create one with [`crate::Client::get_uri`] or
-/// [`crate::Client::request_uri`]. The builder is dispatched through the
-/// native transport, so it applies none of the high-level request policy:
-/// no redirect following, no logical retries, no cookie jar, no
-/// authentication, no response decompression, and no decoded-body limits.
-///
-/// The request is sent exactly once. [`Self::without_retry`] and
-/// [`Self::redirect_policy`] therefore cannot change the wire behavior;
-/// they exist so the same request-building code can express a
-/// single-attempt contract in every profile.
+/// Requests are sent once without high-level policies. The builder is
+/// created with [`crate::Client::get_uri`] or [`crate::Client::request_uri`].
 pub struct NativeRequestBuilder {
     client: Option<Client>,
     method: Method,
@@ -68,11 +36,7 @@ pub struct NativeRequestBuilder {
 }
 
 impl std::fmt::Debug for NativeRequestBuilder {
-    /// Render the builder without the query string.
-    ///
-    /// A native URI is caller-owned and may carry query material (API keys
-    /// routinely travel in query parameters), so only the scheme,
-    /// authority, and path are shown.
+    /// Render the builder without query parameters.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let scheme = self.uri.scheme_str().unwrap_or("");
         let authority = self
@@ -179,26 +143,14 @@ impl NativeRequestBuilder {
         self
     }
 
-    /// Assert that this request must not be retried.
-    ///
-    /// The native transport dispatches exactly once, so this call cannot
-    /// change the wire behavior: the assertion already holds. It exists so
-    /// a request built for the high-level API can express the same
-    /// single-attempt contract in a profile that compiles out the retry
-    /// engine.
+    /// Mark the request as single-attempt; native dispatch already sends once.
     #[must_use]
     pub fn without_retry(mut self) -> Self {
         self.retry_disabled = true;
         self
     }
 
-    /// Attach a redirect policy to this request.
-    ///
-    /// The native transport never follows redirects, so this call cannot
-    /// change the wire behavior: a 3xx response is returned unchanged. It
-    /// exists so a request built for the high-level API can express the
-    /// same "do not follow redirects" contract in a profile that compiles
-    /// out the redirect loop.
+    /// Attach a policy value; native dispatch returns 3xx responses unchanged.
     #[must_use]
     pub fn redirect_policy(mut self, policy: RedirectPolicy) -> Self {
         self.redirect = Some(policy);
@@ -223,15 +175,10 @@ impl NativeRequestBuilder {
         Ok(request)
     }
 
-    /// Build and send the request.
-    ///
-    /// The response is an ordinary [`http::Response`] whose body is a
-    /// [`NativeResponseBody`]. The logical pool lease is held by the
-    /// response body until it reaches EOF, errors, or is dropped.
+    /// Build and send the request, returning its frame-preserving response.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the request could not be built or sent.
+    /// Returns an error if building or sending fails.
     pub async fn send(self) -> Result<http::Response<NativeResponseBody>> {
         let client = self.client.clone().ok_or_else(|| {
             crate::Error::RequestBuild("no client associated with request builder".into())

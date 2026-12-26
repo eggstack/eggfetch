@@ -21,13 +21,10 @@ impl ConnectTarget {
     ///
     /// # Errors
     ///
-    /// Returns [`ConnectError::InvalidTarget`] when the host is empty,
-    /// contains request-line control bytes (`CR`, `LF`, other C0 controls,
-    /// `DEL`, or space), request-target delimiters (`/`, `?`, `#`, `@`),
-    /// or has malformed IPv6 brackets. Bracketed
-    /// (`[::1]`) and unbracketed (`::1`) IPv6 literals are both accepted
-    /// and normalize to the same bracketed authority. No path, query, or
-    /// body semantics exist in this type.
+    /// Returns [`ConnectError::InvalidTarget`] when the host is empty, contains
+    /// control bytes or request-target delimiters (`/`, `?`, `#`, `@`), or has
+    /// malformed IPv6 brackets. Bracketed (`[::1]`) and unbracketed (`::1`)
+    /// IPv6 literals normalize to the same bracketed authority.
     pub fn new(host: impl Into<String>, port: u16) -> Result<Self, ConnectError> {
         let host = host.into();
         if port == 0 {
@@ -111,19 +108,16 @@ fn validate_host_inner(host: &str) -> Result<(), ConnectError> {
         if c == '\r' || c == '\n' || c.is_control() || c == ' ' || c == '\u{7f}' {
             return Err(ConnectError::InvalidTarget);
         }
-        // Reject request-target delimiters that would let a `host`
-        // value smuggle a path/query/fragment (`evil.com/path:443`),
-        // userinfo (`user@host`), or extra authority sections into the
-        // CONNECT request line. `:` is allowed here only for the
-        // IPv6-literal path, which is validated separately above.
+        // Reject request-target delimiters so a host cannot smuggle a path,
+        // query, fragment, or userinfo into the CONNECT request line; `:` is
+        // allowed only for the IPv6-literal path validated below.
         if matches!(c, '/' | '?' | '#' | '@') {
             return Err(ConnectError::InvalidTarget);
         }
     }
-    // A `:` in an unbracketed host is only valid as an IPv6 literal;
-    // otherwise `foo:bar` would render as `[foo:bar]:443` and smuggle an
-    // extra authority section. Require valid IPv6 shape here (allowing an
-    // optional `%zone` suffix).
+    // A `:` is only valid as an IPv6 literal here; otherwise `foo:bar`
+    // would render as `[foo:bar]:443` and smuggle an authority section.
+    // Require IPv6 shape, allowing an optional `%zone` suffix.
     if host.contains(':') {
         let candidate = host.split_once('%').map_or(host, |(base, _)| base);
         if candidate.parse::<std::net::Ipv6Addr>().is_err() {

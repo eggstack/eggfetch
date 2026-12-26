@@ -1,12 +1,8 @@
-"""Tests for HTTPX parity corrective 03 — network stream and upgrade exposure.
+"""Network stream and upgrade exposure across the facade.
 
-Covers the plan's acceptance criteria for 101 upgraded streams,
-CONNECT classification, runtime lifecycle, and ``start_tls`` policy.
-
-References:
-    - plans/httpx-parity-corrective-03-network-stream-upgrade-exposure.md
-    - docs/architecture/core-engine.md (Network Stream and Upgrade Support)
-    - docs/architecture/python-bindings.md (Wire metadata on response)
+Covers 101 upgraded streams, CONNECT classification, runtime lifecycle, and
+``start_tls`` policy. See ``docs/architecture/core-engine.md`` and
+``docs/architecture/python-bindings.md`` for the underlying contracts.
 """
 
 from __future__ import annotations
@@ -29,9 +25,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-# ---------------------------------------------------------------------------
-# Local fixtures
-# ---------------------------------------------------------------------------
 
 
 def _pick_free_port() -> int:
@@ -116,9 +109,6 @@ class _UpgradeEchoHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-# ---------------------------------------------------------------------------
-# 101 native sync
-# ---------------------------------------------------------------------------
 
 
 def test_sync_101_extensions_network_stream_is_upgraded():
@@ -237,9 +227,6 @@ def test_sync_101_get_extra_info_unavailable_for_hyper_adapter():
         server.server_close()
 
 
-# ---------------------------------------------------------------------------
-# Ordinary response: no network_stream
-# ---------------------------------------------------------------------------
 
 
 def test_ordinary_response_extensions_network_stream_is_none():
@@ -281,9 +268,6 @@ def test_streaming_response_exposes_network_stream_only_in_extensions():
         server.server_close()
 
 
-# ---------------------------------------------------------------------------
-# 101 native async (streaming)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -403,9 +387,6 @@ async def test_async_101_read_after_close_raises():
         server.server_close()
 
 
-# ---------------------------------------------------------------------------
-# HTTPX compat facade
-# ---------------------------------------------------------------------------
 
 
 def test_httpx_compat_101_extensions_pass_through_network_stream():
@@ -469,9 +450,6 @@ async def test_httpx_compat_async_101_extensions_pass_through_network_stream():
         server.server_close()
 
 
-# ---------------------------------------------------------------------------
-# start_tls classification
-# ---------------------------------------------------------------------------
 
 
 def test_sync_101_start_tls_rejected_for_adapter_variant():
@@ -539,9 +517,6 @@ async def test_async_101_start_tls_rejected_for_adapter_variant():
         server.server_close()
 
 
-# ---------------------------------------------------------------------------
-# Runtime lifecycle
-# ---------------------------------------------------------------------------
 
 
 def test_sync_101_stream_survives_client_close():
@@ -573,9 +548,6 @@ def test_sync_101_stream_survives_client_close():
         server.server_close()
 
 
-# ---------------------------------------------------------------------------
-# Internal CONNECT classification
-# ---------------------------------------------------------------------------
 
 
 def _start_https_origin_server() -> "tuple[str, str, tempfile.TemporaryDirectory]":
@@ -657,9 +629,9 @@ def test_https_through_proxy_response_has_no_network_stream():
     """An HTTPS-through-proxy response must not expose the internal
     CONNECT tunnel as a writable network_stream.
 
-    The plan requires that the internal CONNECT tunnel is classified as
-    ``None`` (not exposed as a network_stream) — the canonical access path
-    for the tunnel is the body iterator, not the upgraded stream.
+    The internal CONNECT tunnel is classified as ``None`` (not exposed as
+    a network_stream) — the canonical access path for the tunnel is the
+    body iterator, not the upgraded stream.
     """
     import eggfetch
     import socket as _socket
@@ -729,9 +701,6 @@ def test_https_through_proxy_response_has_no_network_stream():
         tmpdir.cleanup()
 
 
-# ---------------------------------------------------------------------------
-# Network stream API surface
-# ---------------------------------------------------------------------------
 
 
 def test_available_extra_info_keys_match_documented_set():

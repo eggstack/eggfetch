@@ -19,9 +19,6 @@ import pytest
 from eggfetch.compat.httpx import Client, AsyncClient, Response
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 class _EchoHandler(http.server.BaseHTTPRequestHandler):
     """Echo POST body back; stream GET body in chunks."""
@@ -110,9 +107,6 @@ def server():
     t.join(timeout=2)
 
 
-# ---------------------------------------------------------------------------
-# C4: Resource ownership — file lifecycle tests
-# ---------------------------------------------------------------------------
 
 class TestFileBodyOwnership:
     def test_file_like_object_read_incrementally(self, server):
@@ -141,9 +135,6 @@ class TestFileBodyOwnership:
         # (HTTPX doesn't close them either)
 
 
-# ---------------------------------------------------------------------------
-# F1: Request producer failures
-# ---------------------------------------------------------------------------
 
 class TestRequestProducerFailures:
     def test_obs_text_header_is_preserved(self, server):
@@ -184,9 +175,6 @@ class TestRequestProducerFailures:
             assert len(data) > 0
 
 
-# ---------------------------------------------------------------------------
-# F2: Response consumer failures
-# ---------------------------------------------------------------------------
 
 class TestResponseConsumerFailures:
     def test_consume_partial_then_close(self, server):
@@ -219,9 +207,6 @@ class TestResponseConsumerFailures:
                 assert data == b"hello world"
 
 
-# ---------------------------------------------------------------------------
-# H1: Reference stream server tests
-# ---------------------------------------------------------------------------
 
 class TestReferenceStreamServer:
     def test_stream_lines(self, server):
@@ -263,9 +248,6 @@ class TestReferenceStreamServer:
                 assert len(total) == 1024 * 100
 
 
-# ---------------------------------------------------------------------------
-# H3: Thread/task envelope tests
-# ---------------------------------------------------------------------------
 
 class TestThreadEnvelopes:
     def test_multiple_concurrent_sync_streams(self, server):

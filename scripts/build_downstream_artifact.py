@@ -1,24 +1,13 @@
 #!/usr/bin/env python3
 """Produce the downstream behavioral-fixture artifact manifest.
 
-Tier 2's downstream gate fails closed when the artifact manifest is absent:
-the release-blocking portfolio is only meaningful when it runs against a
-specific eggfetch wheel and a specific controlled HTTPX replacement, and the
-manifest is what pins those two artifacts by content hash.
-
-The manifest used to have no in-repository producer, so supplying it meant
-building two wheels by hand and hand-writing the JSON. This script is that
-producer. It does not change the gate's contract: the gate still fails
-closed when the manifest is missing, because producing the manifest is still
-a separate, explicit step. What changes is that the step is one command
-instead of a hand-run procedure.
+Pins the specific eggfetch wheel and controlled HTTPX replacement by content
+hash. The Tier 2 gate fails closed when the manifest is absent; this script
+is the explicit producer, writing
+``target/downstream-qualification/artifact-manifest.json`` by default with
+paths relative to the repository root.
 
     python scripts/build_downstream_artifact.py
-
-The manifest is written to
-``target/downstream-qualification/artifact-manifest.json`` by default. The
-paths it records are relative to the repository root, which is the working
-directory the consumer runs from.
 """
 
 from __future__ import annotations

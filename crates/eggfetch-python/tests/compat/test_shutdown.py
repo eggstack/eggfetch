@@ -1,6 +1,6 @@
 """Cross-platform interpreter shutdown tests.
 
-Track 10.2: Verify clean shutdown with unused/used clients, unread responses,
+Verify clean shutdown with unused/used clients, unread responses,
 partially read responses, auth sequences, and close/request races.
 """
 
@@ -282,7 +282,7 @@ if __name__ == "__main__":
 '''
 
 REPEATED_CLIENT_SHUTDOWN_TEST_CODE = '''
-"""§10.5: Repeated client creation followed by process exit."""
+"""Repeated client creation followed by process exit."""
 import sys
 from eggfetch.compat.httpx import Client, MockTransport, Response
 
@@ -305,7 +305,7 @@ if __name__ == "__main__":
 
 
 GENERATOR_CANCELLATION_SHUTDOWN_TEST_CODE = '''
-"""§10.5: Generator/auth-flow cancellation during dispatch."""
+"""Generator/auth-flow cancellation during dispatch."""
 import sys
 from eggfetch.compat.httpx import Client, MockTransport, Response, Auth
 
@@ -343,7 +343,7 @@ if __name__ == "__main__":
 
 
 ACTIVE_STALLED_REQUEST_SHUTDOWN_TEST_CODE = '''
-"""§10.5: Active stalled native request during interpreter shutdown."""
+"""Active stalled native request during interpreter shutdown."""
 import sys
 import threading
 import time
@@ -493,7 +493,7 @@ class TestStreamingShutdown:
 
 
 class TestRepeatedClientShutdown:
-    """§10.5: repeated client creation followed by process exit."""
+    """Repeated client creation followed by process exit."""
 
     def test_repeated_client_shutdown_subprocess(self):
         result = subprocess.run(
@@ -513,7 +513,7 @@ class TestRepeatedClientShutdown:
 
 
 class TestGeneratorCancellationShutdown:
-    """§10.5: generator/auth-flow cancellation during dispatch."""
+    """Generator/auth-flow cancellation during dispatch."""
 
     def test_generator_cancellation_shutdown_subprocess(self):
         result = subprocess.run(
@@ -533,7 +533,7 @@ class TestGeneratorCancellationShutdown:
 
 
 class TestActiveStalledRequestShutdown:
-    """§10.5: active stalled native request during interpreter shutdown."""
+    """Active stalled native request during interpreter shutdown."""
 
     def test_active_stalled_request_shutdown_subprocess(self):
         result = subprocess.run(

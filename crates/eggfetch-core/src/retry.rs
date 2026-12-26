@@ -1,20 +1,4 @@
-//! Policy-driven retry subsystem.
-//!
-//! Retries are opt-in and idempotency-aware. The retry engine wraps the
-//! entire logical request attempt (including redirects) under a single
-//! total deadline. Each retry restarts the complete logical request,
-//! including redirects, under the original total deadline.
-//!
-//! # Safety
-//!
-//! POST and PATCH requests are never retried by default unless explicitly
-//! allowed by the policy or protected by an idempotency key. Stream
-//! bodies are never retried unless a replay factory is provided.
-//!
-//! # Backoff
-//!
-//! Uses bounded exponential backoff with jitter. Tests can use
-//! deterministic policies by injecting a fixed random source.
+//! Policy-driven retries with replayability checks and bounded backoff.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -28,12 +12,6 @@ use crate::error::Error;
 /// Default retryable status codes: 408, 429, 502, 503, 504.
 const DEFAULT_RETRYABLE_STATUSES: &[u16] = &[408, 429, 502, 503, 504];
 
-/// Returns `true` when a hyper-util legacy client error wraps a canceled
-/// hyper connection (stale pooled connection closed before any byte was
-/// sent). Delegates to the centralized bounded classifier evidence in
-/// `crate::error` so cancellation facts cannot diverge; retry policy
-/// semantics are unchanged (only this typed fact is consulted, never the
-/// broader `TransportFailureKind` category).
 #[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
 fn is_hyper_canceled(inner: &hyper_util::client::legacy::Error) -> bool {
     crate::error::hyper_legacy_is_canceled(inner)
@@ -42,38 +20,14 @@ fn is_hyper_canceled(inner: &hyper_util::client::legacy::Error) -> bool {
 /// Default retryable methods: GET, HEAD, OPTIONS.
 const DEFAULT_RETRYABLE_METHODS: &[Method] = &[Method::GET, Method::HEAD, Method::OPTIONS];
 
-/// Policy-driven retry configuration.
-///
-/// Controls which requests are retried, how many times, and with what
-/// backoff strategy. Retries are opt-in: the default policy disables
-/// retries.
-///
-/// # Examples
-///
-/// ```
-/// use std::time::Duration;
-/// use eggfetch_core::RetryPolicy;
-///
-/// let policy = RetryPolicy::builder()
-///     .max_attempts(3)
-///     .backoff_factor(0.2)
-///     .retry_status(429)
-///     .retry_status(503)
-///     .build();
-/// ```
+/// Configures retry eligibility, attempt limits, and backoff.
 #[derive(Debug, Clone)]
 pub struct RetryPolicy {
-    /// Maximum number of total attempts (1 = no retries).
     max_attempts: usize,
-    /// Maximum total elapsed time across all attempts including backoff sleeps.
     max_elapsed: Option<Duration>,
-    /// Backoff configuration.
     backoff: BackoffPolicy,
-    /// Which HTTP methods are eligible for retry.
     method_policy: MethodPolicy,
-    /// Which status codes trigger a retry.
     status_policy: StatusPolicy,
-    /// Whether to respect `Retry-After` headers.
     respect_retry_after: bool,
 }
 
@@ -133,7 +87,7 @@ impl RetryPolicy {
         self.respect_retry_after
     }
 
-    /// Returns `true` if retries are effectively enabled (`max_attempts` > 1).
+    /// Returns whether retries are enabled.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.max_attempts > 1
@@ -156,14 +110,7 @@ impl RetryPolicy {
     pub fn is_error_retryable(error: &Error) -> bool {
         #[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
         if let Error::HyperClient(inner) = error {
-            // Only retry failures that can succeed on replay:
-            // connect-level errors (`is_connect`, including DNS/TCP and
-            // connector handshake failures) and stale-pooled-connection
-            // cancellations (`hyper::Error::is_canceled`, "connection
-            // closed" before any byte was sent). User/config errors
-            // (unsupported method/version/absolute-uri) and mid-request
-            // send failures are never retried, so cert/config problems
-            // cannot be masked by a retry loop.
+            // Retry only connect failures and stale-connection cancellations.
             return inner.is_connect() || is_hyper_canceled(inner.as_ref());
         }
         match error {
@@ -202,12 +149,7 @@ impl RetryPolicy {
         self.backoff.delay(attempt)
     }
 
-    /// Compute the delay after receiving a `Retry-After` header value.
-    ///
-    /// Parses `Retry-After` as either a number of seconds or an HTTP-date.
-    /// Returns `None` if parsing fails, if a past HTTP-date is supplied
-    /// (the header carries no useful information), or if the value
-    /// exceeds the backoff cap.
+    /// Parses a `Retry-After` value, capped by the configured maximum delay.
     #[must_use]
     pub fn retry_after_delay(&self, retry_after: &str) -> Option<Duration> {
         if !self.respect_retry_after {
@@ -227,10 +169,7 @@ impl RetryPolicy {
         Some(if delay > cap { cap } else { delay })
     }
 
-    /// Check if a request body is replayable for retry.
-    ///
-    /// Returns `ReplayCheck::Replayable` if the body can be replayed,
-    /// or `ReplayCheck::NotReplayable` if the body is a live stream.
+    /// Checks whether a request body can be replayed.
     #[must_use]
     pub fn check_body_replayable(body: &RequestBody) -> ReplayCheck {
         if body.is_replayable() {
@@ -416,12 +355,7 @@ impl Default for BackoffPolicy {
 }
 
 impl BackoffPolicy {
-    /// Compute the delay for the given attempt number (1-indexed).
-    ///
-    /// Attempt 1 returns `None` (no delay before the first attempt).
-    /// Later attempts use exponential backoff with full jitter: the
-    /// delay is drawn uniformly from `[0, capped)`, where `capped` is
-    /// `initial_delay * factor^(attempt - 2)` clamped to `max_delay`.
+    /// Computes full-jitter exponential delay; attempt 1 has no delay.
     #[must_use]
     #[allow(
         clippy::cast_precision_loss,
@@ -432,12 +366,9 @@ impl BackoffPolicy {
             return None;
         }
 
-        // Exponential backoff: initial_delay * factor^(attempt-2)
         let exp = (attempt - 2) as f64;
         let raw = self.initial_delay.as_secs_f64() * self.factor.powf(exp);
-        // `Duration::MAX.as_secs_f64()` rounds up to 2^64 (oversize for
-        // `from_secs_f64`), so treat a non-convertible max as unbounded
-        // here; the saturating conversion below clamps to `max_delay` anyway.
+        // Saturate `Duration::MAX` because its float form exceeds `from_secs_f64`'s range.
         let max_float = self.max_delay.as_secs_f64();
         let max_secs = if Duration::try_from_secs_f64(max_float).is_ok() {
             max_float
@@ -445,22 +376,14 @@ impl BackoffPolicy {
             f64::MAX
         };
 
-        // Guard against NaN, inf, negative, and values exceeding max_delay
-        // before converting to Duration. `Duration::from_secs_f64` panics on
-        // non-finite, negative, or oversized floats, and `max_delay` itself
-        // may be `Duration::MAX` whose `as_secs_f64()` rounds up to 2^64
-        // (oversize), so saturate instead of converting directly.
+        // Avoid panics on non-finite or oversized float-to-duration conversions.
         let capped = if !raw.is_finite() || raw < 0.0 || raw > max_secs {
             self.max_delay
         } else {
             Duration::try_from_secs_f64(raw).unwrap_or(self.max_delay)
         };
 
-        // Full jitter: uniform value in [0, capped) so retries in the
-        // saturated regime do not all collapse onto the cap (which would
-        // re-create the thundering-herd pattern jitter exists to prevent).
-        // If the system RNG fails, degrade to the deterministic capped
-        // delay instead of panicking.
+        // Full jitter avoids synchronized retries; RNG failure falls back to the cap.
         let jittered_secs = match get_random_f64() {
             Some(jitter) => capped.as_secs_f64() * jitter,
             None => capped.as_secs_f64(),
@@ -469,14 +392,11 @@ impl BackoffPolicy {
         let final_delay = if !jittered_secs.is_finite() || jittered_secs < 0.0 {
             capped
         } else {
-            // `capped` may be `Duration::MAX` (whose float form rounds to
-            // oversize 2^64); saturate instead of panicking.
+            // Saturate if `Duration::MAX` rounds beyond the float conversion range.
             Duration::try_from_secs_f64(jittered_secs).unwrap_or(capped)
         };
 
-        // Avoid a zero-length retry loop when jitter rounds a positive
-        // budget down to zero. Preserve an explicitly zero cap as an
-        // intentional immediate retry.
+        // Keep positive retry budgets nonzero while preserving a zero cap.
         Some(final_delay.max(Duration::from_millis(1).min(capped)))
     }
 
@@ -518,9 +438,7 @@ impl BackoffPolicyBuilder {
 
     #[must_use]
     fn factor(mut self, factor: f64) -> Self {
-        // `BackoffPolicy::delay` caps non-finite or non-positive factors to
-        // `max_delay` (see fuzz regression for NaN), so the builder accepts
-        // any f64 and defers validation to the delay computation.
+        // Defer factor handling to `delay`, which caps invalid values safely.
         self.factor = factor;
         self
     }
@@ -731,9 +649,7 @@ pub fn should_retry(
     reason = "the 53 high bits of the PRNG state are exactly representable in f64, so the conversion is lossless"
 )]
 fn get_random_f64() -> Option<f64> {
-    // Only successful seeds are cached: a transient `getrandom` failure is
-    // retried on the next call instead of pinning the process to
-    // deterministic backoff for its whole lifetime.
+    // Cache only successful seeds so transient RNG failures can recover.
     static STATE: OnceLock<AtomicU64> = OnceLock::new();
 
     let state = if let Some(state) = STATE.get() {
@@ -748,9 +664,6 @@ fn get_random_f64() -> Option<f64> {
         let _ = STATE.set(AtomicU64::new(seed));
         STATE.get()?
     };
-    // `fetch_update` is deprecated in favor of `try_update` on recent
-    // toolchains, but `try_update` is still unstable on MSRV 1.89, so the
-    // rename cannot be adopted until MSRV moves forward.
     #[allow(
         deprecated,
         reason = "fetch_update is deprecated in favour of try_update, which is still unstable on the MSRV toolchain"
@@ -763,9 +676,7 @@ fn get_random_f64() -> Option<f64> {
             Some(value.max(1))
         })
         .ok()?;
-    // Use the top 53 bits so the value is exactly representable and the
-    // result stays strictly below 1.0 (dividing a rounded u64 by
-    // `u64::MAX as f64` could round up to exactly 1.0).
+    // Use 53 bits to keep the f64 sample exactly representable and below 1.0.
     Some(((val >> 11) as f64) / ((1u64 << 53) as f64))
 }
 
@@ -820,13 +731,9 @@ mod tests {
 
     #[test]
     fn jitter_is_strictly_below_one() {
-        // The documented contract is [0, 1); a sample that rounds up to
-        // exactly 1.0 would let the backoff delay reach the capped max.
+        // Keep the sample below 1.0 so jitter stays below its cap.
         for _ in 0..10_000 {
             let Some(jitter) = get_random_f64() else {
-                // RNG unavailable in this environment: the production
-                // path degrades to a deterministic delay, so there is
-                // nothing to assert here.
                 return;
             };
             assert!((0.0..1.0).contains(&jitter));
@@ -902,7 +809,6 @@ mod tests {
             max_delay: Duration::from_secs(30),
             initial_delay: Duration::from_millis(100),
         };
-        // Full jitter: the delay is drawn from [0, capped).
         let d2 = backoff.delay(2).unwrap();
         assert!(d2 <= Duration::from_millis(100));
 
@@ -922,9 +828,6 @@ mod tests {
 
     #[test]
     fn default_backoff_grows_exponentially() {
-        // The default policy must back off, not speed up: the cap for
-        // attempt n is `initial_delay * 2^(n - 2)`. Jitter draws below
-        // the cap, so only upper bounds are asserted.
         let backoff = BackoffPolicy::default();
         assert!((backoff.factor() - 2.0).abs() < f64::EPSILON);
         assert!(backoff.delay(2).unwrap() <= Duration::from_millis(500));
@@ -987,8 +890,6 @@ mod tests {
             .max_attempts(3)
             .respect_retry_after(true)
             .build();
-        // Build a future SystemTime and format it with httpdate, then parse it back
-        // to guarantee the day-of-week matches
         let future_time = UNIX_EPOCH
             + Duration::from_secs(
                 std::time::SystemTime::now()
@@ -996,7 +897,7 @@ mod tests {
                     .unwrap()
                     .as_secs()
                     + 3600,
-            ); // 1 hour from now
+            );
         let formatted = httpdate::fmt_http_date(future_time);
         let parsed = httpdate::parse_http_date(&formatted);
         assert!(parsed.is_ok(), "round-trip parse failed: {formatted}");
@@ -1017,8 +918,6 @@ mod tests {
             .max_attempts(3)
             .respect_retry_after(true)
             .build();
-        // One hour in the past: the header carries no useful information,
-        // so it must be ignored (None) rather than mapped to zero.
         let past_time = UNIX_EPOCH
             + Duration::from_secs(
                 std::time::SystemTime::now()
@@ -1303,8 +1202,6 @@ mod tests {
 
     #[test]
     fn backoff_delay_max_duration_does_not_panic() {
-        // `Duration::MAX.as_secs_f64()` rounds up to 2^64, which
-        // `Duration::from_secs_f64` rejects: the delay must saturate.
         let backoff = BackoffPolicy {
             factor: 2.0,
             max_delay: Duration::MAX,

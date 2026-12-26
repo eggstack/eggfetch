@@ -1,6 +1,4 @@
-// This target exercises the custom `Dialer` trait and the retry policy builder, which the lean profile compiles out.
-// It therefore requires `advanced-routing` and `logical-retry` and compiles to an empty
-// test binary under a profile that omits them.
+// Exercises the custom dialer and retry; compiles to an empty test binary without those features.
 #![allow(missing_docs, clippy::large_futures)]
 #![cfg(all(feature = "advanced-routing", feature = "logical-retry"))]
 

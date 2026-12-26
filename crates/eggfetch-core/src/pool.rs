@@ -1,82 +1,4 @@
-//! Connection pool subsystem.
-//!
-//! Provides slot-based concurrency limiting for HTTP connections, both
-//! globally and per-origin. Actual connection reuse is handled by hyper;
-//! this module controls how many concurrent requests may be in flight.
-//!
-//! # Concurrency model
-//!
-//! eggfetch's pool enforces **logical request concurrency** — the number
-//! of concurrent requests the application may have in flight. This is
-//! distinct from physical connection counts and, under HTTP/2, from
-//! per-connection stream concurrency:
-//!
-//! - **Logical request concurrency**: Controlled by `max_connections`
-//!   and `max_connections_per_host` in this pool. A single semaphore
-//!   permit corresponds to one logical request.
-//!
-//! - **Physical connection count**: Owned by hyper's internal connection
-//!   pool. eggfetch cannot observe or control this directly. Under
-//!   HTTP/1.1, one connection carries one request at a time. Under
-//!   HTTP/2, one connection carries many multiplexed streams.
-//!
-//! - **Per-origin HTTP/2 stream concurrency**: hyper/h2 respects the
-//!   server's `SETTINGS_MAX_CONCURRENT_STREAMS` advertisement and its
-//!   own internal limits. eggfetch does not expose or override these.
-//!   The logical request limit acts as an upper bound on concurrent
-//!   streams because each in-flight request holds a pool permit.
-//!
-//! - **Per-connection stream limit**: The h2 library enforces a default
-//!   of 100 concurrent streams per connection, or whatever the server
-//!   advertises via `SETTINGS_MAX_CONCURRENT_STREAMS`. This is
-//!   transparent to eggfetch — hyper handles stream multiplexing within
-//!   a connection automatically.
-//!
-//! Under HTTP/2, multiple logical requests may share a single TCP
-//! connection (multiplexed streams). The pool's per-origin limit still
-//! applies: it bounds the number of concurrent requests, not the number
-//! of connections. If the h2 connection's stream limit is reached,
-//! hyper internally queues streams until a slot opens, which may cause
-//! pool acquisition to wait.
-//!
-//! # HTTP/3 and QUIC
-//!
-//! When the `http3` feature is enabled and `HttpVersionPolicy::Http3Only`
-//! is selected, requests bypass the hyper transport and are sent over QUIC
-//! via Quinn. These requests still acquire pool permits for concurrency
-//! limiting, but the underlying QUIC connection lifecycle is managed
-//! independently by the H3 connector.
-//!
-//! - **Logical request concurrency**: Same as HTTP/1.1 and HTTP/2 — one
-//!   pool permit per in-flight request.
-//! - **QUIC connection caching**: The H3 connector maintains a per-origin
-//!   cache of QUIC connections. Idle connections are reused for subsequent
-//!   requests to the same origin.
-//! - **Per-connection stream concurrency**: Quinn enforces a maximum of
-//!   100 concurrent bidirectional streams per QUIC connection by default.
-//!   This is independent of the pool's logical permit limit.
-//!
-//! # Origin keying
-//!
-//! Per-origin limits are keyed by `(scheme, host, port)`, where the port
-//! uses the scheme's default if not explicitly provided:
-//!
-//! - `http://example.com:80` shares a limit with `http://example.com`
-//!   because the default port for `http` is 80.
-//! - `http://example.com` and `https://example.com` are distinct origins
-//!   and have independent per-origin limits.
-//! - `http://example.com:8080` is a distinct origin from
-//!   `http://example.com`.
-//!
-//! When a proxy is involved, the pool key extends to
-//! `(proxy_origin, destination_origin, tunnel_mode)`. This means:
-//!
-//! - Direct and proxied requests to the same destination have
-//!   independent concurrency slots.
-//! - Different proxies sharing the same destination get independent
-//!   slots.
-//! - HTTP forwarding and HTTPS CONNECT tunneling through the same
-//!   proxy are keyed separately.
+//! Logical request concurrency limits for HTTP and QUIC transports.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -88,22 +10,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::error::{Error, Result};
 use crate::timeout::ResponseDeadline;
 
-/// Configuration for the connection pool.
-///
-/// All fields are optional. When a field is `None`, the corresponding
-/// limit is not applied.
-///
-/// # Logical vs physical limits
-///
-/// `max_in_flight_requests` / `max_in_flight_requests_per_origin` (and
-/// their compatibility aliases `max_connections` /
-/// `max_connections_per_host`) bound **logical in-flight requests**
-/// (pool permits, one per request). They do not bound physical TCP
-/// connections: under HTTP/2 one connection carries many multiplexed
-/// streams, under HTTP/3 one QUIC connection carries many streams, and
-/// Hyper owns socket reuse opaquely. Idle-connection caps
-/// (`max_idle_connections*`, `idle_timeout`) are physical idle-pool
-/// policy passed to Hyper and are distinct from semaphore concurrency.
+/// Configuration for logical concurrency and physical idle-connection policy.
 #[derive(Debug, Clone, Default)]
 pub struct PoolConfig {
     /// Maximum number of idle (unused) connections kept per host.
@@ -227,17 +134,7 @@ impl OriginKey {
         Self::from_components(origin.scheme_str(), origin.host(), origin.port_ref())
     }
 
-    /// Build an `OriginKey` from a `url::Url`.
-    ///
-    /// High-level adapter: reduces immediately to the same canonical
-    /// component representation as [`Self::from_origin`], through the one
-    /// shared origin normalization
-    /// ([`crate::http_origin::HttpOrigin::from_url`]).
-    ///
-    /// The rule is the strict one: only the HTTP and HTTPS schemes are
-    /// accepted and the host must not be empty. A `None` result is a soft
-    /// degrade — this request simply has no pool key — and never a hard
-    /// error; the hard error for an invalid URL belongs to the caller.
+    /// Builds a key for a supported HTTP(S) URL, or `None` for invalid origins.
     #[cfg(feature = "high-level-url")]
     pub(crate) fn from_url(url: &url::Url) -> Option<Self> {
         let origin = crate::http_origin::HttpOrigin::from_url(url)?;
@@ -377,28 +274,7 @@ impl fmt::Display for OriginKey {
     }
 }
 
-/// Observable metrics for the connection pool.
-///
-/// All counters are atomically updated and may be read concurrently.
-///
-/// # What is measured
-///
-/// These counters track **logical permits** held by the pool, not raw
-/// TCP sockets or HTTP/2 streams. Hyper owns socket lifecycle and h2
-/// stream multiplexing; eggfetch cannot observe individual socket
-/// open/reuse/close events or per-connection stream counts through its
-/// current integration.
-///
-/// Under HTTP/2, a single TCP connection may carry multiple concurrent
-/// streams, but the pool still tracks one permit per logical request.
-/// The server's `SETTINGS_MAX_CONCURRENT_STREAMS` limit is enforced
-/// internally by hyper/h2, not by this pool. If the stream limit is
-/// reached, hyper queues new streams, which may cause pool acquisition
-/// to wait even though logical permit slots are available.
-///
-/// If you need socket-level or stream-level metrics, those would have
-/// to be added at a custom connector layer or by instrumenting h2
-/// directly.
+/// Atomically updated counters for logical pool-permit acquisition.
 #[derive(Debug, Default)]
 pub struct PoolMetrics {
     /// Total number of times an acquire call had to wait for a permit.
@@ -583,37 +459,14 @@ impl Drop for WaiterGuard {
     }
 }
 
-/// Connection pool that limits concurrent requests.
-///
-/// The pool does **not** manage actual TCP connections; hyper handles
-/// that. It only enforces concurrency limits via semaphores.
-///
-/// # Example
-///
-/// ```
-/// use eggfetch_core::pool::{Pool, PoolConfig};
-///
-/// let pool = Pool::new(PoolConfig {
-///     max_connections: Some(100),
-///     max_connections_per_host: Some(10),
-///     ..Default::default()
-/// });
-/// ```
+/// Pool that limits concurrent logical requests.
 #[derive(Clone)]
 pub struct Pool {
     inner: Arc<PoolInner>,
 }
 
 impl PoolInner {
-    /// Look up the per-origin entry and register as a waiter atomically
-    /// with table membership.
-    ///
-    /// Existing origins take only the table read lock: the entry is cloned
-    /// and its `waiters` count incremented before the lock is released.
-    /// Missing origins take the write lock, re-check, sweep only fully idle
-    /// entries (`available_permits == max` and `waiters == 0`), insert the
-    /// new entry, and register before releasing. The returned lock is never
-    /// held; semaphore acquisition happens after this returns.
+    /// Registers a waiter under the table lock; semaphore acquisition follows after unlocking.
     fn lookup_or_create_registered(
         &self,
         origin: &OriginKey,
@@ -642,11 +495,7 @@ impl PoolInner {
                 let guard = WaiterGuard::from_registered(Arc::clone(&entry));
                 return Ok((entry, guard));
             }
-            // Amortize the O(#origins) idle sweep: high-cardinality distinct
-            // origins via the fast path never reach here, but repeated misses
-            // would otherwise sweep on every insert. Sweep only when the
-            // table has grown well beyond a single origin's connection
-            // budget.
+            // Sweep only after the table grows beyond the per-origin budget.
             if table.len() > max_per_origin.saturating_mul(16).max(64) {
                 table.retain(|_, entry| {
                     entry.semaphore.available_permits() < max_per_origin
@@ -737,18 +586,7 @@ impl Pool {
             .is_some()
     }
 
-    /// Acquire a pool slot for the given origin.
-    ///
-    /// If a global and per-origin limit are configured, the global permit is
-    /// acquired first, then the per-origin permit. The returned [`PoolGuard`]
-    /// holds both permits and releases them on drop.
-    ///
-    /// If no limits are configured, returns a guard that does nothing on drop.
-    ///
-    /// # Arguments
-    ///
-    /// * `origin` - The origin derived from the request URL. Pass `None`
-    ///   for malformed URLs or URLs without a host component.
+    /// Acquire a slot for an origin, releasing all permits when the returned guard drops.
     pub(crate) async fn acquire(&self, origin: Option<&OriginKey>) -> Result<PoolGuard> {
         let mut waited = false;
         let mut global_permit: Option<OwnedSemaphorePermit> = None;
@@ -777,14 +615,7 @@ impl Pool {
             self.inner.config.effective_max_in_flight_per_origin(),
             origin,
         ) {
-            // Lookup/create and waiter registration are one table-locked
-            // operation: the helper increments `waiters` while still holding
-            // the read (existing origin) or write (missing origin) lock, so
-            // an eviction sweep cannot remove the entry between lookup and
-            // registration. The table lock is released before any `.await`
-            // below; only the semaphore wait remains outside the lock.
-            // `WaiterGuard` decrements on Drop, so cancellation between
-            // registration and permit grant cannot leak the counter.
+            // Register under lock to prevent eviction races; Drop handles cancellation.
             let (entry, mut waiter_guard) = match self
                 .inner
                 .lookup_or_create_registered(origin, max_per_origin)
@@ -1358,16 +1189,7 @@ mod tests {
             drop(pool.acquire(Some(&origin)).await.unwrap());
         }
 
-        // With `--test-threads=1` (CI) the sweep leaves at most one idle
-        // entry; under parallel test execution the table may retain up
-        // to `8` entries until the next acquire on the same origin. The
-        // assertion is relaxed to `<= 8` so local `cargo test` without the
-        // required ` -- --test-threads=1` does not flake, while still
-        // guaranteeing the table cannot grow without bound.
         assert!(pool.inner.per_origin_len_for_test() <= 8);
-        // When single-threaded, the stronger bound holds; keep it as a
-        // debug check for CI where `scripts/check.sh` enforces
-        // `--test-threads=1`.
         if std::env::var("EGGFETCH_STRICT_POOL_EVICTION").is_ok() {
             assert!(pool.inner.per_origin_len_for_test() <= 1);
         }
@@ -1712,12 +1534,6 @@ mod tests {
         );
     }
 
-    /// The pre-consolidation permissive origin rule, kept as the reference
-    /// the consolidation is measured against.
-    ///
-    /// This is the rule that lived in `OriginKey::from_url` before the
-    /// origin normalizations were consolidated: any scheme string is
-    /// accepted and the host is not validated.
     #[cfg(feature = "high-level-url")]
     fn legacy_permissive_components(scheme: &str, url: &url::Url) -> Option<(String, String, u16)> {
         let host = url.host_str()?.to_owned();
@@ -1730,12 +1546,8 @@ mod tests {
     struct OriginShape {
         /// Shape name.
         name: &'static str,
-        /// The URL text, or `None` when the shape is not representable as a
-        /// `url::Url` at all.
         url: Option<&'static str>,
-        /// The verdict the pre-consolidation permissive rule produced.
         legacy_accepts: bool,
-        /// The verdict the consolidated strict rule produces.
         strict_accepts: bool,
     }
 
@@ -1850,7 +1662,6 @@ mod tests {
                 "shape {}: strict verdict",
                 shape.name
             );
-            // The two origin normalizations must agree on every shape.
             assert_eq!(
                 strict.is_some(),
                 key.is_some(),
@@ -1905,11 +1716,6 @@ mod tests {
 
     #[test]
     fn pool_config_and_pool_resolve_the_same_idle_policy() {
-        // The persistent per-client Hyper singletons resolve the idle policy
-        // from the builder's pool configuration at build time; the bounded
-        // route caches resolve it from the live pool at use time. Both must
-        // resolve the same values, so the shared `HyperClientPolicy`
-        // constructor serves both families.
         let configs = [
             PoolConfig::default(),
             PoolConfig {

@@ -265,10 +265,9 @@ def local_tls_handshake_stall_server() -> Generator[tuple[str, int], None, None]
         while not stop.is_set():
             try:
                 conn, _addr = server.accept()
-                # Poll the stop flag without closing the connection on a
-                # socket timeout. Closing at the one-second connect budget
-                # races the reference client's TLS timeout and can turn the
-                # expected ConnectTimeout into an EOF ConnectError.
+                # Poll the stop flag without closing on timeout: closing at the
+                # one-second connect budget races the client's TLS timeout and
+                # can turn ConnectTimeout into an EOF ConnectError.
                 conn.settimeout(0.1)
                 while not stop.is_set():
                     try:
@@ -450,15 +449,10 @@ def local_tls_proxy_server(
 ) -> Generator[tuple[str, int, type, str], None, None]:
     """TLS-wrapped HTTP proxy for HTTPS-proxy endpoint qualification.
 
-    The default cert is a CA-signed server cert (the CA is a
-    separate ``CA:TRUE`` cert) so the client trust anchor
-    (``ca_cert_path``) is enumerable through
-    ``ssl.SSLContext.get_ca_certs()``.  See
-    ``_generate_ca_signed_server_cert``.
-
+    The default cert is CA-signed (with a separate ``CA:TRUE`` cert) so the
+    client trust anchor is enumerable through ``ssl.SSLContext.get_ca_certs()``.
     The yielded ``cert_path`` is the server cert; use
-    ``local_tls_proxy_server_with_ca`` if you also need the CA
-    cert as a separate trust anchor.
+    ``local_tls_proxy_server_with_ca`` when a separate CA anchor is needed.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         if certificate is not None:
@@ -545,14 +539,10 @@ def _generate_self_signed_cert(cert_dir: str) -> tuple[str, str]:
 def _generate_self_signed_ca_cert(cert_dir: str) -> tuple[str, str]:
     """Generate a self-signed CA certificate and key file.
 
-    The cert is marked with ``CA:TRUE`` so it can act as a trust
-    anchor that the Python ``ssl`` module exposes through
-    ``SSLContext.get_ca_certs()``.  The same cert can be used as
-    both a server cert (for a TLS server fixture) and a trust
-    anchor (for the client).  Using a non-CA cert (CA:FALSE) as a
-    trust anchor is accepted by ``load_verify_locations`` but
-    hidden from ``get_ca_certs``, which prevents eggfetch's
-    translation layer from extracting the actual DER anchors.
+    Marked ``CA:TRUE`` so it works as both a server cert and a trust anchor
+    exposed by ``SSLContext.get_ca_certs()``; a CA:FALSE cert would be
+    accepted by ``load_verify_locations`` but hidden from ``get_ca_certs``,
+    preventing eggfetch's translation layer from extracting the DER anchors.
     """
     cert_path = os.path.join(cert_dir, "cert.pem")
     key_path = os.path.join(cert_dir, "key.pem")
@@ -579,13 +569,8 @@ def _generate_ca_signed_server_cert(
     """Generate a CA cert and a CA-signed server cert.
 
     Returns ``(ca_cert_path, ca_key_path, server_cert_path, server_key_path)``.
-
-    The server cert is signed by the CA and has ``CA:FALSE`` so it
-    is a valid server identity.  The CA cert has ``CA:TRUE`` so
-    it is a valid trust anchor that the Python ``ssl`` module
-    exposes through ``SSLContext.get_ca_certs()``.  The test
-    loads the CA cert into the client trust store and the server
-    uses the server cert as its identity.
+    The server cert has ``CA:FALSE`` for a valid server identity; the CA has
+    ``CA:TRUE`` so Python's ``ssl`` exposes it through ``get_ca_certs()``.
     """
     import subprocess
 
@@ -699,9 +684,6 @@ def local_tls_server() -> Generator[tuple[str, int, ssl.SSLContext, str], None, 
             thread.join(timeout=2)
 
 
-# ---------------------------------------------------------------------------
-# HTTP/2 prior-knowledge server fixtures
-# ---------------------------------------------------------------------------
 
 import h2.config
 import h2.connection

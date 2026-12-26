@@ -1,15 +1,6 @@
-//! Protocol-neutral native transport controls.
+//! Protocol-neutral controls for native transport behavior.
 //!
-//! `ResolvedTarget`, `TransportHints` and `NativeRequestOptions` carry only
-//! wire-level behavior (request-target override, SNI override, pinned
-//! destinations, trace observer, timeout override). They do not depend on
-//! high-level URL semantics and therefore compile in the minimal native
-//! transport slice without the `url` dependency.
-//!
-//! The historical `crate::request::{ResolvedTarget, TransportHints,
-//! NativeRequestOptions}` paths remain available as re-exports when the
-//! high-level URL feature is enabled; new code should prefer this module
-//! directly.
+//! These types do not depend on high-level URL semantics.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -19,13 +10,9 @@ use bytes::Bytes;
 use crate::timeout::Timeout;
 use crate::trace::TraceObserver;
 
-/// A validated set of remote socket addresses for one logical HTTP origin.
+/// Validated socket destinations for one logical HTTP origin.
 ///
-/// The addresses control only the physical TCP destination. The logical URI,
-/// HTTP authority, TLS SNI, certificate verification, and origin policy still
-/// use the logical origin. An empty set cannot be constructed. Callers are
-/// responsible for validating that the addresses are appropriate for their
-/// application and redirect policy.
+/// Addresses affect only the physical TCP destination; origin semantics use the logical URI.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedTarget {
     addresses: Arc<[SocketAddr]>,
@@ -58,11 +45,7 @@ impl ResolvedTarget {
         &self.addresses
     }
 
-    /// Cheaply clone the ordered address snapshot for route-cache keying.
-    ///
-    /// Crate-private so the public API does not grow merely for `HashMap`
-    /// key convenience. The order is preserved exactly; callers must not
-    /// sort, deduplicate, or otherwise canonicalize it.
+    /// Clone the ordered address snapshot used for route-cache keying.
     pub(crate) fn addresses_shared(&self) -> Arc<[SocketAddr]> {
         Arc::clone(&self.addresses)
     }
@@ -84,52 +67,30 @@ pub(crate) const TARGET_NOT_UTF8_MESSAGE: &str = "target extension is not valid 
 
 /// Decode a wire request-target extension as UTF-8.
 ///
-/// Every transport that honors [`TransportHints::target`] decodes the same
-/// bytes, so the decode and its diagnostic live here once.
-///
 /// # Errors
-///
-/// Returns [`crate::Error::InvalidUrl`] when the extension is not valid
-/// UTF-8.
+/// Returns [`crate::Error::InvalidUrl`] for invalid UTF-8.
 pub(crate) fn target_extension_str(target: &[u8]) -> crate::Result<&str> {
     std::str::from_utf8(target)
         .map_err(|_| crate::Error::InvalidUrl(TARGET_NOT_UTF8_MESSAGE.into()))
 }
 
-/// Typed transport-level hints carried on a request.
-///
-/// These are *not* HTTP headers and do not affect logical URL semantics
-/// (routing, cookies, auth-origin comparisons, redirects, proxy selection).
-/// They control only the wire-level behavior of the transport layer.
-///
-/// Timeout is kept in the existing [`Timeout`] model and must not be
-/// duplicated here.
+/// Transport controls that affect wire behavior, not logical request semantics.
 #[derive(Default, Clone)]
 pub struct TransportHints {
-    /// Override the wire request target (e.g. `OPTIONS *`, absolute-form).
-    ///
-    /// When present this replaces only the URI sent on the wire; the
-    /// logical origin used for connection routing, Host header defaults,
-    /// cookies, auth, redirects, and proxy selection remains unchanged.
+    /// Override the wire request target without changing the logical origin.
     pub target: Option<Bytes>,
     /// Override the TLS Server Name Indication hostname.
     ///
     /// TCP connects to the URI host/IP; TLS uses this name for SNI and
     /// certificate verification.
     pub sni_hostname: Option<String>,
-    /// Caller-supplied physical destinations for the logical origin.
+    /// Pin direct routing to caller-supplied addresses without DNS lookup.
     ///
-    /// When present, direct routing uses exactly these addresses and never
-    /// performs a DNS lookup. Same-origin redirects preserve this snapshot;
-    /// cross-origin redirects fail closed. Proxy, UDS, and HTTP/3 routes are
-    /// rejected while this hint is active.
+    /// Unsupported routes and cross-origin redirects fail closed.
     pub resolved_target: Option<ResolvedTarget>,
-    /// Optional trace observer for transport lifecycle events.
+    /// Observer for typed transport lifecycle events.
     ///
-    /// When present, the transport layer emits typed events at each
-    /// lifecycle boundary (TCP connect, TLS handshake, request/response
-    /// headers, body chunks, connection close). The observer is invoked
-    /// synchronously within the async context and must not block.
+    /// Invoked synchronously in the async context; it must not block.
     pub trace: Option<Arc<dyn TraceObserver>>,
 }
 
@@ -147,12 +108,7 @@ impl std::fmt::Debug for TransportHints {
     }
 }
 
-/// Transport-only options for [`Client::execute_http_body`](crate::Client::execute_http_body).
-///
-/// The native body API intentionally does not apply redirects, retries,
-/// cookies, authentication, decompression, or decoded-body limits. Those
-/// policies can change or replay wire bytes and remain part of the
-/// high-level request API instead.
+/// Options for [`Client::execute_http_body`](crate::Client::execute_http_body).
 #[derive(Default, Clone)]
 pub struct NativeRequestOptions {
     /// Optional timeout override. It is merged with the client timeout using

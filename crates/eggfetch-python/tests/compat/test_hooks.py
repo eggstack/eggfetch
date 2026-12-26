@@ -229,7 +229,7 @@ class TestSyncHooks:
         assert call_log == ["first"]
 
     def test_per_hop_request_hook_on_auth_retry(self):
-        """Request hook runs on every auth hop (per Track 4.2)."""
+        """Request hook runs on every auth hop."""
         hook_count = [0]
 
         def on_request(request):
@@ -261,7 +261,7 @@ class TestSyncHooks:
         assert resp.status_code == 200
 
     def test_per_hop_response_hook_on_auth_retry(self):
-        """Response hook runs on every hop before auth decides (per Track 4.2)."""
+        """Response hook runs on every hop before auth decides."""
         response_codes = []
 
         def on_response(response):
@@ -369,7 +369,7 @@ class TestAsyncHooks:
 
     @pytest.mark.asyncio
     async def test_callable_object_returning_awaitable(self):
-        """Callable objects returning awaitables are awaited (Track 4.4)."""
+        """Callable objects returning awaitables are awaited."""
         calls = []
 
         class CallableHook:

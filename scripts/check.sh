@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# eggfetch local validation entry point
-# Usage:
-#   ./scripts/check.sh          — Tier 1: routine validation
-#   ./scripts/check.sh extended — Tier 2: extended validation
-#   ./scripts/check.sh package  — Tier 3: package validation
+# eggfetch validation entry point: ./scripts/check.sh [extended|package]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# ── Colors ────────────────────────────────────────────────────────────────
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -20,9 +15,6 @@ info()  { echo -e "${GREEN}==>${NC} $*"; }
 warn()  { echo -e "${YELLOW}WARNING:${NC} $*" >&2; }
 fail()  { echo -e "${RED}FAIL:${NC} $*" >&2; exit 1; }
 
-# ── Helpers ───────────────────────────────────────────────────────────────
-
-# Track optional skips for the final summary.
 SKIPS=()
 
 record_skip() {
@@ -31,7 +23,6 @@ record_skip() {
     echo -e "${YELLOW}SKIP:${NC} ${name} — ${reason}"
 }
 
-# Require a command to exist.
 require_command() {
     local cmd="$1"
     if ! command -v "$cmd" &>/dev/null; then
@@ -39,7 +30,6 @@ require_command() {
     fi
 }
 
-# Require a file or directory to exist.
 require_file() {
     local path="$1"
     if [[ ! -e "$path" ]]; then
@@ -47,19 +37,15 @@ require_file() {
     fi
 }
 
-# ── Python environment ────────────────────────────────────────────────────
-
 PYTHON_BIN="${PYTHON:-python3}"
 
 require_python_env() {
     require_command "$PYTHON_BIN"
 
-    # Verify Python 3.10+
     if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
         fail "Python 3.10+ is required. Found: $("$PYTHON_BIN" --version 2>&1)"
     fi
 
-    # Verify active virtual environment
     if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.prefix != sys.base_prefix else 1)'; then
         cat >&2 <<'SETUP_GUIDE'
 Python validation requires an active virtual environment.
@@ -71,20 +57,17 @@ SETUP_GUIDE
         exit 1
     fi
 
-    # Verify required Python modules
     for mod in pytest pytest_asyncio mypy; do
         if ! "$PYTHON_BIN" -c "import $mod" 2>/dev/null; then
             fail "Required Python module not found: $mod. Install into the active venv: python -m pip install $mod"
         fi
     done
 
-    # Verify maturin is available in the active environment
     if ! command -v maturin &>/dev/null; then
         fail "Required command not found: maturin. Install into the active venv: python -m pip install maturin"
     fi
 }
 
-# ── Tier 1: Routine validation ───────────────────────────────────────────
 tier1_rust_format() {
     info "Rust formatting check"
     cargo fmt --all -- --check
@@ -100,12 +83,19 @@ tier1_lint_suppression_self_test() {
     bash "$SCRIPT_DIR/check_lint_suppressions.sh" --self-test
 }
 
+tier1_comment_style() {
+    info "Code comment style guard"
+    "$PYTHON_BIN" "$SCRIPT_DIR/check_comment_style.py"
+}
+
+tier1_comment_style_self_test() {
+    info "Code comment style guard self-test (guard verdicts only — not a tree scan)"
+    "$PYTHON_BIN" "$SCRIPT_DIR/check_comment_style.py" --self-test
+}
+
 tier1_h3_runner_self_test() {
     info "H3 qualification runner self-test (runner logic only — not an H3 qualification result)"
-    # Pure unit self-test of scripts/h3_qualification.py's manifest and corpus
-    # validation. It opens no socket, resolves no name, needs no QUIC peer,
-    # and requires neither the http3 feature nor the http3 corpus evidence.
-    # H3 stays experimental: this asserts the runner's logic, not conformance.
+    # Runner-logic self-test only: no sockets, no H3 conformance claim.
     "$PYTHON_BIN" "$SCRIPT_DIR/test_h3_qualification.py"
 }
 
@@ -116,9 +106,6 @@ tier1_adapter_features() {
 
 tier1_downstream_artifact_self_test() {
     info "Downstream artifact producer self-test (manifest schema only — not a portfolio result)"
-    # Checks that the manifest this repository produces is readable by the
-    # downstream consumer, and that a hash mismatch is rejected. It builds no
-    # wheel, opens no socket, and asserts nothing about the portfolio.
     "$PYTHON_BIN" "$SCRIPT_DIR/build_downstream_artifact.py" --self-test
 }
 
@@ -129,9 +116,6 @@ tier1_release_validation() {
 
 tier1_wheel_coverage_self_test() {
     info "Wheel coverage validator self-test (coverage rules only — not a release result)"
-    # Asserts which Python/ABI tag combinations the release validator accepts
-    # and rejects, including the free-threaded ones. It reads no wheel set and
-    # asserts nothing about an assembled release.
     "$PYTHON_BIN" "$SCRIPT_DIR/validate_wheel_coverage.py" --self-test
 }
 
@@ -142,20 +126,14 @@ tier1_clippy() {
 
 tier1_rust_tests() {
     info "Rust workspace tests"
-    # Resource-stabilization tests compare process RSS and must not run beside
-    # other workspace tests that allocate concurrently.
+    # RSS tests are process-global; keep workspace tests single-threaded.
     cargo test --workspace --exclude eggfetch-python --all-features -- --test-threads=1
 }
 
 tier1_rust_api_contracts() {
     info "Stable Rust public contract fixtures"
-    # Lean profiles retain private helpers for other supported profiles. The
-    # CI-wide -D warnings flag turns those profile-specific dead-code warnings
-    # into errors; clippy and the all-features workspace checks own warning
-    # enforcement, while this matrix owns stable public compile coverage.
-    # The matrix spans all eight supported profiles: default, the four
-    # compatibility aliases (http1, http2, standard-http1, standard-http2),
-    # the two native slices (native-http1, native-http2), and all-features.
+    # Bare RUSTFLAGS= keeps profile-specific dead-code warnings from failing lean
+    # profiles; clippy and all-features checks own warning enforcement.
     RUSTFLAGS= cargo test -p eggfetch-core --test public_api_contracts -- --test-threads=1
     RUSTFLAGS= cargo test -p eggfetch-core --test public_api_contracts --no-default-features --features http1,tls-rustls -- --test-threads=1
     RUSTFLAGS= cargo test -p eggfetch-core --test public_api_contracts --no-default-features --features http2,tls-rustls -- --test-threads=1
@@ -164,28 +142,15 @@ tier1_rust_api_contracts() {
     RUSTFLAGS= cargo test -p eggfetch-core --test public_api_contracts --no-default-features --features native-http1,tls-rustls -- --test-threads=1
     RUSTFLAGS= cargo test -p eggfetch-core --test public_api_contracts --no-default-features --features native-http2,tls-rustls -- --test-threads=1
     RUSTFLAGS= cargo test -p eggfetch-core --test public_api_contracts --all-features -- --test-threads=1
-    # The lean profile's behavioral suites must run under the lean profile:
-    # under the default profile they would exercise the redirect path instead
-    # of the lean single-attempt path. The gate names the two portable
-    # targets explicitly; the whole-suite lean compile coverage is owned by
-    # tier1_lean_profile_compile below.
+    # Lean suites must exercise the single-attempt path, not the redirect path.
     RUSTFLAGS= cargo test -p eggfetch-core --test lean_policy_tests --no-default-features --features standard-http1,tls-rustls -- --test-threads=1
     RUSTFLAGS= cargo test -p eggfetch-core --test lean_route_tests --no-default-features --features standard-http1,tls-rustls -- --test-threads=1
 }
 
 tier1_profile_whole_suite_compile() {
     info "Feature-isolated profile whole-suite compile"
-    # Each feature-isolated profile must compile the whole test suite, not only
-    # the portable behavioral targets. Every test target that cannot compile
-    # under a profile carries a file-level feature gate expressing what that
-    # file needs, so these gates stay green for the whole suite.
-    #
-    # The bare RUSTFLAGS= matches tier1_rust_api_contracts: the lean and native
-    # profiles retain private helpers for other supported profiles, and CI's
-    # -D warnings turns profile-specific dead-code warnings into errors. Clippy
-    # and the all-features workspace checks own warning enforcement.
-    #
-    # These are compiles, not runs.
+    # Compile-only whole-suite coverage for feature-isolated profiles; bare
+    # RUSTFLAGS= as in tier1_rust_api_contracts.
     RUSTFLAGS= cargo check -p eggfetch-core --no-default-features --features standard-http1,tls-rustls --all-targets
     RUSTFLAGS= cargo check -p eggfetch-core --no-default-features --features standard-http2,tls-rustls --all-targets
     RUSTFLAGS= cargo check -p eggfetch-core --no-default-features --features native-http1,tls-rustls --all-targets
@@ -267,6 +232,8 @@ run_tier1() {
     tier1_rust_format
     tier1_lint_suppression_self_test
     tier1_lint_suppressions
+    tier1_comment_style_self_test
+    tier1_comment_style
     tier1_adapter_features
     tier1_downstream_artifact_self_test
     tier1_release_validation
@@ -285,10 +252,8 @@ run_tier1() {
     tier1_node_binding
 }
 
-# ── Tier 2: Extended validation ──────────────────────────────────────────
 tier2_full_compat() {
     info "Full versioned HTTPX compatibility suites"
-    # Verify compatibility dependencies are installed
     if ! "$PYTHON_BIN" -c "import httpx; assert httpx.__version__ == '0.28.1'" 2>/dev/null; then
         cat >&2 <<'SETUP_GUIDE'
 Extended HTTPX compatibility dependencies are not installed.
@@ -352,12 +317,7 @@ tier2_api_manifest() {
 
 tier2_feature_matrix() {
     info "Feature matrix validation"
-    # Lean profiles retain private helpers for other supported profiles. The
-    # CI-wide -D warnings flag turns those profile-specific dead-code warnings
-    # into errors; clippy and the all-features workspace checks own warning
-    # enforcement, while this matrix owns profile compile coverage. Bare
-    # RUSTFLAGS= overrides CI's -D warnings for the profile-isolated checks
-    # only; the all-features check below keeps the flag.
+    # Bare RUSTFLAGS= as in Tier 1; the all-features check keeps -D warnings.
     RUSTFLAGS= cargo check -p eggfetch-core --no-default-features
     RUSTFLAGS= cargo check -p eggfetch-core --no-default-features --features http1
     RUSTFLAGS= cargo check -p eggfetch-core --no-default-features --features http1,tls-rustls
@@ -375,8 +335,7 @@ tier2_rust_public_api() {
 
 tier2_feature_tests() {
     info "Feature-gated tests"
-    # Pool and resource fixtures depend on loopback scheduling. Keep the
-    # feature profiles serialized just like the all-features workspace suite.
+    # Keep loopback/RSS-sensitive feature profiles serialized.
     cargo test -p eggfetch-core --no-default-features --features http1,tls-rustls,compression-gzip -- --test-threads=1
     cargo test -p eggfetch-core --no-default-features --features http1,tls-rustls,compression-brotli -- --test-threads=1
     cargo test -p eggfetch-core --no-default-features --features http1,tls-rustls,compression-zstd -- --test-threads=1
@@ -403,12 +362,7 @@ tier2_msrv() {
         "--locked --workspace --all-targets --all-features"
     )
     local check_args
-    # Lean profiles retain private helpers for other supported profiles. The
-    # CI-wide -D warnings flag turns those profile-specific dead-code warnings
-    # into errors; clippy and the all-features workspace checks own warning
-    # enforcement, while these profile-isolated checks own compile coverage.
-    # Bare RUSTFLAGS= overrides CI's -D warnings for the profile-isolated
-    # checks only; the all-features and workspace checks keep the flag.
+    # Bare RUSTFLAGS= as in Tier 1 for profile-isolated checks.
     for check_args in "${checks[@]}"; do
         info "MSRV: rustup run ${msrv_toolchain} cargo check ${check_args}"
         # shellcheck disable=SC2086
@@ -460,11 +414,7 @@ tier2_downstream() {
     info "Downstream behavioral fixtures"
     local artifact_manifest="$REPO_ROOT/target/downstream-qualification/artifact-manifest.json"
     if [[ ! -f "$artifact_manifest" ]]; then
-        # This portfolio is release-blocking (docs/verification-policy.md), so
-        # it fails closed instead of recording a skip. The skipped message used
-        # to point at a "downstream qualification workflow" that no longer
-        # exists in .github/workflows/; only the artifact and the scripts that
-        # consume it are named here.
+        # Release-blocking portfolio: fail closed, never record a skip.
         cat >&2 <<DOWNSTREAM_GUIDE
 FAIL: the downstream compatibility portfolio is release-blocking and its
       artifact manifest is missing. It is not optional and cannot be skipped.
@@ -531,9 +481,7 @@ run_tier2() {
     tier2_benchmarks
 }
 
-# ── Tier 3: Package validation ───────────────────────────────────────────
-
-# Find exactly one wheel in a directory. Fails on zero or multiple wheels.
+# Find exactly one wheel; fail on zero or multiple wheels.
 find_single_wheel() {
     local wheel_dir="$1"
     local wheels=()
@@ -549,8 +497,7 @@ find_single_wheel() {
     printf '%s\n' "${wheels[0]}"
 }
 
-# Validate that all publishable internal dependencies have concrete version
-# requirements using cargo metadata (portable, no grep, no GNU extensions).
+# Check concrete version requirements for publishable internal deps via cargo metadata.
 validate_publishable_dependencies() {
     require_command "$PYTHON_BIN"
     "$PYTHON_BIN" "$SCRIPT_DIR/validate_publishable_internal_dependencies.py"
@@ -563,14 +510,8 @@ tier3_crate_packages() {
     info "  cargo publish --dry-run -p eggfetch-http-connect"
     cargo publish -p eggfetch-http-connect --dry-run
 
-    # Dependent crates cannot run cargo package --no-verify or cargo publish --dry-run
-    # because their internal dependencies (eggfetch-http-connect, eggfetch-core,
-    # eggfetch-ffi) are not yet on crates.io. This is a Cargo limitation.
-    # The local fallback validates:
-    #   1. cargo package --list succeeds (manifest/package inclusion)
-    #   2. Cargo.toml contains a non-path version for every publishable dependency
-    #   3. The crate builds and tests pass through Tier 1 validation
-    # Full cargo publish --dry-run runs at publication time, after deps are visible.
+    # Dependents cannot run `cargo publish --dry-run` until their internal deps
+    # are on crates.io; validate package contents and dependency versions locally.
     for crate in eggfetch-core eggfetch-cli eggfetch-ffi eggfetch-python eggfetch-node; do
         info "  cargo package --list -p $crate"
         cargo package --list -p "$crate" >/dev/null
@@ -616,14 +557,12 @@ run_tier3() {
     tier3_wheel_typing
 }
 
-# ── Check required tools ──────────────────────────────────────────────────
 check_tools() {
     require_command cargo
     require_command rustc
     require_command "$PYTHON_BIN"
 }
 
-# ── Usage ─────────────────────────────────────────────────────────────────
 usage() {
     cat <<EOF
 Usage: $0 [mode]
@@ -637,7 +576,6 @@ EOF
     exit 1
 }
 
-# ── Main ──────────────────────────────────────────────────────────────────
 MODE="${1:-}"
 cd "$REPO_ROOT"
 

@@ -1,32 +1,13 @@
-"""Redirect-policy conformance fixture: engine vs facade vs upstream httpx 0.28.1.
+"""Redirect-policy conformance fixture: engine vs facade vs upstream httpx.
 
-The fixture pins two independent redirect policies that deliberately differ:
+The engine (``eggfetch-core`` redirect pipeline) and facade
+(``eggfetch.compat.httpx``, matching HTTPX 0.28.1) keep deliberately different
+policies; the divergence is recorded, not "fixed".
 
-* the **engine** (``eggfetch-core``'s redirect pipeline, reached through the
-  native ``eggfetch`` client), and
-* the **facade** (``eggfetch.compat.httpx``, which reproduces HTTPX 0.28.1).
-
-HTTPX 0.28.1 is the facade's specification, so the facade keeps HTTPX
-behaviour and the engine keeps its stricter, credential-preserving rules
-(ADR-0009 rule 4).  The divergence is recorded, not "fixed".
-
-Two observation layers are used so that neither table can drift silently:
-
-``policy layer``
-    The facade's ``_redirect_headers`` / ``_redirect_method`` helpers are
-    compared against upstream ``httpx.Client._redirect_headers`` /
-    ``._redirect_method`` for every case below.  This is the only layer that
-    can express the canonical ``http:80 -> https:443`` upgrade, because the
-    canonical ports cannot be bound by an unprivileged test process.
-
-``wire layer``
-    The same redirect chain is driven through the native client, the facade
-    and upstream httpx against local servers.  The outgoing hop's method and
-    header set are recorded from the wire, which is what actually reaches the
-    next origin.
-
-Both layers assert against explicit expected tables (not merely
-"facade == upstream"), so a change to *either* table fails loudly.
+Two layers prevent drift: the policy layer compares ``_redirect_headers`` and
+``_redirect_method`` against upstream httpx for every case (including the
+canonical ``http:80 -> https:443`` upgrade); the wire layer drives full chains
+through both against local servers and records the actual outgoing hop.
 """
 
 from __future__ import annotations
@@ -52,9 +33,6 @@ from eggfetch.compat.httpx._client import _redirect_method as facade_redirect_me
 
 from .native_fixtures import _generate_self_signed_cert
 
-# ---------------------------------------------------------------------------
-# Expected policy tables
-# ---------------------------------------------------------------------------
 
 #: HTTPX 0.28.1's method table, used by the facade and by upstream httpx.
 #: 303 -> GET (unless HEAD); 302 -> GET (unless HEAD); 301 -> GET only for
@@ -103,9 +81,6 @@ FIRST_HOP_HEADERS = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Local redirect servers
-# ---------------------------------------------------------------------------
 
 
 class _RecordingRedirectHandler(http.server.BaseHTTPRequestHandler):
@@ -212,9 +187,6 @@ def _origin(url: str) -> tuple[str, str, int]:
     return scheme, host, port
 
 
-# ---------------------------------------------------------------------------
-# Policy layer: facade vs upstream httpx 0.28.1
-# ---------------------------------------------------------------------------
 
 #: (case id, first-hop URL, redirect target URL)
 POLICY_CASES = [
@@ -316,9 +288,6 @@ def test_facade_redirect_method_matches_upstream_and_expected_table(status, meth
     assert facade_method == HTTPX_METHOD_TABLE[status][method]
 
 
-# ---------------------------------------------------------------------------
-# Wire layer: engine vs facade vs upstream httpx
-# ---------------------------------------------------------------------------
 
 
 def _run_chain(

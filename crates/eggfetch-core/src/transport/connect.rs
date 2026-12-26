@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use crate::body::{BoxBytesStream, RequestBody, ResponseBody};
 use crate::error::{Error, Result};
 use crate::headers::Headers;
+use crate::http_origin::url_origin_string;
 use crate::proxy::ProxyConfig;
 use crate::response::Response;
 use crate::timeout::TimeoutPhase;
@@ -48,13 +49,7 @@ impl ConnectRouteKey {
     ) -> Self {
         Self {
             proxy_identity: proxy.connection_identity(),
-            origin: match (origin.host_str(), origin.port_or_known_default()) {
-                (Some(host), Some(port)) => {
-                    format!("{}://{host}:{port}", origin.scheme())
-                }
-                // Fail closed: never pool distinct invalid origins under a shared ""/0 key.
-                _ => origin.as_str().to_owned(),
-            },
+            origin: url_origin_string(origin),
             target,
             origin_tls_identity: origin_tls_config
                 .map_or(0, crate::tls::TlsConfig::connection_identity),
@@ -120,15 +115,8 @@ impl hyper_util::client::legacy::connect::Connection for ConnectProxyStream {
     }
 }
 
-/// Narrow CONNECT connector retaining eggfetch's handshake policy while
-/// returning an origin-ready stream to Hyper's reusable client.
-///
-/// The connector owns only connection-scoped policy. In particular it must
-/// never retain request-scoped `TransportHints::target`/`trace`,
-/// read/write/total budgets, retry/redirect state, bodies, or failure
-/// contexts: the SNI hostname is part of the route key and therefore safe to
-/// retain, while wire target overrides and trace observers belong to the
-/// current request and are supplied separately at dispatch time.
+/// CONNECT connector that applies Eggfetch handshake policy and returns an
+/// origin-ready stream to Hyper. It retains only connection-scoped policy.
 #[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
 #[derive(Clone)]
 pub(crate) struct ConnectProxyConnector {
@@ -165,9 +153,6 @@ impl ConnectProxyConnector {
         Self {
             dest_url,
             proxy,
-            // Retain only the connection-affecting SNI hint (already part of
-            // `ConnectRouteKey`). Wire target overrides, resolved targets,
-            // and trace observers stay request-scoped and are never cached.
             sni_hostname: transport_hints.sni_hostname.clone(),
             proxied_target,
             origin_tls_config,
@@ -210,11 +195,6 @@ impl tower_service::Service<http::Uri> for ConnectProxyConnector {
         let http_version_policy = self.http_version_policy;
         let metrics = self.metrics.clone();
         Box::pin(async move {
-            // The cached connector owns only connection-scoped policy. The
-            // current logical request's total budget is enforced around the
-            // Hyper dispatch future, not captured by this reusable client.
-            // Only the keyed SNI hint is retained; wire target overrides,
-            // resolved targets, and trace observers stay request-scoped.
             let transport_hints = crate::transport_hints::TransportHints {
                 sni_hostname,
                 ..Default::default()
@@ -330,8 +310,7 @@ pub(crate) async fn send_https_connect_request(
         .unwrap_or_else(|| crate::error::Error::Connect("no CONNECT targets attempted".into())))
 }
 
-/// Send an origin-form request over a CONNECT tunnel whose transport and
-/// lifecycle are owned by Hyper's reusable client.
+/// Send an origin-form request over Hyper's reusable CONNECT client.
 #[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
 #[allow(
     clippy::too_many_arguments,
@@ -358,11 +337,9 @@ async fn send_https_connect_request_hyper(
             None => dest_url.path().to_owned(),
         }
     };
-    // Hyper needs an absolute URI to select the connector. Because the
-    // connector reports an origin connection, Hyper emits only the
-    // path-and-query on the wire. Preserve ordinary origin-form overrides by
-    // attaching them to the logical authority; unusual targets fall back to
-    // the legacy path below.
+    // Hyper selects the connector from an absolute URI but sends origin-form
+    // on this origin connection. Preserve ordinary path-and-query overrides;
+    // unusual targets use the legacy path below.
     let request_uri = if target.starts_with('/') {
         format!(
             "{}://{}{}",
@@ -410,14 +387,8 @@ fn target_failure_may_retry(error: &Error) -> bool {
     )
 }
 
-/// Establish and authenticate an HTTPS CONNECT tunnel, returning the
-/// origin-ready TLS stream. Hyper owns HTTP framing after this boundary.
-///
-/// CONNECT wire mechanics (authority formatting, request serialization,
-/// bounded response-head parsing) are owned by `eggfetch-http-connect`.
-/// This function retains Eggfetch policy: proxy dialing/TLS, phase
-/// timeouts, exact status policy, rejection-body handling, origin TLS,
-/// pooling/route identity, and metrics.
+/// Establish and authenticate a CONNECT tunnel and return its origin-ready TLS stream.
+/// Wire framing is delegated to `eggfetch-http-connect`; this function applies `EggFetch` policy.
 #[allow(
     clippy::too_many_lines,
     reason = "the proxy dial, the CONNECT write, the bounded head read, the rejection policy and the origin TLS handshake are one ordered sequence over the same stream"
@@ -446,8 +417,7 @@ pub(crate) async fn establish_https_tunnel(
     let dest_host = dest_url
         .host_str()
         .ok_or_else(|| Error::InvalidUrl("destination URL has no host".into()))?;
-    // Fail closed: non-http(s) schemes have no known default port; tunneling
-    // them to 443 would misroute. `prepare` rejects such schemes earlier.
+    // Unknown schemes have no safe default port; never route them to 443.
     let dest_port = dest_url.port_or_known_default().ok_or_else(|| {
         Error::InvalidUrl(format!(
             "destination scheme '{}' has no known default port for CONNECT",
@@ -504,8 +474,7 @@ pub(crate) async fn establish_https_tunnel(
     };
     let status = head.status;
     let resp_headers = head.headers;
-    // The shared parser leaves read-ahead in `stream`'s buffer; drain it
-    // into the owned prefix for the existing `ProxyTunnel` adapter.
+    // Preserve parser read-ahead for the `ProxyTunnel` adapter.
     let initial_buf = {
         use tokio::io::AsyncBufReadExt;
         let buffered = stream.buffer().to_vec();
@@ -520,15 +489,11 @@ pub(crate) async fn establish_https_tunnel(
         });
     }
     let tunnel = ProxyTunnel::new(initial_buf, stream.into_inner());
-    let default_tls_config = crate::tls::TlsConfig::default();
-    let tls_config = ctx.origin_tls_config.unwrap_or(&default_tls_config);
-    let rustls_config = tls_config
-        .build_rustls_config()
-        .map_err(|e| Error::Tls(format!("failed to build TLS config for tunnel: {e}")))?;
-    let rustls_config = crate::client::configure_tls_alpn(
-        rustls_config,
+    let rustls_config = crate::tls::rustls_config_with_alpn(
+        ctx.origin_tls_config,
         crate::http_version::HttpVersionPolicyEnabler::from_policy(ctx.http_version_policy),
-    );
+        "failed to build TLS config for tunnel",
+    )?;
     let tls_connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(rustls_config));
     let sni_name = transport_hints.sni_hostname.as_deref().unwrap_or(dest_host);
     let domain = crate::transport::direct_connector::tls_server_name(sni_name)
@@ -574,10 +539,8 @@ async fn send_https_connect_request_once(
         establish_https_tunnel(dest_url, proxy_config, transport_hints, ctx, proxied_target)
             .await?;
 
-    // Send the actual HTTP request over the TLS connection.
-    // CONNECT switches the request to the origin connection. HTTPX/httpcore
-    // therefore uses origin-form here, while forward proxy requests retain
-    // absolute-form.  Apply target override if present.
+    // CONNECT targets the origin, so use origin-form rather than the
+    // absolute-form used by forward proxies. Apply any target override.
     let origin_uri = if let Some(ref target) = transport_hints.target {
         crate::pipeline::validate_target(target)?;
         crate::transport_hints::target_extension_str(target)?.to_owned()
@@ -589,7 +552,6 @@ async fn send_https_connect_request_once(
     };
     let mut tls_buf = tokio::io::BufReader::new(tls_stream);
 
-    // No proxy headers inside the tunnel — only origin headers.
     let empty_proxy_headers = crate::headers::Headers::new();
     let write = write_proxy_request(
         &mut tls_buf,
@@ -613,7 +575,6 @@ async fn send_https_connect_request_once(
         None => write.await?,
     }
 
-    // Read the response from the destination.
     let read = read_proxy_response(&mut tls_buf);
     let (status, resp_headers, initial_buf, reason_phrase) =
         match effective_timeout(ctx.deadline, ctx.read_timeout)? {
@@ -642,11 +603,8 @@ async fn send_https_connect_request_once(
     }
 
     let stream_reader = tls_buf.into_inner();
-    // For TLS streams, we can't easily extract the inner stream.
-    // Use the initial_buf approach with the TLS stream wrapped.
-    // The declared length lets the stream tell a truncated body apart
-    // from a complete body followed by an abrupt close without TLS
-    // `close_notify` (normal for real servers; see `response_content_length`).
+    // Preserve read-ahead and use Content-Length to distinguish truncation
+    // from complete bodies followed by an abrupt TLS close.
     let expected_len = super::proxy::response_content_length(&resp_headers);
     let body_stream = TlsProxyResponseStream::new(initial_buf, stream_reader, expected_len);
     let body_stream = Box::pin(body_stream) as BoxBytesStream;
@@ -657,11 +615,7 @@ async fn send_https_connect_request_once(
     Ok(response)
 }
 
-/// Map shared CONNECT request-serialization failures to Eggfetch errors.
-///
-/// The shared diagnostics are already bounded and credential-free; the
-/// mapping preserves Eggfetch's existing `RequestBuild` classification for
-/// local framing failures.
+/// Map CONNECT serialization failures to the existing request-build error.
 fn map_connect_error(error: eggfetch_http_connect::ConnectError) -> Error {
     match error {
         eggfetch_http_connect::ConnectError::RequestHeadTooLarge { .. } => {
@@ -677,12 +631,7 @@ fn map_connect_error(error: eggfetch_http_connect::ConnectError) -> Error {
     }
 }
 
-/// Map shared CONNECT response-head failures to Eggfetch errors.
-///
-/// Transport I/O stays `ProxyConnect` (matching the historical
-/// `read_proxy_response` mapping); malformed or over-limit heads stay
-/// `MalformedProxyResponse`. Timeout classification remains owned by the
-/// surrounding `effective_timeout` wrapper.
+/// Map CONNECT response-head failures while preserving I/O and framing classifications.
 fn map_connect_response_error(error: eggfetch_http_connect::ConnectError) -> Error {
     match error {
         eggfetch_http_connect::ConnectError::Io(message) => {
@@ -692,11 +641,7 @@ fn map_connect_response_error(error: eggfetch_http_connect::ConnectError) -> Err
     }
 }
 
-/// Maximum characters retained from a proxy-controlled rejection body.
-///
-/// The rejection text is attacker-controllable when the proxy is hostile;
-/// bounding and sanitizing it keeps credential-looking material and
-/// terminal escape sequences out of logs and error displays.
+/// Maximum sanitized characters retained from a proxy rejection body.
 const MAX_PROXY_REJECTION_BODY_CHARS: usize = 256;
 
 fn proxy_rejection_body(headers: &[(String, Vec<u8>)], initial_buf: &[u8]) -> String {
@@ -733,12 +678,9 @@ fn proxy_rejection_body(headers: &[(String, Vec<u8>)], initial_buf: &[u8]) -> St
             }
         }
     }
-    // Proxy bodies may reflect `Proxy-Authorization` or other credential
-    // material; never echo credential-looking text into errors.
+    // Proxy bodies may reflect credentials; never echo credential-like text.
     let lowered = sanitized.to_ascii_lowercase();
-    // Match credential keywords on token boundaries so ordinary words
-    // containing them as substrings (e.g. "deniedsecret") still pass
-    // through while reflected credential headers do not.
+    // Match credential keywords at token boundaries to avoid false positives.
     let looks_like_credential = [
         "proxy-authorization",
         "authorization",
@@ -770,17 +712,12 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
         .any(|(i, w)| w == ndl && (i == 0 || !hay[i - 1].is_ascii_alphanumeric()))
 }
 
-/// Streaming response body from a TLS connection through a proxy tunnel.
-///
-/// Yields data from an initial buffer first, then reads from the
-/// underlying TLS stream.
+/// Streaming response body that yields buffered bytes before reading TLS.
 pub(crate) struct TlsProxyResponseStream<S> {
     initial_buf: std::io::Cursor<Vec<u8>>,
     inner: S,
     chunk: BytesMut,
-    /// Declared `Content-Length`, if the response carried an explicit
-    /// non-chunked length. Used only to tell a truncated body apart from
-    /// a complete body followed by an abrupt close.
+    /// Declared non-chunked length, used to detect truncated bodies.
     expected_len: Option<u64>,
     /// Body bytes yielded so far.
     delivered: u64,
@@ -813,7 +750,6 @@ impl<S: tokio::io::AsyncRead + Unpin> futures_core::Stream for TlsProxyResponseS
         use std::io::Read as _;
         let this = self.as_mut().get_mut();
 
-        // Drain the initial buffer first.
         if this.initial_buf.position() < this.initial_buf.get_ref().len() as u64 {
             this.chunk.clear();
             this.chunk.resize(8192, 0);
@@ -831,7 +767,6 @@ impl<S: tokio::io::AsyncRead + Unpin> futures_core::Stream for TlsProxyResponseS
             }
         }
 
-        // Read from the inner stream.
         this.chunk.clear();
         this.chunk.resize(8192, 0);
         let mut read_buf = tokio::io::ReadBuf::new(&mut this.chunk);
@@ -851,12 +786,8 @@ impl<S: tokio::io::AsyncRead + Unpin> futures_core::Stream for TlsProxyResponseS
             }
             std::task::Poll::Ready(Err(e)) => {
                 if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                    // Truncated declared body: EOF before every
-                    // `Content-Length` byte arrived. Otherwise the body is
-                    // complete (abrupt closes without TLS `close_notify`
-                    // are normal once all bytes arrived) or
-                    // close-delimited (EOF is the framing), so end the
-                    // stream cleanly.
+                    // EOF before Content-Length is truncation; otherwise it
+                    // completes a length-delimited or close-delimited body.
                     if this.expected_len.is_some() && !this.body_is_complete() {
                         return std::task::Poll::Ready(Some(Err(Error::Body(format!(
                             "proxy closed connection unexpectedly: {e}"
@@ -873,10 +804,7 @@ impl<S: tokio::io::AsyncRead + Unpin> futures_core::Stream for TlsProxyResponseS
     }
 }
 
-/// IO wrapper for CONNECT tunnels that holds initial buffered bytes.
-///
-/// After the CONNECT handshake, the proxy may have sent some bytes
-/// that are part of the TLS stream. This wrapper preserves them.
+/// Preserves proxy read-ahead bytes for the tunneled TLS stream.
 pub(crate) struct ProxyTunnel<S> {
     initial_buf: std::io::Cursor<Vec<u8>>,
     inner: S,
@@ -897,7 +825,6 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for ProxyTunnel<S> {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        // Drain initial buffer first.
         let pos = self.initial_buf.position();
         let total = self.initial_buf.get_ref().len() as u64;
         if pos < total {
@@ -916,7 +843,6 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for ProxyTunnel<S> {
             return std::task::Poll::Ready(Ok(()));
         }
 
-        // Delegate to inner stream.
         std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
     }
 }
@@ -988,9 +914,7 @@ mod tests {
 
     #[tokio::test]
     async fn tls_tunnel_complete_body_survives_abrupt_close() {
-        // Full declared body arrives, then the origin closes without TLS
-        // `close_notify` (normal for real servers): the stream ends
-        // cleanly instead of failing the already-complete body.
+        // A complete declared body remains valid after abrupt TLS close.
         let mut stream =
             TlsProxyResponseStream::new(b"ok".to_vec(), AbruptReader::new(b""), Some(2));
         let first = stream.next().await.expect("body chunk").expect("no error");
@@ -1000,8 +924,7 @@ mod tests {
 
     #[tokio::test]
     async fn tls_tunnel_truncated_body_still_errors() {
-        // Only 1 of 2 declared bytes arrives before the abrupt close:
-        // this is a genuine truncation and must stay an error.
+        // EOF before the declared length must remain an error.
         let mut stream = TlsProxyResponseStream::new(Vec::new(), AbruptReader::new(b"o"), Some(2));
         let first = stream.next().await.expect("body chunk").expect("no error");
         assert_eq!(first.as_ref(), b"o");
@@ -1010,8 +933,6 @@ mod tests {
 
     #[test]
     fn connect_target_authority_brackets_ipv6_via_shared_primitive() {
-        // Authority formatting is owned by `eggfetch-http-connect`; this
-        // regression pins the Eggfetch-facing values through that crate.
         assert_eq!(
             eggfetch_http_connect::ConnectTarget::new("::1", 8080)
                 .unwrap()
@@ -1054,8 +975,7 @@ mod tests {
 
     #[test]
     fn proxy_rejection_body_strips_control_characters() {
-        // Terminal escape sequences and CR/LF from a hostile proxy must
-        // not survive into error Display/Debug output.
+        // Hostile proxy text must not inject terminal escapes or newlines.
         let headers = vec![(
             "x-proxy-error".to_owned(),
             b"denied\x1b[31m\r\nsecret: hunter2".to_vec(),
@@ -1068,9 +988,7 @@ mod tests {
 
     #[test]
     fn proxy_rejection_body_redacts_reflected_credentials() {
-        // A proxy body reflecting credential headers must not be echoed
-        // into errors; ordinary words containing a keyword as a
-        // substring still pass through (covered above).
+        // Reflected credential headers must not appear in errors.
         let headers = vec![(
             "x-proxy-error".to_owned(),
             b"proxy-authorization: Basic hunter2".to_vec(),
@@ -1094,14 +1012,6 @@ mod tests {
         use crate::tls::TlsConfig;
         use std::time::Duration;
 
-        // Connection-vs-request matrix (CONNECT route): connection-scoped
-        // = proxy URI/auth/headers/TLS/pinned peer, origin, pinned target,
-        // origin TLS token, SNI, HTTP version policy, connect-phase
-        // timeouts. Request-scoped (never in key) = total/read/write/pool
-        // deadlines, retry/redirect, body, cookies/auth headers,
-        // decompression limits, trace/failure context, wire target
-        // overrides. Keys intentionally lack `Debug`/`Display` (credential
-        // material), so compare with `==`/`!=`.
         let proxy_base = TlsConfig::builder().build();
         let strict_proxy = Proxy::all("http://proxy.example:8080")
             .unwrap()
@@ -1170,7 +1080,6 @@ mod tests {
             "origin TLS change must fragment CONNECT identity"
         );
 
-        // Table-driven remaining connection-affecting mutations.
         let other_origin = url::Url::parse("https://other.example/").unwrap();
         assert!(
             strict_key
@@ -1263,10 +1172,6 @@ mod tests {
             "proxy auth change must fragment CONNECT identity"
         );
 
-        // Request-only state is not represented: totals and other logical
-        // request policy are not constructor inputs by design. Differing
-        // totals reuse the same key; the behavior tests in `proxy_tests.rs`
-        // prove sharing across 500 ms vs 5 s totals with forced reconnect.
         let key_a = ConnectRouteKey::new(
             &strict_proxy,
             &origin,

@@ -43,28 +43,12 @@ use timeout::PyTimeout;
 
 /// Send an HTTP request using a short-lived client.
 ///
-/// Args:
-///     method: HTTP method string.
-///     url: Target URL.
-///     headers: Request headers dict or sequence of pairs (optional).
-///     params: Query parameters dict or sequence of pairs (optional).
-///     content: Raw request body as bytes (optional).
-///     data: Form data as dict or sequence of pairs (optional).
-///     json: JSON-serializable object (optional).
-///     files: File uploads as mapping or sequence of pairs (optional).
-///     timeout: Request timeout in seconds, or Timeout object (optional).
-///     cookies: Initial cookies as dict of name=value pairs (optional).
-///     auth: Authentication credentials (optional).
-///     `follow_redirects`: Whether to follow redirects (default False).
-///     `max_redirects`: Maximum redirects to follow (default 20).
-///
-/// Note: one-shot helpers (`request`/`get`/`post`/...) accept no
-/// `extensions` argument (resolved-target pinning, SNI override, and
-/// trace observers are `Client`/`AsyncClient`-level only) and accept
-/// per-request `limits`, which `Client.request`/`stream` do not
-/// (client-level constructor only). This asymmetry is intentional:
-/// one-shots own their client, so per-request limits are free;
-/// persistent clients share a pool, so limits stay constructor-level.
+/// Args: `method`, `url`, optional `headers`, `params`, `content` (bytes),
+/// `data` (form), `json`, `files`, `timeout` (seconds or `Timeout`),
+/// `cookies`, `auth`, `follow_redirects`/`max_redirects` (default false/20),
+/// plus constructor-equivalent client options. Unlike `Client.request`, one-shot
+/// helpers accept per-request `limits` but no `extensions` (resolved targets,
+/// SNI, and tracing are client-level only): one-shots own their client.
 #[pyfunction]
 #[pyo3(signature = (method, url, *, headers=None, params=None, content=None, data=None, json=None, files=None, timeout=None, cookies=None, auth=None, follow_redirects=None, max_redirects=None, decompress=None, proxy=None, verify=None, cert=None, retries=None, limits=None))]
 #[allow(

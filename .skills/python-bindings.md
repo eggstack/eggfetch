@@ -186,7 +186,7 @@ Key boundaries:
   buffered/streaming). Ordinary pooled responses and internal CONNECT
   tunnels expose no writable network stream. Direct upgrades carry real
   addrs/TLS, UDS reports `Unix` without IPs, opaque stays unavailable.
-- Trailers are core-only in this milestone: `Response::trailers()` exists
+- Trailers are core-only in the Python surface: `Response::trailers()` exists
   in Rust; Python native, HTTPX facade, FFI, and Node defer exposure
   (facade unchanged — HTTPX 0.28.1 has no `trailers`). Do not add facade
   surface without pinned reference evidence.

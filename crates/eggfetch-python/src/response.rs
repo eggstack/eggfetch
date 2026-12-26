@@ -123,10 +123,9 @@ pub struct PyResponse {
     _network_stream: Option<EitherNetworkStream>,
 }
 
-// Manual `Debug` that redacts secrets: the derived form would dump the url
-// (userinfo), headers (auth/cookie), and cookies in clear via Rust
-// panic captures and logs. Values stay accessible through the Python
-// getters; only `Debug` output is redacted.
+// Manual `Debug` redacts secrets: the derived form would dump url userinfo,
+// auth/cookie headers, and cookies into panic captures and logs. Python
+// getters still expose the values.
 impl std::fmt::Debug for PyResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PyResponse")
@@ -141,16 +140,12 @@ impl std::fmt::Debug for PyResponse {
 
 impl PyResponse {
     /// Create a `PyResponse` from a core `Response` with pre-buffered body
-    /// bytes.
+    /// bytes; safe from async contexts (no runtime spawn) and converts
+    /// redirect history.
     ///
-    /// This is safe to call from async contexts because it does not spawn
-    /// a runtime. Redirect history is converted properly.
-    ///
-    /// `runtime_handle` and `runtime_lease` are propagated into the
-    /// extracted network stream so the 101 upgrade wrapper can outlive
-    /// the buffered response itself when the underlying client is closed.
-    /// Pass `None` for both when the caller is not backed by a persistent
-    /// runtime (e.g. internals that do not need to drive IO).
+    /// `runtime_handle` and `runtime_lease` propagate into the extracted
+    /// network stream so the 101 upgrade wrapper can outlive the client; pass
+    /// `None` for both when there is no persistent runtime.
     #[allow(
         clippy::unnecessary_wraps,
         clippy::needless_pass_by_value,
@@ -218,13 +213,9 @@ impl PyResponse {
         // cloning every header/value pair.
         let headers = PyHeaders::from_header_map(std::mem::take(response.headers_mut()));
 
-        // For buffered responses, the connection has been returned to the
-        // pool, so the network_stream is only meaningful for upgrade
-        // responses or streaming responses.
-        //
-        // Create the wrapper that matches the caller's context:
-        // - Sync callers get `PyNetworkStream` (uses `block_on` for IO).
-        // - Async callers get `PyAsyncNetworkStream` (uses `pyo3_async_runtimes`).
+        // Buffered responses return their connection to the pool, so the
+        // network_stream only matters for upgrades/streams: sync callers get
+        // `PyNetworkStream`, async callers `PyAsyncNetworkStream`.
         let network_stream = response
             .take_network_stream()
             .map(|ns| -> PyResult<_> {
@@ -243,11 +234,8 @@ impl PyResponse {
                                 ),
                             ))
                         } else {
-                            // No ambient runtime exists on this thread and
-                            // no explicit handle was supplied; there is
-                            // nothing to drive IO with. Fail clearly
-                            // instead of panicking inside
-                            // `Handle::current()`.
+                            // No runtime handle: fail clearly instead of
+                            // panicking inside `Handle::current()`.
                             Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
                                 "received a 101 upgrade response but no runtime handle is \
                                  available to drive upgraded-stream IO; use a Client instance \
@@ -655,15 +643,13 @@ impl PyResponse {
         func.call0()
     }
 
-    /// Snapshot wire-level response metadata (http version, reason
-    /// phrase, network stream) into a dict compatible with HTTPX's
+    /// Snapshot wire-level response metadata (http version, reason phrase,
+    /// network stream) into a dict compatible with HTTPX's
     /// `response.extensions`.
     ///
-    /// For 101 Switching Protocols responses, the owned upgraded stream
-    /// is exposed through `extensions["network_stream"]`. For ordinary
-    /// buffered responses where the connection has been returned to the
-    /// pool, the field is `None` — Hyper does not expose per-response
-    /// socket metadata without endangering pool safety.
+    /// 101 Switching Protocols responses expose the owned upgraded stream as
+    /// `extensions["network_stream"]`; for buffered responses the field is
+    /// `None` because Hyper does not expose socket metadata after pooling.
     #[getter]
     fn extensions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let dict = PyDict::new(py);

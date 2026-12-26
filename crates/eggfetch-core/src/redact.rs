@@ -1,8 +1,4 @@
-//! Centralized secret redaction for eggfetch.
-//!
-//! All Debug, Display, log, and error output must go through redaction
-//! helpers to prevent credential leakage. This module provides the
-//! canonical set of sensitive header names and URL sanitization.
+//! Helpers for redacting secrets from headers and URLs.
 
 use http::{HeaderMap, HeaderValue};
 #[cfg(feature = "high-level-url")]
@@ -50,16 +46,8 @@ pub fn redact_url(url: &Url) -> String {
     safe.to_string()
 }
 
-/// Redact credentials from a URL string for safe display in error messages.
-///
-/// If the string parses as a valid URL, credentials are stripped. If parsing
-/// fails, a best-effort userinfo strip is applied (text before the last `@`
-/// after any `://` marker is dropped) so malformed URLs cannot leak
-/// `user:pass@` into logs.
-///
-/// Requires the `high-level-url` feature for full parsing; without it only
-/// the best-effort strip is applied because there is no URL parser in the
-/// minimal native slice.
+/// Redact credentials, query, and fragment from a URL string.
+/// Malformed input uses a best-effort userinfo and query/fragment strip.
 #[must_use]
 pub fn redact_url_string(url_str: &str) -> String {
     #[cfg(feature = "high-level-url")]
@@ -75,16 +63,13 @@ pub fn redact_url_string(url_str: &str) -> String {
     }
 }
 
-/// Best-effort userinfo strip for unparseable inputs: drop everything from
-/// the authority start through the last `@`, and truncate query/fragment.
+/// Strip userinfo and query/fragment from an unparseable URL.
 fn strip_userinfo_best_effort(input: &str) -> String {
     let authority_start = input.find("://").map_or(0, |i| i + 3);
     let (prefix, rest) = input.split_at(authority_start);
     let stripped = rest.rfind('@').map_or(rest, |i| &rest[i + 1..]);
     let end = stripped.find(['?', '#']).unwrap_or(stripped.len());
-    // Always truncate query/fragment on this path so unparseable-URL
-    // errors never leak `?token=` material; when no `@` was present the
-    // prefix is the full input head.
+    // Truncate query and fragment even without userinfo to avoid leaking tokens.
     if rest.rfind('@').is_none() {
         return format!("{prefix}{}", &stripped[..end]);
     }

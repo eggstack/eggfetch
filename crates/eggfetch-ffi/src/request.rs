@@ -79,17 +79,12 @@ pub unsafe extern "C" fn eggfetch_request_query(
 
 /// Set the request body from a byte buffer.
 ///
-/// Returns 0 on success, -1 if handle or data are invalid.
-///
-/// A null `data` pointer with `len == 0` is accepted as an empty body;
-/// a null pointer with nonzero length, or a length above the FFI cap
-/// (`256 MiB`), is rejected without dereferencing.
+/// A null `data` with `len == 0` is an empty body; a null pointer with nonzero
+/// length or a length above `256 MiB` is rejected without dereferencing.
 ///
 /// # Safety
-///
-/// - `handle` must be a valid, non-freed request handle.
-/// - `data` must point to at least `len` bytes of valid memory (unless
-///   `len == 0`, in which case it may be null).
+/// `handle` must be a valid, non-freed request handle; `data` must point to at
+/// least `len` bytes unless `len == 0`.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_request_body(
     handle: *mut RequestHandle,
@@ -120,7 +115,6 @@ pub unsafe extern "C" fn eggfetch_request_body(
 /// Returns 0 on success, -1 if handle or body are invalid.
 ///
 /// # Safety
-///
 /// - `handle` must be a valid, non-freed request handle.
 /// - `body` must be a valid null-terminated C string.
 #[no_mangle]
@@ -139,14 +133,11 @@ pub unsafe extern "C" fn eggfetch_request_body_str(
     })
 }
 
-/// Set a per-request timeout in seconds.
-///
-/// Overrides the client-level timeout for this request.
+/// Set a per-request timeout in seconds, overriding the client timeout.
 ///
 /// Returns 0 on success, -1 if handle is invalid.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed request handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_request_timeout(handle: *mut RequestHandle, secs: u64) -> i32 {
@@ -160,14 +151,11 @@ pub unsafe extern "C" fn eggfetch_request_timeout(handle: *mut RequestHandle, se
     })
 }
 
-/// Set basic auth credentials on the request.
-///
-/// Overrides any client-level auth for this request.
+/// Set basic auth credentials on the request, overriding client auth.
 ///
 /// Returns 0 on success, -1 if handle or arguments are invalid.
 ///
 /// # Safety
-///
 /// - `handle` must be a valid, non-freed request handle.
 /// - `username` and `password` must be valid null-terminated C strings.
 #[no_mangle]
@@ -193,14 +181,11 @@ pub unsafe extern "C" fn eggfetch_request_auth_basic(
     })
 }
 
-/// Set a bearer auth token on the request.
-///
-/// Overrides any client-level auth for this request.
+/// Set a bearer auth token on the request, overriding client auth.
 ///
 /// Returns 0 on success, -1 if handle or arguments are invalid.
 ///
 /// # Safety
-///
 /// - `handle` must be a valid, non-freed request handle.
 /// - `token` must be a valid null-terminated C string.
 #[no_mangle]

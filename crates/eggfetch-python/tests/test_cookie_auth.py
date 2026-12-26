@@ -13,9 +13,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Test servers
-# ---------------------------------------------------------------------------
 
 
 class _CookieAuthHandler(http.server.BaseHTTPRequestHandler):
@@ -111,9 +108,6 @@ def _start_server(handler_class):
     return server, f"http://127.0.0.1:{port}"
 
 
-# ---------------------------------------------------------------------------
-# Track D: Cookie + Auth interaction
-# ---------------------------------------------------------------------------
 
 
 class TestBasicAuthSessionCookie:
@@ -161,18 +155,12 @@ class TestRedirectPreservesBoth:
 class TestCrossOriginRedirectStripsBoth:
     """Test 15: Cross-origin redirect behavior for cookie and auth.
 
-    The Rust unit test ``build_redirect_cross_origin_strips_auth`` verifies
-    that ``build_redirect_request`` strips Authorization, Cookie, and
-    Proxy-Authorization headers on cross-origin redirects.
-
-    At the Python integration level, client-level auth is suppressed on
-    cross-origin redirect hops.  Cookie headers are stripped but the
-    cookie jar re-injects cookies for the target domain.  Since all local
-    test servers share the same IP (127.0.0.1), the jar re-sends cookies.
-
-    This test verifies that:
-    1. The redirect completes successfully to a different origin.
-    2. No Authorization header arrives at the second server.
+    The Rust ``build_redirect_cross_origin_strips_auth`` test verifies header
+    stripping on cross-origin hops. At the Python integration level,
+    client-level auth is suppressed and Cookie headers are stripped, but the
+    cookie jar re-injects cookies for the target domain (all local test servers
+    share 127.0.0.1). Verifies the redirect completes to a different origin
+    and no Authorization header reaches the second server.
     """
 
     def test_cross_origin_redirect_completes_and_strips_auth(self):

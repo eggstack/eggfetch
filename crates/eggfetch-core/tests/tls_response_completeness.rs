@@ -1,6 +1,4 @@
-// This target exercises the custom `Dialer` trait, which the lean profile compiles out.
-// It therefore requires `advanced-routing` and compiles to an empty
-// test binary under a profile that omits them.
+// Requires advanced routing (direct and custom-dialer paths); empty without it.
 #![allow(
     missing_docs,
     dead_code,
@@ -27,32 +25,13 @@
     clippy::uninlined_format_args
 )]
 #![cfg(all(feature = "advanced-routing", feature = "high-level-url"))]
-//! Hermetic Windows-TLS response-completeness reproducer and isolation matrix.
+//! Hermetic TLS response-completeness matrix over local loopback.
 //!
-//! Corrective fixture for `plans/implementation/core-transport-policy/006-`
-//! `windows-tls-response-completeness-corrective.md` (WP1-WP6, required tests
-//! 1-20). Uses only local loopback: a generated CA/server certificate and an
-//! HTTP/1.1 TLS origin with configurable framing and shutdown semantics.
-//!
-//! Shutdown vocabulary used throughout:
-//!
-//! - **graceful**: the origin flushes the full response and performs an async
-//!   TLS shutdown so rustls emits `close_notify` before the TCP close.
-//! - **abrupt**: the origin flushes the full response bytes and then drops
-//!   the TLS/TCP stream without `close_notify`.
-//! - **keep-alive**: the origin keeps the TLS connection open after the full
-//!   response; the client closes after consuming exactly `Content-Length`.
-//! - **truncated**: the origin deliberately sends fewer than the declared
-//!   `Content-Length` bytes and then closes abruptly. This must always error.
-//!
-//! Verdict recorded here (see the M006 closure record): on Linux all
-//! graceful/abrupt-after-complete cases pass because the kernel delivers the
-//! flushed bytes with FIN; the downstream Windows truncation (full
-//! `write_all` at the TLS layer, short body observed, total response landing
-//! near a 128 KiB transport boundary) is the fixture-teardown class from
-//! plan §6.4 — a `write_all` + bare drop without `close_notify`/linger lets
-//! the Windows transport discard the unsent tail. No production transport
-//! change is made by this corrective.
+//! Covers graceful, abrupt, keep-alive, and truncated origin shutdowns across
+//! fixed-length, chunked, and close-delimited framing, plus isolation probes at
+//! the rustls and Hyper layers. Linux delivers flushed bytes with FIN, so
+//! abrupt-after-complete cases pass; a bare TLS drop on Windows can lose the
+//! unsent tail and surface as a body error instead.
 
 #![cfg(feature = "tls-rustls")]
 
@@ -342,8 +321,7 @@ async fn serve_connection(
                 return;
             }
             ShutdownMode::Abrupt => {
-                // Full bytes flushed, no `close_notify`: the teardown class
-                // at the heart of the Windows investigation.
+                // Full bytes flushed without `close_notify`: the abrupt teardown path.
                 return;
             }
             ShutdownMode::KeepAlive => {
@@ -429,8 +407,6 @@ async fn fetch_bytes(url: &str, client: &Client) -> (usize, Vec<u8>) {
     (bytes.len(), bytes.to_vec())
 }
 
-// --- Required test 1: fixed-length HTTPS completes at 64 KiB (graceful). ---
-
 #[tokio::test]
 async fn fixed_https_completes_at_64kib_graceful() {
     let ca = CertAuthority::new();
@@ -444,8 +420,6 @@ async fn fixed_https_completes_at_64kib_graceful() {
     origin.shutdown();
 }
 
-// --- Required test 2: around the 128 KiB total-response boundary. ---
-
 #[tokio::test]
 async fn fixed_https_completes_around_128kib_total_boundary() {
     let ca = CertAuthority::new();
@@ -457,8 +431,7 @@ async fn fixed_https_completes_around_128kib_total_boundary() {
         let (len, bytes) = fetch_bytes(&origin.url(), &client).await;
         assert_eq!(len, body_len, "body_len={body_len}");
         assert_eq!(bytes, payload(body_len));
-        // The regression that motivated M006 landed at an apparent 128 KiB
-        // *total-response* (head + body) boundary; record both sides.
+        // Record both sides of the 128 KiB total-response (head + body) boundary.
         let total = origin.head_len() + origin.produced();
         assert!(
             total >= 128 * KIB - 1024,
@@ -469,8 +442,6 @@ async fn fixed_https_completes_around_128kib_total_boundary() {
         origin.shutdown();
     }
 }
-
-// --- Required test 3: above 128 KiB. ---
 
 #[tokio::test]
 async fn fixed_https_completes_above_128kib() {
@@ -487,8 +458,6 @@ async fn fixed_https_completes_above_128kib() {
     origin.shutdown();
 }
 
-// --- Required test 4: at/above 256 KiB (incl. the 300 KiB envelope). ---
-
 #[tokio::test]
 async fn fixed_https_completes_at_and_above_256kib() {
     let ca = CertAuthority::new();
@@ -504,8 +473,6 @@ async fn fixed_https_completes_at_and_above_256kib() {
     }
 }
 
-// --- Required test 5: graceful TLS close case (explicit). ---
-
 #[tokio::test]
 async fn graceful_tls_close_delivers_complete_body() {
     let ca = CertAuthority::new();
@@ -519,13 +486,8 @@ async fn graceful_tls_close_delivers_complete_body() {
     origin.shutdown();
 }
 
-// --- Required test 6: abrupt TLS close after a complete body. ---
-//
-// On Linux the flushed bytes are delivered with FIN and Hyper completes the
-// already-framed body. On Windows the same origin pattern (write_all + bare
-// drop) can lose the unsent tail, which then — correctly — surfaces as a
-// body error rather than a short success. This test pins the Linux half of
-// that contract; the closure record carries the teardown verdict.
+// Linux delivers the flushed bytes with FIN so the framed body completes; a
+// bare TLS drop on Windows can lose the tail and surface as a body error.
 
 #[tokio::test]
 async fn abrupt_tls_close_after_complete_body_still_completes() {
@@ -540,8 +502,6 @@ async fn abrupt_tls_close_after_complete_body_still_completes() {
     assert_eq!(origin.produced(), BODY_128KIB);
     origin.shutdown();
 }
-
-// --- Required test 7: deliberately truncated body still errors. ---
 
 #[tokio::test]
 async fn truncated_fixed_length_body_still_errors() {
@@ -565,8 +525,6 @@ async fn truncated_fixed_length_body_still_errors() {
     origin.shutdown();
 }
 
-// --- Required test 8: keep-alive-after-response control. ---
-
 #[tokio::test]
 async fn keep_alive_after_response_control() {
     let ca = CertAuthority::new();
@@ -581,8 +539,6 @@ async fn keep_alive_after_response_control() {
     }
     origin.shutdown();
 }
-
-// --- Required test 9: plain HTTP control. ---
 
 #[tokio::test]
 async fn plain_http_control_matches_https() {
@@ -621,8 +577,6 @@ async fn plain_http_control_matches_https() {
     assert_eq!(bytes.as_ref(), body.as_slice());
 }
 
-// --- Required test 10: chunked HTTPS control. ---
-
 #[tokio::test]
 async fn chunked_https_control_completes() {
     let ca = CertAuthority::new();
@@ -639,8 +593,6 @@ async fn chunked_https_control_completes() {
     assert_eq!(bytes, payload(BODY_128KIB));
     origin.shutdown();
 }
-
-// --- Required tests 11-13: bytes()/text()/bytes_stream() agree. ---
 
 #[tokio::test]
 async fn bytes_text_and_stream_consumers_agree() {
@@ -676,8 +628,6 @@ async fn bytes_text_and_stream_consumers_agree() {
     origin.shutdown();
 }
 
-// --- Required tests 14-15: direct connector and custom dialer agree. ---
-
 #[tokio::test]
 async fn direct_connector_and_custom_dialer_agree() {
     let ca = CertAuthority::new();
@@ -705,11 +655,8 @@ async fn direct_connector_and_custom_dialer_agree() {
     origin.shutdown();
 }
 
-// --- Required test 16: raw tokio-rustls isolation probe (below Hyper). ---
-//
-// Reads the origin directly over tokio-rustls with no Hyper, timeout, or
-// lease wrappers. Failure here would implicate rustls/the fixture boundary;
-// success moves the boundary upward.
+// Reads the origin directly over tokio-rustls with no Hyper or timeouts;
+// failure implicates rustls or the fixture boundary.
 
 #[tokio::test]
 async fn raw_tokio_rustls_probe_completes() {
@@ -743,12 +690,8 @@ fn find_head_end(raw: &[u8]) -> Option<usize> {
         .map(|pos| pos + 4)
 }
 
-// --- Required test 17: minimal Hyper isolation probe (no EggFetch). ---
-//
-// A minimal hyper-util H1 client over the same TLS stream consumes the body
-// without EggFetch `ResponseBody`, timeout, decompression, or lease
-// wrappers. Success here with EggFetch success pins ownership away from
-// Hyper; failure here would implicate Hyper/the IO adapter.
+// A minimal hyper-util H1 client consumes the body without EggFetch's body,
+// timeout, decompression, or lease wrappers, isolating Hyper and the IO adapter.
 
 #[tokio::test]
 async fn minimal_hyper_probe_completes() {
@@ -783,8 +726,6 @@ async fn minimal_hyper_probe_completes() {
     assert_eq!(collected.as_ref(), payload(BODY_128KIB).as_slice());
     origin.shutdown();
 }
-
-// --- Required test 18: timeout regression (read timeout still fires). ---
 
 #[tokio::test]
 async fn read_timeout_still_fires_on_stalled_body() {
@@ -860,8 +801,6 @@ async fn read_timeout_still_fires_on_stalled_body() {
     let _ = shutdown_tx.send(true);
 }
 
-// --- Required test 19: pool reuse after a successful complete body. ---
-
 #[tokio::test]
 async fn pool_reuses_connection_after_complete_body() {
     let ca = CertAuthority::new();
@@ -876,10 +815,7 @@ async fn pool_reuses_connection_after_complete_body() {
     origin.shutdown();
 }
 
-// --- Required test 20: no poisoned reuse after a truncation error. ---
-//
-// A truncated body must error without poisoning the pool: the next request
-// on the same client succeeds.
+// A truncated body must error without poisoning the pool for the next request.
 
 #[tokio::test]
 async fn no_reuse_after_truncation_error() {
@@ -907,12 +843,8 @@ async fn no_reuse_after_truncation_error() {
     good.shutdown();
 }
 
-// --- Close-delimited control (framing matrix). ---
-//
-// Close-delimited framing makes EOF the terminator, so the origin MUST shut
-// down gracefully: an abrupt close without TLS `close_notify` is
-// indistinguishable from truncation and rustls/Hyper correctly report a body
-// error. This pair pins both halves of that contract.
+// Close-delimited EOF requires a graceful shutdown: an abrupt close without
+// `close_notify` is indistinguishable from truncation.
 
 #[tokio::test]
 async fn close_delimited_https_control_completes() {

@@ -1,4 +1,4 @@
-"""Tests for the eggfetch Python response compatibility surface (Milestone H)."""
+"""Tests for the eggfetch Python response compatibility surface."""
 
 import asyncio
 import http.server
@@ -13,9 +13,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Extended test server
-# ---------------------------------------------------------------------------
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -235,9 +232,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Response properties: reason_phrase, http_version, encoding, history
-# ---------------------------------------------------------------------------
 
 
 class TestResponseProperties:
@@ -299,9 +293,6 @@ class TestResponseProperties:
         assert r._stream_consumed is False
 
 
-# ---------------------------------------------------------------------------
-# Status helpers
-# ---------------------------------------------------------------------------
 
 
 class TestStatusHelpers:
@@ -339,9 +330,6 @@ class TestStatusHelpers:
         assert r.is_error is False
 
 
-# ---------------------------------------------------------------------------
-# json() method
-# ---------------------------------------------------------------------------
 
 
 class TestJsonMethod:
@@ -365,9 +353,6 @@ class TestJsonMethod:
         assert data["count"] == "42"
 
 
-# ---------------------------------------------------------------------------
-# Text decoding
-# ---------------------------------------------------------------------------
 
 
 class TestTextDecoding:
@@ -395,9 +380,6 @@ class TestTextDecoding:
         assert "<html>" in r.text
 
 
-# ---------------------------------------------------------------------------
-# iter_bytes, iter_text, iter_lines
-# ---------------------------------------------------------------------------
 
 
 class TestIterators:
@@ -485,9 +467,6 @@ class TestIterators:
         assert list(first) == list(second) == ["two", "final\r"]
 
 
-# ---------------------------------------------------------------------------
-# close / aclose
-# ---------------------------------------------------------------------------
 
 
 class TestClose:
@@ -502,9 +481,6 @@ class TestClose:
         asyncio.run(r.aclose())
 
 
-# ---------------------------------------------------------------------------
-# __repr__
-# ---------------------------------------------------------------------------
 
 
 class TestRepr:
@@ -521,9 +497,6 @@ class TestRepr:
         assert repr(r) == "<Response [500 Internal Server Error]>"
 
 
-# ---------------------------------------------------------------------------
-# raise_for_status
-# ---------------------------------------------------------------------------
 
 
 class TestRaiseForStatus:
@@ -552,9 +525,6 @@ class TestRaiseForStatus:
             r.raise_for_status()
 
 
-# ---------------------------------------------------------------------------
-# Headers.get_list
-# ---------------------------------------------------------------------------
 
 
 class TestHeadersGetList:
@@ -581,9 +551,6 @@ class TestHeadersGetList:
             r.headers.get_list("invalid header name!")
 
 
-# ---------------------------------------------------------------------------
-# Async response properties
-# ---------------------------------------------------------------------------
 
 
 class TestAsyncResponseProperties:

@@ -68,10 +68,15 @@ normative policy is `docs/verification-policy.md`.
 | TLS, proxy, and protocols | active | `plans/subsystems/tls-proxy-protocols-roadmap.md` | M006–M012 closed (H3 experimental retained). The Stage C binding was renewed on 2026-11-24 after the free-threaded wheel work invalidated the previous binding. |
 | Release and verification | active | `plans/subsystems/release-verification-roadmap.md` | 0.4.1 publication is closed (`plans/closure/release-verification/010-0-4-1-publication.md`); 0.4.0 is `009-0-4-0-publication.md`. |
 | Performance and footprint | closed | `plans/subsystems/performance-footprint-roadmap.md` | Completed campaigns and repaired fixtures. |
+| Code quality and style | conditionally closed | `plans/subsystems/code-quality-roadmap.md` | M001 comment minimalism/readability pass conditionally closed: house-style skill and Tier 1 guard landed, comment corpus reduced, bounded Rust/CLI refactors implemented. Condition: fresh exact-SHA Stage C requalification after commit. Closure record: `plans/closure/code-quality/001-comment-minimalism-and-readability.md`. |
 
 Closed plans are historical evidence, not active requirements or release gates.
 
 ## Dependency-ready implementation plans
+
+None.
+
+## Active implementation plans
 
 None.
 
@@ -82,6 +87,7 @@ No new plan for upstream h3 #338 — remains a gated graduation blocker (M008/M0
 | Plan | Status | Condition |
 |---|---|---|
 | `plans/implementation/core-transport-policy/011-profile-independent-request-policy-and-native-uri-builder.md` | conditionally closed | The exact-SHA Stage C requalification this change invalidated has run green (2026-11-24) on a freeze whose tree contains this milestone. Tier 2 and Tier 3 have not run at the milestone's own freeze `49f8910d…`; accepting the later green freeze as covering it is the remaining maintainer decision. Closure record: `plans/closure/core-transport-policy/011-profile-independent-request-policy-and-native-uri-builder.md` |
+| `plans/implementation/code-quality/001-comment-minimalism-and-readability.md` | conditionally closed | Implementation and Tier 1 are complete. Condition: fresh exact-SHA Stage C requalification after the pass is committed; the work is currently uncommitted. Closure record: `plans/closure/code-quality/001-comment-minimalism-and-readability.md` |
 | `plans/implementation/tls-proxy-protocols/006-h3-server-controlled-corpus.md` | closed | Stage C rebound on `cef0e7aa5c23ef92f4a378f370516d9dfbaa466d` |
 | `plans/implementation/tls-proxy-protocols/007-h3-impairment-runner.md` | closed | Stage C rebound; privileged Linux matrix remains operational evidence for graduation |
 | `plans/implementation/tls-proxy-protocols/009-h3-resource-soak-and-platform-scope.md` | closed | Stage C rebound; Darwin + ubuntu-latest CI Linux soak rows recorded |

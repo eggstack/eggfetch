@@ -1,13 +1,11 @@
-"""Track 0: HTTPX 0.28.1 reference-pinning tests for advanced transport options.
+"""HTTPX 0.28.1 reference-pinning tests for advanced transport options.
 
-These tests pin the exact observable behavior of httpx==0.28.1 for:
+Pins the exact observable behavior of httpx==0.28.1 for:
 - HTTPTransport(uds=...)
 - AsyncHTTPTransport(uds=...)
 - local_address with IPv4
 - socket option tuple/list shapes
 - invalid option types/values
-
-Run against httpx==0.28.1 to establish the reference baseline.
 """
 
 import socket
@@ -20,7 +18,6 @@ import pytest
 from .native_fixtures import local_http_server
 
 
-# ── Socket option representation ────────────────────────────────────────
 
 class TestSocketOptionRepresentation:
     """Pin the accepted representation for socket_options in HTTPX 0.28.1."""
@@ -122,7 +119,6 @@ class TestSocketOptionRepresentation:
                     client.get(f"http://{host}:{port}/health")
 
 
-# ── local_address ────────────────────────────────────────────────────────
 
 class TestLocalAddress:
     """Pin the behavior of local_address in HTTPX 0.28.1."""
@@ -138,7 +134,6 @@ class TestLocalAddress:
         assert transport is not None
 
 
-# ── UDS ──────────────────────────────────────────────────────────────────
 
 class TestUDS:
     """Pin the behavior of uds in HTTPX 0.28.1."""
@@ -154,7 +149,6 @@ class TestUDS:
         assert transport is not None
 
 
-# ── Async transport variants ────────────────────────────────────────────
 
 class TestAsyncTransportOptions:
     """Verify async transport accepts the same options."""

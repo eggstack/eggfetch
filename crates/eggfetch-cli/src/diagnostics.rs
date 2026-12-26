@@ -1,18 +1,9 @@
-//! Optional diagnostics channel for the CLI.
+//! Optional diagnostics subscriber for the CLI.
 //!
-//! The engine emits `tracing` events for conditions an operator should be
-//! able to see — a dropped non-UTF-8 header, a skipped malformed cookie, a
-//! trust-store substitution. The engine is a library, so it deliberately
-//! leaves the subscriber to the embedder. The CLI is a binary: with no
-//! subscriber installed, those events are discarded and the operator sees a
-//! silent absence instead of a signal.
-//!
-//! This module installs the smallest subscriber that surfaces them. Engine
-//! diagnostics go to stderr, one line each, with credentials redacted the
-//! same way the CLI redacts its own error output.
-//!
-//! The feature is opt-in and off by default, so the published binary keeps
-//! its current behaviour and its current dependency set.
+//! Surfaces engine `tracing` events (dropped non-UTF-8 headers, skipped
+//! cookies, trust-store substitutions) to stderr, one per line, with
+//! credentials redacted. Opt-in and off by default so published binaries keep
+//! their dependency set.
 
 use std::fmt;
 

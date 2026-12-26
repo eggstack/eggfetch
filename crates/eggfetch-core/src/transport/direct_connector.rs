@@ -1,34 +1,6 @@
-//! Direct TCP connector with socket-level configuration.
+//! Direct TCP connector for socket options, local binding, and SNI overrides.
 //!
-//! This connector provides the same DNS resolution + TCP connect flow as
-//! `hyper_util::client::legacy::connect::HttpConnector`, but adds support
-//! for:
-//!
-//! - **Socket options**: common TCP options (`TCP_NODELAY`, `SO_KEEPALIVE`,
-//!   `SO_RCVBUF`, `SO_SNDBUF`) applied to the socket before connecting via
-//!   `tokio::net::TcpSocket`.
-//! - **Local address binding**: bind the outbound socket to a specific local
-//!   address before connecting to the remote.
-//!
-//! When no advanced options are configured, callers should use the standard
-//! `hyper_rustls::HttpsConnector` path for maximum compatibility and
-//! performance.
-//!
-//! # Socket option representation
-//!
-//! Socket options are represented as `(level, option, value)` triples,
-//! matching HTTPX's tuple-list format. The connector interprets common
-//! TCP options by their integer constants:
-//!
-//! - `IPPROTO_TCP (6)` + `TCP_NODELAY (1)` → `set_nodelay`
-//! - `SOL_SOCKET (1)` + `SO_KEEPALIVE (5)` → `set_keepalive`
-//! - `SOL_SOCKET (1)` + `SO_RCVBUF (8)` → `set_recv_buffer_size`
-//! - `SOL_SOCKET (1)` + `SO_SNDBUF (7)` → `set_send_buffer_size`
-//!
-//! Unrecognized option triples produce an error. This satisfies the plan
-//! requirement that unsupported options are never silently ignored. Callers
-//! that need platform-specific socket options beyond the recognized set
-//! should use a custom transport.
+//! Unsupported socket options are rejected rather than silently ignored.
 
 use std::fmt;
 use std::future::Future;
@@ -75,9 +47,7 @@ pub enum SocketOptionKind {
     SendBuffer,
 }
 
-/// Private structured error emitted before Hyper collapses connector errors
-/// into its legacy client error. The message remains the existing public
-/// `Error::Connect` text; the category is consumed only by detailed sends.
+/// Structured connector failure retained for detailed sends.
 pub(crate) struct DirectConnectError {
     kind: crate::transport::ConnectFailureKind,
     message: String,
@@ -138,13 +108,7 @@ impl std::error::Error for DirectConnectError {
     }
 }
 
-/// A socket option triple `(level, option, value)`.
-///
-/// Mirrors the Python `socket` module's tuple representation used by HTTPX.
-/// `level` and `option` are integers matching OS socket option constants.
-/// `value` is the raw bytes to set, interpreted in native endianness
-/// (`from_ne_bytes`); values must be produced and consumed in-process and
-/// never persisted or passed across differing-endian boundaries.
+/// Socket option tuple using OS constants and native-endian value bytes.
 #[derive(Debug, Clone)]
 pub struct SocketOption {
     /// Socket level (e.g., `IPPROTO_TCP`).
@@ -153,18 +117,11 @@ pub struct SocketOption {
     pub option: i32,
     /// Raw option value bytes.
     pub value: Vec<u8>,
-    /// Semantic classification performed by the compatibility boundary.
-    /// `None` deliberately represents an unsupported tuple and is rejected
-    /// before the socket is connected.
+    /// Compatibility classification; unsupported tuples are rejected.
     pub kind: Option<SocketOptionKind>,
 }
 
-/// Configuration for a direct TCP connection with advanced socket options.
-///
-/// This is stored in `ClientInner` when the caller requests local-address
-/// binding, socket options, or both. The connector is only used for requests
-/// that need these options; ordinary requests continue through the standard
-/// hyper connector path.
+/// Optional local binding and socket options for a direct TCP connection.
 #[derive(Debug, Clone)]
 pub struct DirectConnectorConfig {
     /// Optional local address to bind before connecting.
@@ -175,11 +132,7 @@ pub struct DirectConnectorConfig {
 
 impl DirectConnectorConfig {}
 
-/// Apply a socket option to a `tokio::net::TcpSocket`.
-///
-/// Recognized options are applied via the socket's typed setters.
-/// Unrecognized options return an error (the plan requires that
-/// unsupported options are never silently ignored).
+/// Apply a supported socket option or reject the unsupported tuple.
 fn apply_socket_option(
     socket: &tokio::net::TcpSocket,
     opt: &SocketOption,
@@ -191,35 +144,30 @@ fn apply_socket_option(
         )));
     }
     match opt.kind {
-        // TCP_NODELAY: value is a 4-byte int (non-zero = enabled).
         Some(SocketOptionKind::TcpNoDelay) => {
             let val = i32::from_ne_bytes([opt.value[0], opt.value[1], opt.value[2], opt.value[3]]);
             socket
                 .set_nodelay(val != 0)
                 .map_err(|e| Error::Connect(format!("failed to set TCP_NODELAY: {e}")))?;
         }
-        // SO_KEEPALIVE: value is a 4-byte int (non-zero = enabled).
         Some(SocketOptionKind::KeepAlive) => {
             let val = i32::from_ne_bytes([opt.value[0], opt.value[1], opt.value[2], opt.value[3]]);
             socket
                 .set_keepalive(val != 0)
                 .map_err(|e| Error::Connect(format!("failed to set SO_KEEPALIVE: {e}")))?;
         }
-        // SO_RCVBUF: value is a 4-byte int (buffer size in bytes).
         Some(SocketOptionKind::ReceiveBuffer) => {
             let val = u32::from_ne_bytes([opt.value[0], opt.value[1], opt.value[2], opt.value[3]]);
             socket
                 .set_recv_buffer_size(val)
                 .map_err(|e| Error::Connect(format!("failed to set SO_RCVBUF: {e}")))?;
         }
-        // SO_SNDBUF: value is a 4-byte int (buffer size in bytes).
         Some(SocketOptionKind::SendBuffer) => {
             let val = u32::from_ne_bytes([opt.value[0], opt.value[1], opt.value[2], opt.value[3]]);
             socket
                 .set_send_buffer_size(val)
                 .map_err(|e| Error::Connect(format!("failed to set SO_SNDBUF: {e}")))?;
         }
-        // Unrecognized: return error (plan Track 2.4: never silently ignore).
         _ => {
             return Err(Error::Connect(format!(
                 "unsupported socket option: level={}, option={}",
@@ -230,15 +178,11 @@ fn apply_socket_option(
     Ok(())
 }
 
-/// A connected stream that can be either a raw TCP stream or a TLS stream.
-///
-/// This enum allows the direct connector to return a single type that
-/// implements both `AsyncRead` and `AsyncWrite`, satisfying hyper-util's
-/// connector requirements.
+/// Direct connection stream, either plain TCP or TLS over TCP.
 pub(crate) enum DirectStream {
-    /// A plain TCP stream (for HTTP).
+    /// Plain TCP stream.
     Tcp(tokio::net::TcpStream),
-    /// A TLS-wrapped stream (for HTTPS), boxed to reduce enum size.
+    /// TLS-wrapped TCP stream.
     #[cfg(feature = "tls-rustls")]
     Tls(Box<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>),
 }
@@ -289,10 +233,7 @@ impl AsyncWrite for DirectStream {
 
 impl hyper_util::client::legacy::connect::Connection for DirectStream {
     fn connected(&self) -> hyper_util::client::legacy::connect::Connected {
-        // Inspect the negotiated ALPN protocol on TLS streams so hyper-util
-        // knows whether the connection negotiated HTTP/2. Without this
-        // signal, an HTTP/2-only legacy client could silently downgrade to
-        // HTTP/1.1 even when ALPN selected `h2`.
+        // Report ALPN so HTTP/2-only clients cannot downgrade after `h2`.
         #[cfg(feature = "tls-rustls")]
         let mut connected = hyper_util::client::legacy::connect::Connected::new();
         #[cfg(not(feature = "tls-rustls"))]
@@ -336,10 +277,7 @@ impl DirectStream {
         }
     }
 
-    /// TLS session info when this is a TLS stream.
-    ///
-    /// `server_name` is the SNI hostname when known; `None` explicitly
-    /// marks unavailable. Returns `None` for plain TCP.
+    /// TLS session information, including SNI when available.
     pub(crate) fn tls_info(
         &self,
         server_name: Option<String>,
@@ -356,11 +294,7 @@ impl DirectStream {
         }
     }
 
-    /// Connection metadata captured at the connector where socket
-    /// information is directly observable.
-    ///
-    /// Uses `Option`/unknown for unavailable fields; never fabricates
-    /// zero/default addresses and never includes secrets.
+    /// Observable connection metadata; unavailable values remain `None`.
     pub(crate) fn connection_metadata(
         &self,
         server_name: Option<String>,
@@ -380,34 +314,16 @@ impl DirectStream {
     }
 }
 
-/// A tower service connector that establishes TCP connections with optional
-/// socket-level pre-configuration and per-request TLS SNI override.
-///
-/// This is used by the hyper client for requests that require advanced
-/// socket options, local-address binding, or TLS SNI override. It performs:
-///
-/// 1. DNS resolution (via `tokio::net::lookup_host`)
-/// 2. Socket creation with `tokio::net::TcpSocket`
-/// 3. Application of recognized socket options
-/// 4. Optional local-address binding
-/// 5. TCP connect
-/// 6. Optional TLS handshake (for HTTPS), using `sni_hostname` for SNI
-///    when set, while TCP connects to the original URL host.
-///
-/// The connector is `Clone`-able and can be shared across requests.
+/// Connector for TCP with optional socket configuration, destination pinning, and SNI.
 #[derive(Clone)]
 pub(crate) struct DirectConnector {
     config: DirectConnectorConfig,
     tls: Option<Arc<TlsConnector>>,
-    /// Per-request TLS SNI hostname override. When set, TLS uses this
-    /// hostname for `ServerName` Indication and certificate verification,
-    /// while TCP still connects to the URL host.
+    /// TLS server name override; TCP still connects to the URL host.
     sni_hostname: Option<String>,
     /// Request-scoped static destinations. When present, DNS is never used.
     resolved_addresses: Option<Arc<[SocketAddr]>>,
-    /// Shared transport observability counters. `None` disables metering
-    /// (unit tests, one-off connectors); client-owned connectors always
-    /// carry the client's shared metrics.
+    /// Shared transport counters, when metering is enabled.
     metrics: Option<Arc<crate::transport::metrics::TransportMetrics>>,
 }
 
@@ -442,11 +358,7 @@ impl DirectConnector {
         }
     }
 
-    /// Create a clone of this connector with a TLS SNI hostname override.
-    ///
-    /// When `sni_hostname` is set, TLS uses the specified hostname for
-    /// `ServerName` Indication and certificate verification, while TCP
-    /// still connects to the URL host from the request URI.
+    /// Clone this connector with a TLS server name override.
     pub(crate) fn with_sni(&self, sni_hostname: String) -> Self {
         Self {
             config: self.config.clone(),
@@ -508,7 +420,6 @@ impl Service<Uri> for DirectConnector {
                 })?
                 .to_owned();
 
-            // Determine port: use explicit port or default for scheme.
             let port = dst.port_u16().unwrap_or_else(|| {
                 if dst.scheme_str() == Some("https") {
                     443
@@ -602,9 +513,7 @@ impl Service<Uri> for DirectConnector {
                 m.record_direct_success();
             }
 
-            // Set TCP_NODELAY after connect only if the caller did not
-            // explicitly configure it via socket_options. An explicit
-            // `TcpNoDelay=0` disables Nagle and must be respected.
+            // Respect explicit TCP_NODELAY=0 instead of enabling it by default.
             let has_nodelay = config
                 .socket_options
                 .iter()
@@ -625,8 +534,7 @@ impl Service<Uri> for DirectConnector {
                             .into()
                     })?;
 
-                // Use sni_hostname override for TLS SNI when set; otherwise
-                // use the URL host for both TCP and TLS.
+                // The SNI override does not change the TCP destination.
                 let tls_host = sni_hostname.as_deref().unwrap_or(&host);
                 let server_name = tls_server_name(tls_host).map_err(
                     |e| -> Box<dyn std::error::Error + Send + Sync> {

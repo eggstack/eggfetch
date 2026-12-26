@@ -13,9 +13,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _StreamingHandler(http.server.BaseHTTPRequestHandler):
     """Test server that supports streaming endpoints."""
@@ -160,9 +157,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
 
 class TestStreamingResponseBasics:
     def test_import(self):
@@ -315,9 +309,6 @@ class TestStreamMethod:
             assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Async streaming tests
-# ---------------------------------------------------------------------------
 
 
 class TestAsyncStreamingResponseBasics:
@@ -511,9 +502,6 @@ class TestAsyncStreamingErrors:
             await client.stream("GET", f"{server}/status")
 
 
-# ---------------------------------------------------------------------------
-# Sync-only error tests
-# ---------------------------------------------------------------------------
 
 
 class TestStreamingErrors:
@@ -531,13 +519,10 @@ class TestStreamingErrors:
             client.stream("GET", f"{server}/status")
 
 
-# ---------------------------------------------------------------------------
-# Required streaming behavior tests
-# ---------------------------------------------------------------------------
 
 
 class TestRequiredStreamingBehaviors:
-    """The 9 required streaming tests from the corrective-pass plan."""
+    """Core streaming behavior tests."""
 
     def test_first_chunk_before_complete_body(self, server):
         with eggfetch.Client() as client:

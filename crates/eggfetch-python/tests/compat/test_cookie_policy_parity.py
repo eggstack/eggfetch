@@ -1,27 +1,10 @@
-"""Facade-side cookie policy measurement (ADR-0009 rule 3; milestone 005 §6.1).
+"""Facade-side cookie policy parity matrix against a real local HTTP server.
 
-This is the facade half of the shared cookie policy matrix.  Every case is
-measured against a **real local HTTP server over real sockets**: the fixture
-server emits the case's ``Set-Cookie`` header and echoes back the ``Cookie``
-header it received, so the facade's ``http.cookiejar`` jar is always fed a
-genuine response instead of a hand-rolled fake.
-
-The engine half of the same matrix lives in
-``crates/eggfetch-core/tests/cookie_policy_parity_tests.rs`` and uses the same
-case ids, hosts, paths and ``Set-Cookie`` headers, so the two matrices can be
-compared row by row.
-
-Two transports are used:
-
-* ``_RealFixtureTransport`` performs a genuine HTTP/1.1 exchange with the
-  fixture server over a real socket while preserving the *logical* request
-  URL.  The logical host is what the cookie jar scopes against, and several
-  matrix rows use hosts (``example.test``) that do not resolve, so the TCP
-  destination is rewritten to the loopback fixture while the URL keeps its
-  host.
-* the facade's default native transport is exercised end to end against the
-  same fixture server for the rows whose host is the loopback address, so the
-  wire behaviour is observed without any transport substitution.
+The fixture server emits each case's ``Set-Cookie`` header and echoes the
+received ``Cookie`` header back. The engine half lives in
+``crates/eggfetch-core/tests/cookie_policy_parity_tests.rs`` with matching case
+ids. ``_RealFixtureTransport`` exchanges real HTTP/1.1 while preserving the
+logical URL host; loopback-host rows also exercise the default native transport.
 """
 
 from __future__ import annotations
@@ -39,7 +22,6 @@ from eggfetch.compat.httpx import BaseTransport, Client, Headers, Request, Respo
 
 from .native_fixtures import local_http_server
 
-# ── The shared cookie policy matrix ──────────────────────────────────────
 
 
 @dataclasses.dataclass(frozen=True)
@@ -115,7 +97,6 @@ def _rejected() -> _Expectation:
 _EXPIRES_FUTURE = 2076564480
 
 CASES: tuple[tuple[_Case, _Expectation], ...] = (
-    # ── Domain attribute ────────────────────────────────────────────
     (
         _Case("no_domain", "example.test", "/s", "/", "a=1"),
         _stored("example.test", True, "/"),
@@ -140,9 +121,8 @@ CASES: tuple[tuple[_Case, _Expectation], ...] = (
         _Case("domain_unrelated_suffix", "example.test", "/s", "/", "a=1; Domain=evil.test"),
         _rejected(),
     ),
-    # ── IP literals ──────────────────────────────────────────────────
-    # ADR-0009 rule 3: the facade's jar is ``http.cookiejar``, the jar HTTPX
-    # 0.28.1 uses, so an exact-match IP-literal ``Domain`` is accepted here.
+    # The facade uses ``http.cookiejar`` like HTTPX 0.28.1, so an
+    # exact-match IP-literal ``Domain`` is accepted here.
     (
         _Case("domain_ipv4_literal", "127.0.0.1", "/s", "/", "a=1; Domain=127.0.0.1"),
         _stored(".127.0.0.1", False, "/"),
@@ -168,10 +148,9 @@ CASES: tuple[tuple[_Case, _Expectation], ...] = (
         _Case("domain_ipv6_literal", "[::1]", "/s", "/", "a=1; Domain=[::1]"),
         _stored(".[::1]", False, "/", cookie_header=None),
     ),
-    # A host-only cookie for the very same IPv6 host is returned by both
-    # jars: the residual difference above is specific to an explicit
-    # IPv6-literal ``Domain`` attribute.  ``http.cookiejar`` stores the
-    # host-only domain as the mangled ``[::1].local``.
+    # A host-only cookie for the same IPv6 host is returned by both jars;
+    # the residual difference is specific to an explicit IPv6-literal
+    # ``Domain`` (http.cookiejar mangles host-only to ``[::1].local``).
     (
         _Case("ipv6_host_only", "[::1]", "/s", "/", "a=1"),
         _stored("[::1].local", True, "/"),
@@ -180,7 +159,6 @@ CASES: tuple[tuple[_Case, _Expectation], ...] = (
         _Case("domain_ipv6_unbracketed", "[::1]", "/s", "/", "a=1; Domain=::1"),
         _rejected(),
     ),
-    # ── Path scoping ────────────────────────────────────────────────
     (
         _Case("path_api", "example.test", "/api/set", "/api/v1", "a=1; Path=/api"),
         _stored("example.test", True, "/api"),
@@ -193,7 +171,6 @@ CASES: tuple[tuple[_Case, _Expectation], ...] = (
         _Case("path_root", "example.test", "/s", "/api/v1", "a=1; Path=/"),
         _stored("example.test", True, "/"),
     ),
-    # ── Secure / expiry ─────────────────────────────────────────────
     (
         _Case("secure_set", "example.test", "/s", "/", "a=1; Secure"),
         _stored("example.test", True, "/", secure=True, cookie_header=None),
@@ -235,7 +212,6 @@ CASE_IDS = [case.id for case, _ in CASES]
 _CASE_BY_ID = {case.id: case for case, _ in CASES}
 
 
-# ── The real local HTTP fixture ─────────────────────────────────────────
 
 
 class _CookiePolicyHandler(http.server.BaseHTTPRequestHandler):
@@ -269,7 +245,6 @@ def cookie_policy_server() -> Iterator[tuple[str, int]]:
         yield host, port
 
 
-# ── Transports ──────────────────────────────────────────────────────────
 
 
 class _RealFixtureTransport(BaseTransport):
@@ -337,7 +312,6 @@ class _HttpxRealFixtureTransport(httpx.BaseTransport):
             connection.close()
 
 
-# ── Measurement helpers ─────────────────────────────────────────────────
 
 
 def _measure_facade(case: _Case, host: str, port: int) -> _Expectation:
@@ -408,7 +382,6 @@ def _measure_httpx(case: _Case, host: str, port: int) -> _Expectation:
     )
 
 
-# ── Tests ───────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(("case", "expected"), CASES, ids=CASE_IDS)

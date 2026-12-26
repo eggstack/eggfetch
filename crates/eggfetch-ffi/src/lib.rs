@@ -1,20 +1,11 @@
 //! C ABI bindings for eggfetch-core.
 //!
-//! This crate exposes eggfetch-core as a C-compatible library for consumption
-//! by Node.js (N-API), Ruby (FFI), Zig, or any language that can call C ABI
-//! functions. All operations are blocking — the internal tokio runtime handles
-//! async I/O transparently.
-//!
-//! # Thread Safety
-//!
-//! - [`ClientHandle`] is `Send + Sync` and may be shared across threads.
-//! - [`RequestHandle`], [`ResponseHandle`], and [`ErrorHandle`] are
-//!   single-thread, single-use. Create, use, and free them on one thread.
-//! - [`StreamingResponseHandle`] holds thread-safe shared state
-//!   (`Arc<StreamState>`): `next` may block on one thread while another
-//!   thread cancels, but each stream is still single-use (consume or cancel,
-//!   then free).
-//! - All callback functions must be `extern "C"`.
+//! Exposes blocking FFI functions backed by an internal tokio runtime.
+//! [`ClientHandle`] is `Send + Sync` and may be shared across threads.
+//! [`RequestHandle`], [`ResponseHandle`], and [`ErrorHandle`] are single-thread
+//! and single-use. [`StreamingResponseHandle`] shares state via `Arc`, so a
+//! `next` call may block while another thread cancels, but each stream is
+//! still single-use. Callbacks must be `extern "C"`.
 
 #![allow(
     unsafe_code,

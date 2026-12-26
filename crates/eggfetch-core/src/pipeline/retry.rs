@@ -1,10 +1,4 @@
-//! Retry policy: retry loop, backoff delay, and bounded discard drain.
-//!
-//! Retries restart the complete logical request (including redirects) under
-//! the original total deadline. Stream bodies are never retried. Backoff,
-//! `Retry-After`, replayability, retryable status/error classification, and
-//! total-deadline behavior live here and must not change in a pure
-//! decomposition.
+//! Retry loop, backoff, and bounded response draining.
 
 use std::time::Duration;
 
@@ -17,10 +11,7 @@ use crate::timeout::TimeoutPhase;
 
 use super::drain_response_body;
 
-/// Sleep for the backoff delay if the total budget allows it.
-///
-/// Returns `Err(RetryBudgetExhausted)` if sleeping would exceed the
-/// remaining total budget.
+/// Sleeps for the backoff delay if both elapsed-time budgets allow it.
 async fn sleep_if_budget_allows(
     policy: &RetryPolicy,
     delay: Duration,
@@ -54,7 +45,7 @@ async fn sleep_if_budget_allows(
     Ok(())
 }
 
-/// Check if there is budget remaining for another retry attempt.
+/// Checks whether another retry attempt fits the configured budgets.
 fn has_budget(policy: &RetryPolicy, attempt: usize, start_time: std::time::Instant) -> bool {
     if attempt >= policy.max_attempts() {
         return false;
@@ -67,27 +58,6 @@ fn has_budget(policy: &RetryPolicy, attempt: usize, start_time: std::time::Insta
     true
 }
 
-/// Send a request with optional retry policy.
-///
-/// This is the top-level entry point called by [`Client::send`]. It
-/// resolves the effective retry policy from the request override and
-/// client default, then wraps the redirect loop in a retry loop with
-/// exponential backoff.
-///
-/// Retries restart the complete logical request (including redirects)
-/// under the original total deadline. Stream bodies are never retried.
-///
-/// Retry eligibility is intentionally original-method-scoped: `should_retry`
-/// is evaluated with the logical (pre-redirect) method and replayable body,
-/// not the post-redirect wire method. A `POST → 301 → GET → 503` therefore
-/// does not retry under a `GET`-only policy, because retrying would replay
-/// the original non-idempotent `POST`.
-/// Send one logical attempt through the inner policy layer.
-///
-/// When the `redirects` feature is enabled this is the redirect loop;
-/// otherwise it is the lean single-hop dispatch. The retry loop itself is
-/// unchanged: it restarts the complete logical request under the original
-/// total deadline.
 async fn dispatch_attempt(client: &Client, request: Request) -> Result<Response> {
     #[cfg(feature = "redirects")]
     {
@@ -103,12 +73,13 @@ async fn dispatch_attempt(client: &Client, request: Request) -> Result<Response>
     clippy::too_many_lines,
     reason = "the retry loop keeps the attempt budget checks, the backoff computation and the replayable-body guard in one linear flow"
 )]
+/// Sends a request through retry and redirect policies.
+///
+/// Retry eligibility uses the original method to avoid replaying a
+/// non-idempotent request after a redirect rewrites its wire method.
 pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result<Response> {
     let body_replayable = request.body().is_replayable();
 
-    // Resolve the effective retry policy. Request-level takes precedence.
-    // A request-level `without_retry()` disables retries even when the
-    // client has a retry policy configured.
     let effective_policy = if request.is_retry_disabled() {
         None
     } else {
@@ -124,16 +95,11 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
         }
     };
 
-    // If the body is not replayable, we can only attempt once.
     if !body_replayable {
         return dispatch_attempt(client, request).await;
     }
 
-    // Save the complete logical-request state for replay. The typed
-    // `retry_request` transformation below reconstructs each attempt from
-    // this saved state, so every field (including future additions) is
-    // preserved or explicitly transformed rather than copied through a
-    // long parameter list.
+    // Rebuild every attempt from the saved request state via the typed transformation.
     let saved = request.into_parts();
     let saved_timeout = saved.timeout;
     let start_time = std::time::Instant::now();
@@ -145,22 +111,12 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
             context.clear();
         }
 
-        // Check max attempts budget first so the `attempts` field in the
-        // error reports the same count regardless of which constraint
-        // (max_attempts or max_elapsed) ends the loop. Without this order,
-        // a tight `max_elapsed` can return `attempts: 0` for the same
-        // logical situation that `max_attempts` would report as
-        // `attempts: attempt - 1`.
         if attempt > policy.max_attempts() {
             return Err(Error::RetryBudgetExhausted {
                 attempts: attempt - 1,
             });
         }
 
-        // Check total budget before attempting.
-        // Snapshot elapsed once so the total-deadline remainder below cannot
-        // go to zero between two samples and waste a connection on an
-        // attempt that fails immediately on the total deadline.
         let elapsed = start_time.elapsed();
         if let Some(max_elapsed) = policy.max_elapsed() {
             if elapsed >= max_elapsed {
@@ -170,11 +126,7 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
             }
         }
 
-        // Enforce the original total deadline across attempts: each attempt
-        // receives only the remaining wall-clock budget, mirroring how the
-        // redirect loop shrinks per-hop deadlines. Without this, an attempt
-        // would restart with the full original `total` and the aggregate
-        // elapsed time could reach `max_attempts * total`.
+        // Each attempt receives only the remaining original total budget.
         if let Some(total) = saved_timeout.as_ref().and_then(|t| t.total) {
             if elapsed >= total {
                 return Err(Error::Timeout {
@@ -185,8 +137,6 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
         }
         let attempt_timeout =
             saved_timeout.map(|t| crate::request::RequestParts::shrink_total_deadline(&t, elapsed));
-        // Skip an attempt with no remaining total budget instead of spending
-        // a pool slot and TCP connect only to fail on the deadline.
         if attempt_timeout
             .as_ref()
             .and_then(|t| t.total)
@@ -198,7 +148,6 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
             });
         }
 
-        // Reconstruct the attempt through the single typed transformation.
         let attempt_request = saved.retry_request(attempt_timeout)?;
 
         let result = dispatch_attempt(client, attempt_request).await;
@@ -218,16 +167,12 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
                     }
 
                     let mut resp = response;
-                    // Capture the header before the body drain consumes it.
                     let retry_after = resp
                         .headers()
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_owned);
-                    // Bound the drain by the remaining total deadline so a
-                    // stalled body cannot block the retry loop past `total`.
-                    // Drain errors are intentionally ignored: the body is
-                    // being discarded and the request retried regardless.
+                    // Draining is best-effort; the response is discarded either way.
                     if let Some(total) = saved_timeout.as_ref().and_then(|t| t.total) {
                         let dur = total.saturating_sub(start_time.elapsed());
                         let read = saved_timeout.as_ref().and_then(|t| t.read);
@@ -256,8 +201,6 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
                         return Err(err);
                     }
 
-                    // No response is available on the error path; only the
-                    // configured backoff applies.
                     if let Some(dur) = compute_retry_delay(&policy, &cause, attempt, None) {
                         let total = saved_timeout.as_ref().and_then(|t| t.total);
                         sleep_if_budget_allows(&policy, dur, attempt, start_time, total).await?;
@@ -270,11 +213,7 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
     }
 }
 
-/// Compute the backoff delay for a retry attempt.
-///
-/// When the failed attempt carried a `Retry-After` response header and
-/// the policy respects it, the server-directed delay takes precedence
-/// over the configured exponential backoff.
+/// Computes retry delay, preferring a valid `Retry-After` value.
 fn compute_retry_delay(
     policy: &RetryPolicy,
     cause: &RetryCause,
@@ -287,10 +226,7 @@ fn compute_retry_delay(
         }
     }
     let base = policy.backoff_delay(attempt)?;
-    // 429 (Too Many Requests) without a server-directed Retry-After should
-    // back off longer than other retryable statuses per conventional policy.
-    // Route through the validated cap: the float multiply can otherwise yield
-    // a non-finite/oversize value that panics in `from_secs_f64`.
+    // Increase 429 backoff without allowing float conversion to panic.
     if matches!(cause, RetryCause::Status(429)) {
         let max = policy.backoff().max_delay();
         let increased = base.as_secs_f64() * 1.5;
@@ -298,10 +234,7 @@ fn compute_retry_delay(
             return Some(max);
         }
         let max_secs = max.as_secs_f64();
-        // `max` may be `Duration::MAX`, whose float form rounds up to 2^64
-        // (oversize for `from_secs_f64`); saturate instead of panicking.
-        // (`BackoffPolicyBuilder` accepts any `Duration`, so `max` was not
-        // necessarily validated at construction.)
+        // Saturate `Duration::MAX` if its float form exceeds conversion range.
         let capped = increased.min(max_secs);
         return Some(Duration::try_from_secs_f64(capped.max(0.0)).unwrap_or(max));
     }
@@ -376,8 +309,6 @@ mod tests {
 
     #[test]
     fn into_request_round_trip_preserves_every_field() {
-        // Exhaustive round-trip: if a field is added to `RequestParts` but
-        // omitted from `into_request`, this test (and compilation) fails.
         let req = full_request();
         let expected_method = req.method().clone();
         let expected_url = req.url().clone();
@@ -398,7 +329,6 @@ mod tests {
         let expected_proxied_target = req.proxied_target().cloned();
 
         let parts = req.into_parts();
-        // Touch every field so wildcard destructuring cannot silently pass.
         let RequestParts {
             method: _,
             url: _,
@@ -490,7 +420,6 @@ mod tests {
         );
         let attempt = parts.retry_request(attempt_timeout).expect("replayable");
 
-        // All request-local configuration survives the retry transformation.
         assert_eq!(attempt.method(), &http::Method::POST);
         assert_eq!(attempt.url().as_str(), "https://example.com/path");
         assert_eq!(

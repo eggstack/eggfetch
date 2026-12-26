@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """Validate that the assembled wheel set covers the expected matrix.
 
-Expected coverage:
-  - 4 platforms: Linux x86_64 + aarch64, macOS arm64, Windows x86_64
-  - 6 GIL-enabled Python versions: 3.10, 3.11, 3.12, 3.13, 3.14, 3.15
-  - 2 free-threaded Python versions: 3.14t, 3.15t
-  - 32 total wheels
+Expected: 4 platforms (Linux x86_64/aarch64, macOS arm64, Windows x86_64),
+6 GIL-enabled Python versions (3.10-3.15), and 2 free-threaded versions
+(3.14t, 3.15t) — 32 wheels total.
 
-Coverage is keyed by (platform, Python tag, ABI tag). A GIL-enabled wheel and
-a free-threaded wheel for the same Python version are different artifacts
-(cp314-cp314 versus cp314-cp314t), so they are counted separately. A wheel is
-accepted only when its ABI tag matches its Python tag, or is that tag with a
-"t" suffix for one of the free-threaded targets. The Stable ABI is rejected:
-the ABI tag is what carries "abi3", and it is checked.
-
-Parses wheel filenames (PEP 427) to extract tags. No third-party dependencies.
+Coverage is keyed by (platform, Python tag, ABI tag); GIL and free-threaded
+wheels for the same Python differ by the ``t`` ABI suffix. ABI must match the
+Python tag (optionally with ``t``); Stable ABI (``abi3``) is rejected.
+Parses PEP 427 wheel filenames with stdlib re.
 """
 
 import re

@@ -12,10 +12,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower_service::Service;
 
-/// The logical destination supplied to a [`Dialer`].
-///
-/// This contains only the URL's logical host and effective port. It never
-/// contains credentials, headers, paths, query strings, or request bodies.
+/// Logical host and effective port supplied to a [`Dialer`].
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct DialTarget {
     host: String,
@@ -69,11 +66,9 @@ pub enum DialErrorKind {
     Other,
 }
 
-/// Error returned by a caller-supplied [`Dialer`].
+/// Caller-supplied dialing failure with an optional retained source.
 ///
-/// The source is retained so an embedding application can recover its own
-/// transport error. Callers should ensure their error's `Display` and `Debug`
-/// implementations do not expose secrets.
+/// Keep the source error's `Display` and `Debug` output free of secrets.
 pub struct DialError {
     kind: DialErrorKind,
     message: String,
@@ -132,9 +127,7 @@ impl fmt::Debug for DialError {
         f.debug_struct("DialError")
             .field("kind", &self.kind)
             .field("message", &self.message)
-            // The source remains available through `Error::source`, but its
-            // Debug implementation belongs to the embedding application and
-            // may contain secrets or unbounded transport state.
+            // Do not render caller-owned error details.
             .field("source", &self.source.as_ref().map(|_| "<redacted>"))
             .finish()
     }
@@ -177,11 +170,9 @@ pub type DialStream = Box<dyn DialStreamTrait>;
 /// Boxed future returned by [`Dialer::dial`].
 pub type DialFuture<'a> = Pin<Box<dyn Future<Output = Result<DialStream, DialError>> + Send + 'a>>;
 
-/// Supplies the raw byte stream used to reach a logical HTTP(S) origin.
+/// Supplies a raw stream for a logical HTTP(S) origin.
 ///
-/// Eggfetch remains responsible for HTTP framing, destination TLS, SNI and
-/// certificate verification. A dialer controls only the physical route to
-/// the supplied logical host and port.
+/// Eggfetch retains HTTP framing, TLS, SNI, and certificate verification.
 pub trait Dialer: Send + Sync + 'static {
     /// Establish a raw stream for the logical destination.
     fn dial(&self, target: DialTarget) -> DialFuture<'_>;

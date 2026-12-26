@@ -36,9 +36,6 @@ except ImportError:
     HAS_HTTPX = False
 
 
-# ---------------------------------------------------------------------------
-# Test server
-# ---------------------------------------------------------------------------
 
 
 class _DifferentialHandler(http.server.BaseHTTPRequestHandler):
@@ -300,9 +297,6 @@ def diff_server():
     server.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Redirect default behavior
-# ---------------------------------------------------------------------------
 
 
 class TestRedirectDefault:
@@ -370,9 +364,6 @@ class TestRedirectFollow:
         assert egg_resp.status_code == httpx_resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Auth behavior
-# ---------------------------------------------------------------------------
 
 
 class TestBasicAuth:
@@ -438,9 +429,6 @@ class TestBearerAuth:
         assert egg_resp.json()["token"] == httpx_resp.json()["token"]
 
 
-# ---------------------------------------------------------------------------
-# JSON handling
-# ---------------------------------------------------------------------------
 
 
 class TestJsonHandling:
@@ -466,9 +454,6 @@ class TestJsonHandling:
         assert egg_resp.json() == httpx_resp.json()
 
 
-# ---------------------------------------------------------------------------
-# Status code handling
-# ---------------------------------------------------------------------------
 
 
 class TestStatusCodes:
@@ -489,9 +474,6 @@ class TestStatusCodes:
         assert egg_resp.status_code == httpx_resp.status_code == status
 
 
-# ---------------------------------------------------------------------------
-# Header handling
-# ---------------------------------------------------------------------------
 
 
 class TestHeaders:
@@ -518,9 +500,6 @@ class TestHeaders:
         assert egg_h.get("x-request-id") == httpx_h.get("x-request-id")
 
 
-# ---------------------------------------------------------------------------
-# Cookies
-# ---------------------------------------------------------------------------
 
 
 class TestCookies:
@@ -577,9 +556,6 @@ class TestCookies:
         assert "session=client-cookie" in resp.json()["cookie_header"]
 
 
-# ---------------------------------------------------------------------------
-# Multipart
-# ---------------------------------------------------------------------------
 
 
 class TestMultipart:
@@ -634,9 +610,6 @@ class TestMultipart:
             )
 
 
-# ---------------------------------------------------------------------------
-# Decompression
-# ---------------------------------------------------------------------------
 
 
 class TestDecompression:
@@ -661,9 +634,6 @@ class TestDecompression:
         assert egg_resp.text == httpx_resp.text
 
 
-# ---------------------------------------------------------------------------
-# Streaming
-# ---------------------------------------------------------------------------
 
 
 class TestStreaming:
@@ -722,9 +692,6 @@ class TestStreaming:
         assert egg_status == req_resp.status_code
 
 
-# ---------------------------------------------------------------------------
-# Timeout
-# ---------------------------------------------------------------------------
 
 
 class TestTimeout:
@@ -762,9 +729,6 @@ class TestTimeout:
             assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Retry
-# ---------------------------------------------------------------------------
 
 
 class TestRetry:
@@ -805,9 +769,6 @@ class TestRetry:
         assert set(r.statuses) == expected
 
 
-# ---------------------------------------------------------------------------
-# Known differences (documented, not bugs)
-# ---------------------------------------------------------------------------
 
 
 class TestKnownDifferences:

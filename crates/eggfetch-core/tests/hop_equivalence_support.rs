@@ -1,15 +1,8 @@
 //! Shared support for the lean/redirect outgoing-request equivalence fixture.
 //!
-//! The lean request path and the redirect request path are mutually
-//! exclusive at compile time, so the fixture is split into two
-//! feature-gated test targets. Both capture the outgoing request their path
-//! puts on the wire and compare it against the single expectation in
-//! [`expected_request`], which is what proves the two paths cannot diverge.
-//!
-//! The crate-internal fixture in `pipeline::hop` compares the *prepared
-//! hop* — including the merged timeout and the transport hints, which are
-//! not observable on the wire. This fixture complements it by comparing
-//! the bytes that actually reach the server.
+//! Both feature-gated test targets capture the wire request and compare it
+//! against [`expected_request`]; the in-crate `pipeline::hop` fixture compares
+//! the prepared hop including timeouts and transport hints.
 #![allow(dead_code)]
 #![allow(
     clippy::missing_panics_doc,

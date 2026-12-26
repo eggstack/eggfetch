@@ -1,38 +1,5 @@
-//! Transport observability counters.
-//!
-//! [`TransportMetrics`] counts connector and protocol events where the
-//! engine can observe them reliably. It is deliberately separate from
-//! [`crate::pool::PoolMetrics`], which counts logical pool-permit
-//! waits/cancellations.
-//!
-//! # What is (and is not) counted
-//!
-//! - **Connector events**: `*_connector_attempts/successes/failures`,
-//!   `*_dns_attempts/failures`, `*_tls_attempts/failures`,
-//!   `proxy_*`, `uds_*`. One increment per connector `call` or per
-//!   DNS/TLS phase within that call.
-//! - **Protocol connections**: `h3_connections_created`,
-//!   `upgraded_connections_created`. One per established QUIC/H3 session
-//!   or captured 101 upgrade.
-//! - **Alt-Svc discovery** (`http3`): `altsvc_learned/expired/cleared/rejected`,
-//!   `h3_route_attempted/suppressed`, `h3_fallback_selected`,
-//!   `h3_drain_observed/closed/reconnected`. One per routing decision or
-//!   cache transition; no secrets, no URLs, only counts.
-//! - **Logical requests** are counted by `PoolMetrics`, not here.
-//! - **Physical lifecycle**: admission waits/timeouts, current live
-//!   connections, and the live high-water mark are counted at the common
-//!   Hyper connector boundary. Established read/write inactivity timeouts
-//!   are counted when the lifecycle wrapper returns them.
-//!
-//! Hyper's internal socket-reuse counts and per-connection H2 stream
-//! counts are intentionally absent: the legacy pool owns socket lifecycle
-//! and eggfetch cannot observe reuse reliably. No estimate is reported.
-//!
-//! The counters are `AtomicUsize` with `Relaxed` ordering (low overhead,
-//! concurrency-safe). H3 diagnostic snapshots use a private bounded mutex
-//! because they are copied value records rather than counters. Tests assert
-//! exact counts in deterministic local scenarios (loopback listeners,
-//! blackholed UDP for H3).
+//! Physical transport counters and bounded HTTP/3 diagnostic snapshots.
+//! Logical pool-permit metrics are tracked separately by [`crate::pool::PoolMetrics`].
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

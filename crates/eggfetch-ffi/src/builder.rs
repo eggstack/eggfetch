@@ -42,18 +42,11 @@ pub unsafe extern "C" fn eggfetch_client_builder_free(handle: *mut ClientBuilder
 
 /// Build a client from the configured builder.
 ///
-/// The builder handle is **not** freed by this call. Release it with
-/// [`eggfetch_client_builder_free`] exactly once regardless of outcome;
-/// freeing an already-built builder is a safe no-op on the inner state.
-///
-/// Returns null when:
-/// - `raw` is NULL or the builder was already built (programmer error), or
-/// - allocating the client handle fails (resource exhaustion).
-///
-/// Caller must free a successful result with [`crate::eggfetch_client_free`].
+/// Does not free the builder handle. The caller owns a non-null result and
+/// frees it with [`crate::eggfetch_client_free`]. Returns null if `raw` is
+/// NULL, already built, or allocation fails.
 ///
 /// # Safety
-///
 /// `raw` must be NULL or a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_build(
@@ -79,17 +72,11 @@ pub unsafe extern "C" fn eggfetch_client_builder_build(
 
 /// Set the overall request timeout in seconds.
 ///
-/// This is the total time limit for a complete request-response cycle,
-/// including connection, sending, and receiving.
-///
-/// Like the per-phase setters, this merges into the current timeout
-/// configuration: only the `total` phase is set; connect/read/write/pool
-/// values from earlier calls are preserved.
-///
+/// Merges into the current timeout configuration, setting only the `total`
+/// phase and preserving connect/read/write/pool values from earlier calls.
 /// Returns 0 on success, -1 if handle is invalid.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_timeout(
@@ -103,20 +90,16 @@ pub unsafe extern "C" fn eggfetch_client_builder_timeout(
         let timeout = eggfetch_core::Timeout::builder()
             .total(std::time::Duration::from_secs(secs))
             .build();
-        // Merge instead of replace so setting one phase does not clobber
-        // phases configured by earlier calls.
+        // Merge so setting one phase preserves earlier phases.
         update_builder(handle, |builder| builder.merge_timeout(timeout))
     })
 }
 
 /// Set the connect timeout in seconds.
 ///
-/// Limits how long to wait for the TCP/TLS connection to establish.
-///
 /// Returns 0 on success, -1 if handle is invalid.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_connect_timeout(
@@ -130,20 +113,16 @@ pub unsafe extern "C" fn eggfetch_client_builder_connect_timeout(
         let timeout = eggfetch_core::Timeout::builder()
             .connect(std::time::Duration::from_secs(secs))
             .build();
-        // Merge instead of replace so setting one phase does not clobber
-        // phases configured by earlier calls.
+        // Merge so setting one phase preserves earlier phases.
         update_builder(handle, |builder| builder.merge_timeout(timeout))
     })
 }
 
 /// Set the read timeout in seconds.
 ///
-/// Limits how long to wait for a response body chunk.
-///
 /// Returns 0 on success, -1 if handle is invalid.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_read_timeout(
@@ -157,20 +136,16 @@ pub unsafe extern "C" fn eggfetch_client_builder_read_timeout(
         let timeout = eggfetch_core::Timeout::builder()
             .read(std::time::Duration::from_secs(secs))
             .build();
-        // Merge instead of replace so setting one phase does not clobber
-        // phases configured by earlier calls.
+        // Merge so setting one phase preserves earlier phases.
         update_builder(handle, |builder| builder.merge_timeout(timeout))
     })
 }
 
 /// Set the write timeout in seconds.
 ///
-/// Limits how long to wait to send the request body.
-///
 /// Returns 0 on success, -1 if handle is invalid.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_write_timeout(
@@ -184,8 +159,7 @@ pub unsafe extern "C" fn eggfetch_client_builder_write_timeout(
         let timeout = eggfetch_core::Timeout::builder()
             .write(std::time::Duration::from_secs(secs))
             .build();
-        // Merge instead of replace so setting one phase does not clobber
-        // phases configured by earlier calls.
+        // Merge so setting one phase preserves earlier phases.
         update_builder(handle, |builder| builder.merge_timeout(timeout))
     })
 }
@@ -295,30 +269,11 @@ pub unsafe extern "C" fn eggfetch_client_builder_default_header(
 
 /// Set the HTTP version policy.
 ///
-/// `policy` values:
-/// - 0: `Http1Only`
-/// - 1: `Http2Only`
-/// - 2: `Auto` (`allow_http3` = false)
-/// - 3: `Auto` (`allow_http3` = true)
-/// - 4: `Http3Only`
-///
-/// A strict policy (`Http2Only`, `Http3Only`) needs a protocol capability
-/// that this library may not have: `Http2Only` requires the `http2` feature
-/// and `Http3Only` requires the `http3` feature. When the capability is
-/// missing, the policy is recorded as unsupported and every request through
-/// the built client is rejected before any connection is attempted, with an
-/// error that names the missing capability. `Auto` is not strict: it
-/// negotiates down to the protocols this build has and is always accepted.
-///
-/// Neither strict capability is in this crate's default feature set, so a
-/// client built from the published default build rejects both strict values.
-/// That is the fail-closed contract, not a defect: a consumer that needs
-/// HTTP/2 or HTTP/3 builds `eggfetch-ffi` with the matching feature.
-///
+/// `policy`: 0 `Http1Only`, 1 `Http2Only`, 2 `Auto`, 3 `Auto` with HTTP/3
+/// discovery, 4 `Http3Only`. Strict policies whose compiled feature is absent
+/// are rejected before connecting; `Auto` always negotiates down.
 /// Returns 0 on success, -1 if handle is invalid or policy value is unknown.
-///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_http_version(
@@ -371,13 +326,10 @@ pub unsafe extern "C" fn eggfetch_client_builder_automatic_decompression(
 
 /// Set the maximum decoded body size in bytes.
 ///
-/// When set, responses whose decompressed body exceeds this limit
-/// produce an error. Do not call this function to use the default (no limit).
-///
-/// Returns 0 on success, -1 if handle is invalid.
+/// Responses whose decompressed body exceeds the limit error. The default is
+/// unlimited. Returns 0 on success, -1 if handle is invalid.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_max_decoded_body_size(
@@ -394,14 +346,10 @@ pub unsafe extern "C" fn eggfetch_client_builder_max_decoded_body_size(
 
 /// Set the maximum decompression ratio.
 ///
-/// Responses whose expansion ratio exceeds this limit produce an error.
-/// This guards against zip-bomb style attacks.
-/// Do not call this function to use the default (no limit).
-///
-/// Returns 0 on success, -1 if handle is invalid.
+/// Responses whose expansion ratio exceeds the limit error, guarding against
+/// zip bombs. The default is unlimited. Returns 0 on success, -1 if invalid.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_max_decompression_ratio(
@@ -458,13 +406,10 @@ pub unsafe extern "C" fn eggfetch_client_builder_max_idle_connections_per_host(
 
 /// Enable or disable insecure TLS (skip certificate verification).
 ///
-/// **WARNING**: This disables certificate verification and should only be
-/// used for testing. Never use this in production.
-///
-/// Returns 0 on success, -1 if handle is invalid.
+/// **WARNING**: Disables certificate verification; use for testing only.
+/// Returns 0 on success, -1 if handle is invalid or TLS is not compiled in.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed builder handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_builder_danger_accept_invalid_certs(
@@ -491,12 +436,10 @@ pub unsafe extern "C" fn eggfetch_client_builder_danger_accept_invalid_certs(
 
 /// Set a basic auth credential on the client.
 ///
-/// All requests made with this client will include the Authorization header.
-///
-/// Returns 0 on success, -1 if handle or arguments are invalid.
+/// All requests include the Authorization header. Returns 0 on success, -1 if
+/// handle or arguments are invalid.
 ///
 /// # Safety
-///
 /// - `handle` must be a valid, non-freed builder handle.
 /// - `username` and `password` must be valid null-terminated C strings.
 #[no_mangle]
@@ -524,12 +467,10 @@ pub unsafe extern "C" fn eggfetch_client_builder_basic_auth(
 
 /// Set a bearer auth token on the client.
 ///
-/// All requests made with this client will include the Authorization header.
-///
-/// Returns 0 on success, -1 if handle or arguments are invalid.
+/// All requests include the Authorization header. Returns 0 on success, -1 if
+/// handle or arguments are invalid.
 ///
 /// # Safety
-///
 /// - `handle` must be a valid, non-freed builder handle.
 /// - `token` must be a valid null-terminated C string.
 #[no_mangle]

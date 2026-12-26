@@ -21,15 +21,8 @@
     clippy::new_without_default,
     clippy::map_unwrap_or
 )]
-//! HTTP/2 integration and unit tests.
-//!
-//! Tests cover:
-//! - Forbidden header stripping for h2 requests
-//! - h2 error taxonomy and retry classification
-//! - Pool concurrency model documentation
-//! - Protocol version reporting
-//! - Stream cancellation and permit release
-//! - Feature-gated build validation
+//! HTTP/2 integration and unit tests: header stripping, error taxonomy, pool
+//! concurrency, version reporting, stream cancellation, and feature-gated builds.
 
 #![allow(clippy::module_name_repetitions)]
 #![cfg(feature = "http2")]
@@ -42,8 +35,6 @@ use eggfetch_core::error::Error;
 use eggfetch_core::http_version::HttpVersionPolicy;
 use eggfetch_core::Client;
 use test_server::{TestServer, TestServerConfig};
-
-// ── Forbidden header stripping ────────────────────────────────────
 
 /// Verify that Connection, Keep-Alive, Proxy-Connection, Transfer-Encoding,
 /// and Upgrade are stripped before sending. The request should succeed
@@ -138,8 +129,6 @@ async fn te_non_trailers_is_stripped() {
     assert_eq!(resp.status().as_u16(), 200);
 }
 
-// ── Error taxonomy ────────────────────────────────────────────────
-
 #[test]
 fn http2_go_away_error_display() {
     let err = Error::Http2GoAway {
@@ -179,8 +168,6 @@ fn http2_protocol_error_display() {
     assert_eq!(err.kind(), "http2_protocol");
 }
 
-// ── Retry classification ──────────────────────────────────────────
-
 #[test]
 fn refused_stream_is_retryable() {
     let err = Error::Http2StreamReset {
@@ -218,8 +205,6 @@ fn http2_protocol_is_not_retryable() {
     assert!(!eggfetch_core::RetryPolicy::is_error_retryable(&err));
 }
 
-// ── Client builder ────────────────────────────────────────────────
-
 #[test]
 fn builder_accepts_http2_only_policy() {
     let client = Client::builder()
@@ -241,8 +226,6 @@ fn builder_default_is_auto() {
     let client = Client::builder().build();
     drop(client);
 }
-
-// ── Multiplexing semantics ────────────────────────────────────────
 
 /// Multiple concurrent requests to the same origin complete successfully.
 #[tokio::test]
@@ -305,8 +288,6 @@ async fn pool_metrics_track_permits() {
     let _ = metrics;
 }
 
-// ── h2c (prior knowledge) ─────────────────────────────────────────
-
 /// h2c is not supported; verify the client doesn't panic when
 /// attempting h2c-like behavior (which is just h2 via TLS ALPN).
 /// Against an HTTP/1.1 server, h2-only should produce an error or
@@ -329,8 +310,6 @@ async fn h2c_not_supported_no_panic() {
     let _ = client.get(&server.url()).unwrap().send().await;
 }
 
-// ── Protocol version in response ──────────────────────────────────
-
 /// HTTP/1.1 server responds with HTTP/1.1 version.
 #[tokio::test]
 async fn response_version_reports_http1() {
@@ -352,8 +331,6 @@ async fn response_version_reports_http1() {
         "response version should be HTTP/1.1 for an HTTP/1.1 server"
     );
 }
-
-// ── Stream cancellation ───────────────────────────────────────────
 
 /// Dropping a streaming response mid-read should not leak pool permits.
 #[tokio::test]
@@ -382,8 +359,6 @@ async fn dropping_stream_releases_permit() {
     assert_eq!(resp.status().as_u16(), 200);
     let _ = resp.text().await;
 }
-
-// ── Feature-gated builds ─────────────────────────────────────────
 
 /// Verify the http2 feature flag is correctly compiled.
 #[test]
@@ -430,25 +405,3 @@ async fn h2_only_rejects_http_forward_proxy() {
         "error should mention HTTP/2-only policy: {err}"
     );
 }
-
-// ── Load test and proxy limitations ───────────────────────────────
-//
-// # Load test: h1 vs h2 connection count comparison
-//
-// The plan requires load tests comparing h1 vs h2 connection counts.
-// This requires a real HTTP/2 test server (e.g., using `h2` crate's
-// server API), which is not yet available in the test infrastructure.
-// Under HTTP/2, multiple requests multiplex over a single connection,
-// so the connection count should be lower than HTTP/1.1 for concurrent
-// requests. This will be implemented when an HTTP/2 test server is
-// added to the test infrastructure.
-//
-// # HTTP/2 through CONNECT proxy tunnel
-//
-// The plan requires testing HTTP/2 through a CONNECT tunnel. The
-// existing proxy tests use HTTP/1.1 servers. Testing h2 through a
-// CONNECT tunnel requires an HTTP/2-capable server behind the proxy,
-// which is not yet available. The CONNECT tunnel itself is
-// transport-agnostic (raw TCP), so h2 negotiation inside the tunnel
-// should work transparently. This will be tested when an HTTP/2 test
-// server is available.

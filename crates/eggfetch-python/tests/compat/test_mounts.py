@@ -437,7 +437,7 @@ class TestMountPatternValidation:
 
 
 class TestWildcardDomainMounts:
-    """Tests for wildcard domain mount patterns (Track 3)."""
+    """Tests for wildcard domain mount patterns."""
 
     def test_wildcard_matches_subdomain(self):
         handler = _make_handler("wildcard")
@@ -563,7 +563,7 @@ class TestAsyncMountRouting:
 
 
 class TestTransportOwnership:
-    """Tests for transport close deduplication (Track 6)."""
+    """Tests for transport close deduplication."""
 
     def test_duplicate_mount_instance_closed_once(self):
         close_count = []

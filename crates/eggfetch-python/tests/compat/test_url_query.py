@@ -5,7 +5,6 @@ import pytest
 from eggfetch.compat.httpx import URL, QueryParams
 
 
-# ── URL construction ────────────────────────────────────────────────────
 
 class TestURLConstruction:
     def test_from_string(self):
@@ -34,7 +33,6 @@ class TestURLConstruction:
         assert url._raw == ""
 
 
-# ── URL properties ──────────────────────────────────────────────────────
 
 class TestURLProperties:
     def test_scheme(self):
@@ -114,7 +112,6 @@ class TestURLProperties:
         assert URL("https://example.com").raw_scheme == b"https"
 
 
-# ── Absolute / relative ────────────────────────────────────────────────
 
 class TestURLAbsoluteRelative:
     def test_is_absolute_url(self):
@@ -135,7 +132,6 @@ class TestURLAbsoluteRelative:
         assert url.is_absolute_url is False
 
 
-# ── copy_with / param helpers ──────────────────────────────────────────
 
 class TestURLCopyWith:
     def test_copy_with_raw_path(self):
@@ -179,7 +175,6 @@ class TestURLCopyWith:
         assert "b=2" in str(new)
 
 
-# ── URL join ────────────────────────────────────────────────────────────
 
 class TestURLJoin:
     def test_join_relative(self):
@@ -204,7 +199,6 @@ class TestURLJoin:
         assert "q=test" in str(new)
 
 
-# ── Default port stripping ─────────────────────────────────────────────
 
 class TestURLDefaultPort:
     def test_http_80_stripped(self):
@@ -222,7 +216,6 @@ class TestURLDefaultPort:
         assert ":8080" in str(url)
 
 
-# ── Credential redaction in repr ───────────────────────────────────────
 
 class TestURLRepr:
     def test_password_redacted(self):
@@ -236,7 +229,6 @@ class TestURLRepr:
         assert "user" in repr(url)
 
 
-# ── IPv6 ────────────────────────────────────────────────────────────────
 
 class TestURLIPv6:
     def test_ipv6_host(self):
@@ -245,7 +237,6 @@ class TestURLIPv6:
         assert url.port == 8443
 
 
-# ── Unicode hosts ──────────────────────────────────────────────────────
 
 class TestURLUnicode:
     def test_unicode_host(self):
@@ -253,7 +244,6 @@ class TestURLUnicode:
         assert "münchen" in (url.host or "")
 
 
-# ── QueryParams construction ──────────────────────────────────────────
 
 class TestQueryParamsConstruction:
     def test_from_dict(self):
@@ -290,7 +280,6 @@ class TestQueryParamsConstruction:
         assert len(qp) == 0
 
 
-# ── QueryParams accessors ─────────────────────────────────────────────
 
 class TestQueryParamsAccess:
     def test_get_returns_last(self):
@@ -325,7 +314,6 @@ class TestQueryParamsAccess:
         assert qp.items() == [("a", "1"), ("b", "3")]
 
 
-# ── QueryParams mutation ───────────────────────────────────────────────
 
 class TestQueryParamsMutation:
     def test_add(self):
@@ -361,7 +349,6 @@ class TestQueryParamsMutation:
         assert qp.get_list("a") == ["1", "9"]
 
 
-# ── QueryParams dunder methods ────────────────────────────────────────
 
 class TestQueryParamsDunder:
     def test_eq(self):
@@ -448,7 +435,6 @@ class TestQueryParamsDuplicateConversion:
         assert ("b", "4") in items
 
 
-# ── QueryParams Mapping ABC ────────────────────────────────────────────
 
 class TestQueryParamsMappingABC:
     def test_isinstance_mapping(self):
@@ -490,7 +476,6 @@ class TestQueryParamsMappingABC:
         assert set(iter(qp)) == {"a", "b"}
 
 
-# ── URL.raw property ──────────────────────────────────────────────────
 
 class TestURLRaw:
     def test_raw_returns_tuple(self):

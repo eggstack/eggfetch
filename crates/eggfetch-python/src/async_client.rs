@@ -13,8 +13,7 @@ use crate::trace_bridge::take_callback_error;
 /// coroutines. No duplicate HTTP logic exists; all network I/O
 /// goes through `eggfetch_core::Client`.
 ///
-/// Only the `asyncio` backend is supported initially.
-/// Trio/AnyIO support is planned for a later milestone.
+/// Only the `asyncio` backend is supported.
 #[pyclass(name = "AsyncClient")]
 pub struct PyAsyncClient {
     client: std::sync::Mutex<Option<eggfetch_core::Client>>,
@@ -28,16 +27,11 @@ pub struct PyAsyncClient {
 impl PyAsyncClient {
     /// Create a new async client.
     ///
-    /// Args:
-    ///     headers: Default headers dict or sequence of pairs (optional).
-    ///     timeout: Default timeout in seconds, or Timeout object (optional).
-    ///     `follow_redirects`: Whether to follow redirects (default False).
-    ///     `max_redirects`: Maximum redirects to follow (default 20).
-    ///     `proxy_env`: Rule set used to interpret proxy configuration.
-    ///         `"native"` (default) applies eggfetch's own `NO_PROXY` rules
-    ///         and leaves a `socks5://` proxy scheme unchanged; `"httpx"`
-    ///         applies HTTPX 0.28.1's `NO_PROXY` rules and normalizes
-    ///         `socks5://` to `socks5h://`.
+    /// Args: `headers` (dict or pairs), `timeout` (seconds or `Timeout`),
+    /// `follow_redirects` (default false), `max_redirects` (default 20), and
+    /// `proxy_env`: `"native"` (default) applies eggfetch's `NO_PROXY` rules
+    /// and keeps `socks5://` unchanged; `"httpx"` applies HTTPX 0.28.1 rules
+    /// and normalizes `socks5://` to `socks5h://`.
     #[allow(
         clippy::too_many_arguments,
         reason = "the parameters are the public `AsyncClient(...)` keyword surface, normalized one-for-one while the GIL is held"

@@ -1,12 +1,9 @@
 //! Process-level resource regression harness for eggfetch.
 //!
-//! Measures peak RSS across several workloads to detect unbounded memory growth.
-//! Runs outside production crates; uses OS-level process metrics (no unsafe).
+//! Measures peak RSS across workloads to detect unbounded memory growth using
+//! OS process metrics (no unsafe).
 //!
-//! Usage:
-//!     cargo run --bin `resource_monitor` --release
-//!
-//! Output is JSON to stdout for CI consumption.
+//! Run with `cargo run --bin resource_monitor --release`; prints JSON to stdout.
 
 #![allow(
     missing_docs,
@@ -25,10 +22,6 @@ use std::time::Duration;
 
 use eggfetch_core::{Client, HttpVersionPolicy};
 use futures_util::StreamExt;
-
-// ---------------------------------------------------------------------------
-// RSS measurement (cross-platform, no unsafe)
-// ---------------------------------------------------------------------------
 
 /// Current process RSS in bytes, or None if unavailable.
 fn current_rss_bytes() -> Option<u64> {
@@ -84,10 +77,6 @@ fn rss_mb(bytes: u64) -> f64 {
 fn delta_rss(peak: u64, baseline: u64) -> i64 {
     peak as i64 - baseline as i64
 }
-
-// ---------------------------------------------------------------------------
-// Minimal HTTP server (blocking, single-purpose)
-// ---------------------------------------------------------------------------
 
 struct ResourceServer {
     port: u16,
@@ -187,10 +176,6 @@ impl ResourceServer {
         let _ = stream.write_all(body);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Workloads
-// ---------------------------------------------------------------------------
 
 struct WorkloadResult {
     name: String,
@@ -332,10 +317,6 @@ fn workload_concurrent_streaming(_url: &str, size: usize) -> (String, u64) {
     server.shutdown();
     ("concurrent_streaming".to_string(), peak)
 }
-
-// ---------------------------------------------------------------------------
-// Main
-// ---------------------------------------------------------------------------
 
 /// Maximum allowed delta RSS (peak - baseline) in bytes for any single workload.
 /// Set generously to avoid noisy failures on CI runners, but strict enough to

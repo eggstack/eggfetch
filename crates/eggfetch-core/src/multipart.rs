@@ -1,21 +1,4 @@
-//! Multipart form-data request body support.
-//!
-//! Provides a streaming multipart encoder that produces `multipart/form-data`
-//! request bodies without buffering the entire payload in memory.
-//!
-//! # Example
-//!
-//! ```no_run
-//! use eggfetch_core::multipart::Multipart;
-//!
-//! # async fn example() -> eggfetch_core::Result<()> {
-//! let body = Multipart::new()
-//!     .text("field", "value")?
-//!     .bytes("file", "test.txt", "text/plain", bytes::Bytes::from("hello"))?
-//!     .into_body();
-//! # Ok(())
-//! # }
-//! ```
+//! Streaming multipart/form-data request body encoding.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
@@ -32,10 +15,6 @@ use crate::headers::Headers;
 /// unavailable.
 static FALLBACK_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-// ---------------------------------------------------------------------------
-// Boundary
-// ---------------------------------------------------------------------------
-
 const BOUNDARY_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
 
 /// A validated multipart boundary string.
@@ -43,14 +22,7 @@ const BOUNDARY_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv
 pub struct Boundary(String);
 
 impl Boundary {
-    /// Generate a random boundary.
-    ///
-    /// Falls back to a time- and counter-seeded value if the system RNG
-    /// fails, so multipart construction never aborts the process.
-    // The fallback seed mixes the low 64 bits of a u128 nanosecond
-    // timestamp into a u64 state and truncates hashed bytes to u8; both
-    // truncations are intentional for this non-cryptographic degradation
-    // path (uniqueness within this process is what boundary safety needs).
+    /// Generate a random boundary, with a time- and counter-seeded fallback.
     #[allow(
         clippy::cast_possible_truncation,
         reason = "the degraded fallback truncates the nanosecond timestamp and the hashed bytes on purpose; it is a non-cryptographic path where uniqueness within the process is the only requirement"
@@ -59,16 +31,9 @@ impl Boundary {
     pub fn random() -> Self {
         let mut bytes = [0u8; 50];
         if getrandom::getrandom(&mut bytes).is_err() {
-            // Degraded mode: derive pseudo-random bytes from the current
-            // time plus a process-wide counter. Uniqueness within this
-            // process is preserved, which is what boundary safety needs.
-            // This path is guessable (not cryptographic); multipart
-            // construction prefers hard failure over abort, so the fallback
-            // is kept but signalled when tracing is available.
+            // This fallback is predictable; tracing reports the RNG failure.
             #[cfg(feature = "tracing")]
             tracing::warn!("eggfetch: getrandom failed; using degraded multipart boundary");
-            // Mask to the low 64 bits first so the `as u64` is an explicit
-            // truncation of high bits, portable to wider-than-64-bit targets.
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| (d.as_nanos() & u128::from(u64::MAX)) as u64);
@@ -87,8 +52,6 @@ impl Boundary {
             *byte = BOUNDARY_CHARS[usize::from(*byte % 64)];
         }
 
-        // BOUNDARY_CHARS are ASCII, so mapping through `char::from` is
-        // lossless and cannot fail.
         Self(bytes.iter().map(|&byte| char::from(byte)).collect())
     }
 
@@ -130,10 +93,6 @@ impl std::fmt::Display for Boundary {
     }
 }
 
-// ---------------------------------------------------------------------------
-// PartBody
-// ---------------------------------------------------------------------------
-
 /// Body of a multipart part.
 pub enum PartBody {
     /// Fixed-size byte body.
@@ -150,8 +109,7 @@ pub enum PartBody {
 impl std::fmt::Debug for PartBody {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // Render only the length: part bytes are file contents, which
-            // must not appear in logs or panic messages.
+            // Part bytes may contain secrets; expose only their length.
             Self::Bytes(b) => f.debug_tuple("Bytes").field(&b.len()).finish(),
             Self::Stream { length, .. } => f
                 .debug_struct("Stream")
@@ -162,11 +120,7 @@ impl std::fmt::Debug for PartBody {
 }
 
 impl PartBody {
-    /// Returns the known length of this body, if available.
-    ///
-    /// Returns `None` when the length does not fit in a `u64` (only
-    /// possible on wider-than-64-bit targets); callers treat unknown
-    /// length as unframed rather than truncated.
+    /// Returns the known body length, or `None` if unavailable or unrepresentable.
     #[must_use]
     pub fn len(&self) -> Option<u64> {
         match self {
@@ -193,10 +147,6 @@ impl Default for PartBody {
         Self::Bytes(Bytes::new())
     }
 }
-
-// ---------------------------------------------------------------------------
-// Part
-// ---------------------------------------------------------------------------
 
 /// A single part in a multipart body.
 pub struct Part {
@@ -263,9 +213,7 @@ impl Part {
             .try_into()
             .map_err(|_| Error::InvalidHeaderValue("invalid multipart part header value".into()))?;
         let hv: HeaderValue = v;
-        // Keep the raw bytes: `HeaderValue` admits obs-text
-        // (0x80..=0xFF), so converting with `to_str()` would
-        // silently blank legitimate non-ASCII values.
+        // Preserve obs-text bytes; `to_str()` rejects them.
         self.headers.insert_raw(n, hv);
         Ok(self)
     }
@@ -284,9 +232,7 @@ impl Part {
         if let Ok(n) = name.try_into() {
             if let Ok(v) = value.try_into() {
                 let hv: HeaderValue = v;
-                // Keep the raw bytes: `HeaderValue` admits obs-text
-                // (0x80..=0xFF), so converting with `to_str()` would
-                // silently blank legitimate non-ASCII values.
+                // Preserve obs-text bytes; `to_str()` rejects them.
                 self.headers.insert_raw(n, hv);
             }
         }
@@ -324,24 +270,10 @@ impl Part {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Multipart
-// ---------------------------------------------------------------------------
-
-/// A multipart/form-data request body.
+/// A multipart/form-data request body with buffered or streaming encoding.
 ///
-/// Builds the multipart body and provides encoding via [`into_body`] or
-/// [`encoder`].
-///
-/// Before encoding, the boundary is checked against buffered part bodies
-/// and regenerated on collision. Streamed parts cannot be checked because
-/// their bytes are not yet available: callers must ensure streamed content
-/// does not contain the boundary, or pin a known-safe boundary with
-/// [`with_boundary`](Multipart::with_boundary) after pre-validating. A
-/// stream containing the boundary sequence will corrupt framing on the wire.
-///
-/// [`into_body`]: Multipart::into_body
-/// [`encoder`]: Multipart::encoder
+/// Buffered parts are checked for boundary collisions; callers must ensure
+/// streamed parts do not contain the boundary sequence.
 pub struct Multipart {
     boundary: Boundary,
     parts: Vec<Part>,
@@ -436,16 +368,11 @@ impl Multipart {
         Ok(self)
     }
 
-    /// Add a file part from a stream.
-    ///
-    /// Streamed content is not scanned for boundary collisions (bytes are
-    /// not yet available); the caller must ensure the stream cannot emit
-    /// the boundary sequence, or pre-validate and pin one via
-    /// [`with_boundary`](Multipart::with_boundary).
+    /// Add a file part from a stream; ensure it cannot emit the boundary.
     ///
     /// # Errors
     ///
-    /// Returns an error if the name or filename contains invalid characters.
+    /// Returns an error if the name or filename is invalid.
     pub fn stream(
         mut self,
         name: &str,
@@ -485,11 +412,8 @@ impl Multipart {
         self.parts.iter().all(|p| !p.body.is_stream())
     }
 
-    /// Calculate the total Content-Length, if all parts have known lengths.
-    ///
-    /// Uses checked arithmetic to prevent overflow. Lengths that do not
-    /// fit in a `u64` (only possible on wider-than-64-bit targets) yield
-    /// `None` rather than a truncated length.
+    /// Calculate total `Content-Length`, or return `None` if any length is unknown.
+    /// Checked arithmetic returns `None` on overflow.
     #[must_use]
     pub fn content_length(&self) -> Option<u64> {
         let mut total: u64 = 0;
@@ -506,16 +430,10 @@ impl Multipart {
         Some(total)
     }
 
-    /// Convert into a [`RequestBody`].
+    /// Convert into a buffered or streaming [`RequestBody`].
     ///
-    /// If all parts are byte-backed, returns a buffered `RequestBody::Bytes`.
-    /// Otherwise, returns a streaming `RequestBody::Stream`.
-    ///
-    /// Before encoding, checks that the boundary does not accidentally appear
-    /// within any buffered part body. If a collision is detected, the boundary
-    /// is regenerated. Streamed parts cannot be checked: callers must ensure
-    /// streamed part bytes do not contain the boundary, or a
-    /// server-misparsable request may result.
+    /// Regenerates the boundary on collisions in buffered parts. Streamed
+    /// parts are not scanned and must not contain the boundary.
     #[must_use]
     pub fn into_body(mut self) -> RequestBody {
         if !self.ensure_no_boundary_collision() {
@@ -544,19 +462,13 @@ impl Multipart {
             let len = self.content_length();
             RequestBody::Stream {
                 stream: Box::pin(MultipartEncoder::new(self)),
-                // A length beyond `usize::MAX` cannot be represented as a
-                // framing hint; report an unknown length rather than a
-                // truncated (wrong) one.
+                // Do not truncate a length that cannot fit in `usize`.
                 length: len.and_then(|l| usize::try_from(l).ok()),
             }
         }
     }
 
-    /// Create a streaming encoder for this multipart body.
-    ///
-    /// Before encoding, checks that the boundary does not accidentally appear
-    /// within any buffered part body. If a collision is detected, the boundary
-    /// is regenerated. Streamed parts cannot be checked.
+    /// Create a streaming encoder, regenerating boundaries on buffered collisions.
     #[must_use]
     pub fn encoder(mut self) -> MultipartEncoder {
         if !self.ensure_no_boundary_collision() {
@@ -567,19 +479,8 @@ impl Multipart {
         MultipartEncoder::new(self)
     }
 
-    /// Check that the boundary does not appear within any buffered part body.
-    ///
-    /// If a collision is detected, the boundary is regenerated (up to 10
-    /// attempts).
-    ///
-    /// Streamed part content is not checked because it is not yet
-    /// available; this remains a documented limitation.
-    ///
-    /// Part names and filenames are deliberately not scanned: they are
-    /// always emitted inside quoted `Content-Disposition` parameter
-    /// values, and quote/CR/LF characters are rejected during
-    /// validation, so they can never form the `--boundary` + CRLF
-    /// delimiter sequence that would confuse a parser.
+    /// Regenerate the boundary if it appears in a buffered part body.
+    /// Streamed content cannot be checked; names and filenames are validated.
     fn ensure_no_boundary_collision(&mut self) -> bool {
         const MAX_ATTEMPTS: usize = 10;
         for _ in 0..MAX_ATTEMPTS {
@@ -601,10 +502,6 @@ impl Multipart {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Validation helpers
-// ---------------------------------------------------------------------------
-
 fn validate_field_name(name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(Error::RequestBuild(
@@ -612,9 +509,7 @@ fn validate_field_name(name: &str) -> Result<()> {
         ));
     }
     for ch in name.chars() {
-        // `"` would terminate the quoted-string; C0 controls (including
-        // CR/LF/NUL) are not valid qdtext per RFC 9110 §5.6.4 and break
-        // strict Content-Disposition parsers.
+        // Reject characters that break quoted-string parsing (RFC 9110 §5.6.4).
         if ch == '"' || ch.is_control() {
             return Err(Error::RequestBuild(format!(
                 "multipart field name contains invalid character: {ch:?}"
@@ -631,7 +526,6 @@ fn validate_filename(filename: &str) -> Result<()> {
         ));
     }
     for ch in filename.chars() {
-        // Same quoted-string rules as `validate_field_name`.
         if ch == '"' || ch.is_control() {
             return Err(Error::RequestBuild(format!(
                 "multipart filename contains invalid character: {ch:?}"
@@ -640,10 +534,6 @@ fn validate_filename(filename: &str) -> Result<()> {
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Header generation
-// ---------------------------------------------------------------------------
 
 /// Escape a value for inclusion inside a quoted-string per RFC 9110
 /// §5.6.2.2 (`\` and `"` are quoted-pair escapes).
@@ -680,19 +570,13 @@ fn format_part_header(boundary: &str, part: &Part) -> Vec<u8> {
     for (name, value) in part.headers.iter() {
         out.extend_from_slice(name.as_str().as_bytes());
         out.extend_from_slice(b": ");
-        // Values were stored losslessly from the original bytes and may
-        // carry valid HTTP/1.1 obs-text; emit them raw rather than
-        // replacing them with an empty string.
+        // Preserve obs-text bytes instead of replacing them with an empty string.
         out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(b"\r\n");
     out
 }
-
-// ---------------------------------------------------------------------------
-// Streaming encoder
-// ---------------------------------------------------------------------------
 
 /// Encoder state.
 #[derive(Debug)]
@@ -863,10 +747,6 @@ impl Stream for MultipartEncoder {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -918,9 +798,7 @@ mod tests {
 
     #[test]
     fn boundary_substring_in_part_name_does_not_trigger_regeneration() {
-        // Names live inside quoted Content-Disposition values and cannot
-        // contain CR/LF, so a substring match with the boundary is not a
-        // framing hazard and the explicit boundary must be preserved.
+        // A boundary substring in a validated quoted name is not a delimiter.
         let seed = Boundary::try_new("b").unwrap();
         let mp = Multipart::with_boundary(seed)
             .text("name-with-b-inside", "v")
@@ -929,9 +807,6 @@ mod tests {
         match body {
             RequestBody::Bytes(data) => {
                 let text = std::str::from_utf8(&data).unwrap();
-                // The explicit boundary is preserved as the framing
-                // delimiter; it also appears inside the quoted name,
-                // which is harmless.
                 assert!(text.starts_with("--b\r\n"));
                 assert!(text.contains("\r\n--b--\r\n"));
             }
@@ -1090,9 +965,7 @@ mod tests {
 
     #[test]
     fn backslash_escaped_in_quoted_strings() {
-        // `\` is a quoted-pair escape inside `filename="..."`; without
-        // escaping, strict parsers decode `path\to\file.txt` as
-        // `pathtofile.txt`.
+        // Escape backslashes for quoted-string parsers.
         let mp = Multipart::with_boundary(Boundary::try_new("b").unwrap())
             .bytes("f", r"path\to\file.txt", "text/plain", Bytes::new())
             .unwrap();
@@ -1111,7 +984,6 @@ mod tests {
 
     #[test]
     fn bytes_input_various_sizes() {
-        // Zero-byte part.
         let mp = Multipart::with_boundary(Boundary::try_new("b").unwrap())
             .bytes(
                 "empty",
@@ -1129,7 +1001,6 @@ mod tests {
             _ => panic!("expected bytes body"),
         }
 
-        // Large part (10 KB).
         let large_data = Bytes::from(vec![0xAB; 10_240]);
         let mp = Multipart::with_boundary(Boundary::try_new("b").unwrap())
             .bytes("big", "big.bin", "application/octet-stream", large_data)
@@ -1147,7 +1018,6 @@ mod tests {
     async fn stream_drop_releases_resources() {
         use futures_util::stream;
 
-        // Create a stream that tracks whether it was dropped.
         let dropped = Arc::new(AtomicBool::new(false));
         let d = dropped.clone();
         let tracked = stream::once(async move {
@@ -1166,12 +1036,10 @@ mod tests {
             .unwrap();
 
         let mut encoder = mp.encoder();
-        // Consume all output.
         while let Some(chunk) = encoder.next().await {
             drop(chunk);
         }
 
-        // After consuming, the stream should have been dropped.
         assert!(
             dropped.load(Ordering::SeqCst),
             "stream should be dropped after encoder completes"
@@ -1207,9 +1075,7 @@ mod tests {
 
     #[test]
     fn custom_part_header_preserves_non_ascii_value() {
-        // `HeaderValue` admits obs-text, so a non-ASCII value must be
-        // emitted verbatim rather than silently blanked by a
-        // failed `to_str()` conversion.
+        // Preserve obs-text instead of blanking it on failed UTF-8 conversion.
         let part =
             Part::new("field", PartBody::Bytes(Bytes::from("data"))).header("X-Note", "café");
         let mp = Multipart::with_boundary(Boundary::try_new("b").unwrap())
@@ -1227,8 +1093,7 @@ mod tests {
 
     #[test]
     fn custom_part_header_obs_text_value_is_never_blanked() {
-        // Raw obs-text bytes must be retained by the part header store; a
-        // failed UTF-8 conversion must never collapse them to "".
+        // Preserve raw obs-text in the part header.
         let part = Part::new("field", PartBody::Bytes(Bytes::from("data")))
             .header("X-Note", HeaderValue::from_bytes(&[0x80]).unwrap());
         let mp = Multipart::with_boundary(Boundary::try_new("b").unwrap())
@@ -1261,9 +1126,7 @@ mod tests {
 
     #[test]
     fn part_field_name_rejects_control_characters() {
-        // C0 controls (beyond the previously rejected CR/LF) would be
-        // emitted raw into the quoted-string of Content-Disposition,
-        // which strict RFC 9110 parsers reject.
+        // Reject controls that strict Content-Disposition parsers disallow (RFC 9110).
         assert!(Multipart::new().text("nul\x00field", "v").is_err());
         assert!(Multipart::new().text("tab\tfield", "v").is_err());
         assert!(Multipart::new().text("del\x7ffield", "v").is_err());

@@ -8,21 +8,11 @@ use bytes::Bytes;
 
 use crate::{Client, Error, NativeRequestOptions, NativeResponseBody};
 
-/// A Tower service adapter for eggfetch's native frame-preserving HTTP path.
+/// Tower adapter for the native frame-preserving HTTP path.
 ///
-/// This service delegates every request to [`Client::execute_http_body`]. It
-/// is always ready to accept a request; origin-aware logical pool admission,
-/// physical connection admission, and transport backpressure happen in the
-/// future returned by [`tower_service::Service::call`]. Consequently,
-/// Tower's readiness-based load-shedding layers do not observe eggfetch pool
-/// saturation. Wrap this service in caller-owned Tower layers when a separate
-/// global concurrency or load-shed policy is needed.
-///
-/// The native path does not apply eggfetch's high-level redirects, logical
-/// retries, cookies, authentication, decompression, or decoded-body limits.
-/// Request extensions are not guaranteed to be forwarded to Hyper; middleware
-/// may use them before the request reaches this service, but they are not an
-/// eggfetch transport contract.
+/// It is always ready; pool admission occurs in [`tower_service::Service::call`].
+/// High-level policies are not applied, and request extensions are not
+/// guaranteed to reach Hyper.
 #[derive(Clone, Debug)]
 pub struct NativeHttpService {
     client: Client,
@@ -50,10 +40,7 @@ impl NativeHttpService {
 impl Client {
     /// Create a Tower service for the native frame-preserving HTTP path.
     ///
-    /// The returned service is configured with [`NativeRequestOptions::default`].
-    /// Use [`NativeHttpService::with_options`] to configure service-instance
-    /// defaults, or call [`Client::execute_http_body`] directly for options
-    /// that vary by request.
+    /// Uses default options; configure defaults with [`NativeHttpService::with_options`].
     #[must_use]
     pub fn native_service(&self) -> NativeHttpService {
         NativeHttpService::new(self.clone())

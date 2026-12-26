@@ -146,10 +146,8 @@ fn engine_diagnostics_reach_stderr_when_the_feature_is_on() {
 #[test]
 #[cfg(not(feature = "tracing"))]
 fn engine_diagnostics_are_silent_without_the_feature() {
-    // The other half of the same fixture: without the feature there is no
-    // subscriber, so the drop is silent — but the request still succeeds.
-    // The two tests together show the feature is what makes the diagnostic
-    // observable.
+    // Without the feature there is no subscriber: the drop is silent while
+    // the request still succeeds.
     let server = CorruptHeaderServer::start();
     let url = server.url();
 

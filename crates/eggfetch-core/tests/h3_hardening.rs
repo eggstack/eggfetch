@@ -25,16 +25,6 @@
 #![cfg(feature = "http3")]
 
 //! HTTP/3 lifecycle and policy hardening tests.
-//!
-//! Covers the plan `plans/http3-lifecycle-and-policy-hardening.md` at the
-//! public client level using deterministic local fixtures (loopback QUIC
-//! servers, UDP blackholes). No public internet is used.
-//!
-//! Cache boundedness itself is pinned by unit tests in
-//! `src/transport/http3.rs` (which can inspect the crate-private cache);
-//! these integration tests pin the behavioral consequences: phase-correct
-//! timeouts, pool-permit compliance, concurrent-init sharing, eviction and
-//! reconnect, cancellation safety, and resource stabilization.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -46,11 +36,6 @@ use futures_util::StreamExt;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::sync::watch;
 
-// ---------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------
-
-/// Minimal local QUIC+H3 server. Serves `behavior` on every request.
 struct QuicTestServer {
     addr: SocketAddr,
     shutdown: watch::Sender<bool>,
@@ -58,9 +43,7 @@ struct QuicTestServer {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ServerBehavior {
-    /// Respond 200 with `body` immediately.
     Immediate(usize),
-    /// Send response headers, then stall before any body bytes.
     StallBody,
 }
 
@@ -127,8 +110,7 @@ impl QuicTestServer {
                                     if stream.send_response(resp).await.is_err() {
                                         break;
                                     }
-                                    // Stall before any body bytes so the
-                                    // client's read timeout fires.
+                                    // Stall after headers to exercise the response read timeout.
                                     tokio::time::sleep(Duration::from_secs(30)).await;
                                     let _ = stream.send_data(body).await;
                                     let _ = stream.finish().await;
@@ -165,8 +147,6 @@ impl Drop for QuicTestServer {
     }
 }
 
-/// UDP blackhole: bound but never answered, so QUIC handshakes stall until
-/// the caller's timeout fires. Deterministic without public internet.
 struct Blackhole {
     _socket: std::net::UdpSocket,
     addr: SocketAddr,
@@ -217,10 +197,6 @@ fn timeout_phase(err: &Error) -> Option<TimeoutPhase> {
         _ => None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Timeout phase correctness
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_connect_timeout_phase_when_connect_tighter_than_total() {
@@ -297,10 +273,6 @@ async fn h3_read_timeout_fires_on_stalled_body() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Concurrency: shared init and pool permits
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_concurrent_init_shares_one_attempt() {
     let server = QuicTestServer::start(b"shared".to_vec()).await;
@@ -347,7 +319,6 @@ async fn h3_pool_permits_gate_concurrent_streams() {
     for h in handles {
         h.await.expect("task join");
     }
-    // No permit leak: a follow-up request still acquires immediately.
     let mut resp = client
         .get(&url)
         .unwrap()
@@ -356,10 +327,6 @@ async fn h3_pool_permits_gate_concurrent_streams() {
         .expect("post-burst request");
     assert_eq!(resp.text().await.expect("body"), "permit");
 }
-
-// ---------------------------------------------------------------------------
-// Failure, eviction, reconnect, and resource stabilization
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_failed_origin_does_not_poison_client() {
@@ -384,7 +351,6 @@ async fn h3_failed_origin_does_not_poison_client() {
         ),
         "failed origin must report connect taxonomy, got {err:?}"
     );
-    // The client stays usable; the failed origin did not trap it.
     let mut resp = client
         .get(&server.url())
         .unwrap()
@@ -403,8 +369,6 @@ async fn h3_distinct_origins_do_not_accumulate_failure_state() {
             .total(Duration::from_secs(10))
             .build(),
     );
-    // Sequential requests to many distinct dead origins (distinct ports).
-    // Each fails under its connect budget; none may trap the client.
     for _ in 0..10 {
         let hole = Blackhole::bind();
         let err = client
@@ -463,13 +427,11 @@ async fn h3_partial_response_drop_keeps_connection_usable() {
         .send()
         .await
         .expect("send");
-    // Consume one chunk, then drop without draining.
     let mut stream = resp.bytes_stream().expect("stream");
     let first = stream.next().await.expect("first chunk").expect("chunk ok");
     assert!(!first.is_empty());
     drop(stream);
     drop(resp);
-    // The connection and pool slot recover; the next request is unaffected.
     let mut resp2 = client
         .get(&server.url())
         .unwrap()
@@ -488,9 +450,7 @@ async fn h3_client_drop_releases_origins() {
         let client = h3_client();
         let mut resp = client.get(&url).unwrap().send().await.expect("send");
         assert_eq!(resp.text().await.expect("body"), "drop");
-        // `client` drops here with a cached origin.
     }
-    // A fresh client reconnects cleanly to the same origin.
     let client = h3_client();
     let mut resp = client.get(&url).unwrap().send().await.expect("send");
     assert_eq!(resp.text().await.expect("body"), "drop");
@@ -526,8 +486,6 @@ async fn h3_cancellation_while_streaming_body_aborts() {
     let server = QuicTestServer::start(b"ok".to_vec()).await;
     let client = h3_client();
     let pending = client.get(&server.url()).unwrap().send();
-    // Cancel a healthy request mid-flight as well; it must resolve (either
-    // way) instead of hanging the test runtime.
     let outcome = tokio::time::timeout(Duration::from_secs(15), pending).await;
     assert!(
         outcome.is_ok(),

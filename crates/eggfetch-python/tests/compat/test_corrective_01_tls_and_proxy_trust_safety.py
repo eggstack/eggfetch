@@ -1,12 +1,9 @@
-"""Tests for HTTPX parity corrective 01 — TLS translation and proxy trust safety.
+"""TLS translation and proxy trust safety.
 
-Covers the plan's "Required differential tests" sections for
-SSLContext classification, registry fingerprinting, proxy trust-domain
-isolation, and proxy-header redaction.
-
-The tests in this file exercise the deterministic representability
-matrix and the construction fingerprint mechanism that detects
-post-construction mutation of helper-created SSLContexts.
+Covers SSLContext classification, registry fingerprinting, proxy trust-domain
+isolation, and proxy-header redaction, including deterministic representability
+and the construction fingerprint that detects post-construction mutation of
+helper-created SSLContexts.
 """
 
 from __future__ import annotations
@@ -28,25 +25,19 @@ from eggfetch.compat.httpx import (
 )
 
 
-# ── Deterministic representability matrix ─────────────────────────────
 
 
 class TestRepresentabilityMatrix:
-    """The plan's representability matrix.
+    """Representability matrix tests.
 
-    These tests pin the determinism rules and ensure the
-    classifier never falls back to a CA-count or
-    approximate-similarity heuristic.
+    Pin the determinism rules and ensure the classifier never falls back
+    to a CA-count or approximate-similarity heuristic.
     """
 
     def test_ca_count_heuristic_removed(self):
         """A custom CA set whose count matches the system trust is
-        translated as actual custom anchors, never as default trust.
-
-        Previously the code compared the loaded CA count against
-        the default certifi bundle (with a 20% tolerance) and
-        silently treated similar-cardinality stores as
-        ``verify=True``.  The corrective removes that heuristic.
+        translated as actual custom anchors, never as default trust;
+        trust is decided by anchor content, not by CA count.
         """
         from eggfetch.compat.httpx._ssl_context import (
             context_to_eggfetch_kwargs,
@@ -91,10 +82,9 @@ class TestRepresentabilityMatrix:
             snap = snapshot_context(ctx)
             assert len(snap.ca_certs_der) == default_count
 
-            # The heuristic would have classified this as
-            # ``verify=True`` because the count matches.  With
-            # the corrective, the actual DER bytes are passed
-            # through.
+            # A CA-count heuristic would classify this as ``verify=True``
+            # (same count as the system store); the actual DER bytes are
+            # passed through instead.
             kwargs = context_to_eggfetch_kwargs(ctx)
             assert kwargs.get("verify") is not True, (
                 "CA-count heuristic still active: a custom CA set "
@@ -205,7 +195,6 @@ class TestRepresentabilityMatrix:
             )
 
 
-# ── Construction fingerprint ─────────────────────────────────────────
 
 
 class TestConstructionFingerprint:
@@ -225,10 +214,8 @@ class TestConstructionFingerprint:
         meta = _eggfetch_ssl_registry.get(ctx)
         assert meta is not None
         kwargs = context_to_eggfetch_kwargs(ctx)
-        # Unmodified helper contexts that used the system trust
-        # are reconstructed as default-trust (``verify=True`` is
-        # the implicit default; ``verify=True`` is omitted from
-        # the kwargs to match HTTPX's behavior).
+        # Unmodified helper contexts using system trust reconstruct as
+        # default trust; ``verify=True`` is omitted to match HTTPX behavior.
         assert kwargs.get("verify", True) is True
         assert kwargs.get("cert") is None
 
@@ -286,13 +273,9 @@ class TestConstructionFingerprint:
             _eggfetch_ssl_registry,
         )
 
-        # ``create_ssl_context()`` already floors at TLSv1_2, so
-        # writing TLSv1_2 again leaves the context byte-for-byte
-        # identical.  The fingerprint hashes live public state, so a
-        # no-op write is unobservable by construction and asserting
-        # otherwise would demand something no value-based fingerprint
-        # can provide.  Raise the floor instead so the mutation is
-        # real and the detection claim is meaningful.
+        # ``create_ssl_context()`` already floors at TLSv1_2, so writing
+        # TLSv1_2 again is unobservable to the value-based fingerprint. Raise
+        # the floor to make the mutation real.
         ctx = create_ssl_context()
         assert ctx.minimum_version != ssl.TLSVersion.TLSv1_3
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -344,16 +327,12 @@ class TestConstructionFingerprint:
         assert kwargs.get("verify") is False
 
     def test_external_mtls_context_without_provenance_rejected(self):
-        """An external context with client cert state but no
-        helper-recorded ``cert_path`` cannot be safely exported;
-        translation must classify from the live state and not
-        silently downgrade to no client auth.
+        """An external context with client cert state but no ``cert_path``
+        cannot be safely exported, so translation classifies from live state
+        and does not silently claim client auth.
 
-        The live snapshot has no public API to inspect the loaded
-        client cert in Python 3.12; therefore translation
-        faithfully reports the context as having no recorded
-        client identity, and mTLS-required servers observe the
-        absence of a client cert.
+        Python 3.12 exposes no public API to inspect the loaded client cert;
+        mTLS-required servers observe the absence of a client cert.
         """
         from eggfetch.compat.httpx._ssl_context import (
             context_to_eggfetch_kwargs,
@@ -369,11 +348,10 @@ class TestConstructionFingerprint:
         assert "cert" not in kwargs
 
 
-# ── CERT_REQUIRED + check_hostname=False ──────────────────────────────
 
 
 class TestCertRequiredWithoutHostname:
-    """The plan's "CERT_REQUIRED + check_hostname=False" rule.
+    """The "CERT_REQUIRED + check_hostname=False" rule.
 
     Cert validation without hostname verification is a narrow
     representable case; eggfetch maps it to native
@@ -396,20 +374,15 @@ class TestCertRequiredWithoutHostname:
         assert "verify" in kwargs
 
 
-# ── Debug redaction ───────────────────────────────────────────────────
 
 
 class TestProxyHeaderRedaction:
     """Proxy header values must not appear in diagnostic output.
 
-    Diagnostic redaction is two-fold:
-    - The core ``Headers`` type (``eggfetch.Headers``) redacts
-      ``authorization``, ``proxy-authorization``, ``cookie``, and
-      ``set-cookie`` values in its ``repr``/``__str__`` while
-      leaving ``iter``/``get`` non-redacted for protocol use.
-    - The compatibility ``Proxy`` class redacts the same set of
-      names in its ``repr``/``__str__`` because that surface is
-      diagnostic, not protocol.
+    The core ``Headers`` type redacts ``authorization``,
+    ``proxy-authorization``, ``cookie``, and ``set-cookie`` in repr/str while
+    ``iter``/``get`` stay non-redacted for protocol use; the compat ``Proxy``
+    class redacts the same names in its diagnostic repr/str.
     """
 
     def test_proxy_repr_redacts_sensitive_values(self):

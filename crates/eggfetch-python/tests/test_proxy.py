@@ -5,9 +5,6 @@ import pytest
 import eggfetch
 
 
-# ---------------------------------------------------------------------------
-# Proxy parameter accepted by Client constructor
-# ---------------------------------------------------------------------------
 
 
 class TestClientProxyParam:
@@ -36,9 +33,6 @@ class TestClientProxyParam:
             eggfetch.Client(proxy=["http://proxy.example:8080"])
 
 
-# ---------------------------------------------------------------------------
-# Proxy parameter accepted by request methods
-# ---------------------------------------------------------------------------
 
 
 class TestRequestMethodProxyParam:
@@ -108,9 +102,6 @@ class TestRequestMethodProxyParam:
                 client.options("http://127.0.0.1:1", proxy="http://proxy.example:8080")
 
 
-# ---------------------------------------------------------------------------
-# Proxy parameter accepted by module-level functions
-# ---------------------------------------------------------------------------
 
 
 class TestModuleLevelProxyParam:
@@ -159,9 +150,6 @@ class TestModuleLevelProxyParam:
             eggfetch.request("GET", "http://127.0.0.1:1", proxy="http://proxy.example:8080")
 
 
-# ---------------------------------------------------------------------------
-# Invalid proxy URL raises appropriate error
-# ---------------------------------------------------------------------------
 
 
 class TestInvalidProxyUrl:
@@ -204,9 +192,6 @@ class TestInvalidProxyUrl:
                 client.get("http://example.com", proxy="not-a-url")
 
 
-# ---------------------------------------------------------------------------
-# proxy=False disables proxy
-# ---------------------------------------------------------------------------
 
 
 class TestProxyDisable:
@@ -229,9 +214,6 @@ class TestProxyDisable:
                 client.get("http://127.0.0.1:1", proxy=False)
 
 
-# ---------------------------------------------------------------------------
-# Proxy exceptions hierarchy
-# ---------------------------------------------------------------------------
 
 
 class TestProxyExceptionHierarchy:
@@ -251,9 +233,6 @@ class TestProxyExceptionHierarchy:
         assert issubclass(eggfetch.ProxyAuthError, eggfetch.RequestError)
 
 
-# ---------------------------------------------------------------------------
-# Proxy type validation
-# ---------------------------------------------------------------------------
 
 
 class TestProxyTypeValidation:

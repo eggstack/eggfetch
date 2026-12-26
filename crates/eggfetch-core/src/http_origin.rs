@@ -1,20 +1,6 @@
-//! Native transport origin derived from `http::Uri`.
-//!
-//! The low-level native API receives a caller-owned `http::Request<B>` with
-//! an `http::Uri`. It must not serialize that URI and reparse it as
-//! `url::Url` merely to recover scheme, host and port. This module supplies
-//! the small canonical transport facts the engine needs: scheme (HTTP/HTTPS
-//! only), host, and effective port.
-//!
-//! The native caller owns construction of the `http::Uri`. If a Unicode
-//! hostname cannot be represented by the `http` crate's URI type, the caller
-//! must provide an appropriate ASCII/punycode URI. No IDNA transformation is
-//! performed here.
-//!
-//! The module also owns the one effective-port rule: a caller-supplied
-//! destination must use the effective port of the logical origin it belongs
-//! to. Every place that checks that rule uses the helpers below, so the
-//! comparison and the per-subject diagnostics cannot drift apart.
+//! Canonical HTTP(S) origin handling for native `http::Uri` and high-level URLs.
+//! Native callers supply ASCII/punycode hosts; this module does no IDNA conversion.
+//! Caller-supplied destinations must use their logical origin's effective port.
 
 use std::net::SocketAddr;
 
@@ -57,13 +43,7 @@ impl HttpScheme {
     }
 }
 
-/// Canonical native origin: scheme + host + effective port.
-///
-/// Path, query and fragment never participate in origin identity. The host
-/// is stored ASCII-lowercased so `EXAMPLE.COM` and `example.com` share a
-/// pool slot, matching the high-level `url::Url` normalization for ASCII
-/// DNS names. No IDNA/punycode conversion is performed: the caller-supplied
-/// `http::Uri` authority is authoritative.
+/// Canonical origin identity: scheme, lowercased host, and effective port.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct HttpOrigin {
     scheme: HttpScheme,
@@ -119,17 +99,7 @@ impl HttpOrigin {
                 "native request URI must use http or https and include an authority".into(),
             ));
         }
-        // `Uri::host` for IPv6 authorities returns the bracketed form
-        // (`[::1]`); strip one bracket pair for canonical storage.
-        //
-        // The high-level `url::Url` form keeps the brackets (`Url::host_str`
-        // returns `[::1]`), so the native and high-level pool keys for the
-        // same IPv6 endpoint differ by those brackets. That divergence is
-        // recorded rather than papered over: changing it would alter pool
-        // keying, which is out of scope for the origin normalization.
-        //
-        // DNS names are ASCII-lowercased for canonical identity; no IDNA
-        // transformation is performed.
+        // `Uri::host` brackets IPv6 literals; strip the brackets for storage.
         let canonical_host = if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
             host[1..host.len() - 1].to_ascii_lowercase()
         } else {
@@ -141,12 +111,8 @@ impl HttpOrigin {
             ));
         }
 
-        // Reject a malformed explicit port (non-numeric or out of range).
-        // `http::Uri` silently drops an invalid port (`port()` and
-        // `port_u16()` both return `None` for `:notaport`/`:99999`), which
-        // would weaken validation relative to `url::Url::parse`. Detect an
-        // explicit port via the raw authority so such URIs fail closed
-        // instead of falling back to the scheme default.
+        // `Uri` may discard malformed explicit ports; inspect authority to reject them.
+        // Otherwise an invalid port could silently fall back to the scheme default.
         let has_explicit_port = if authority_str.starts_with('[') {
             match authority_str.find(']') {
                 Some(end) => authority_str[end + 1..].starts_with(':'),
@@ -195,10 +161,6 @@ impl HttpOrigin {
             return None;
         }
         let port = url.port_or_known_default()?;
-        // `url::Url::host_str` keeps the IPv6 brackets (`[::1]`), unlike
-        // `Uri::host` handling in `from_uri`; lowercase for canonical
-        // identity. The two constructors therefore disagree on the IPv6 host
-        // form; see the note in `from_uri`.
         Some(Self {
             scheme,
             host: host.to_ascii_lowercase(),
@@ -235,21 +197,32 @@ impl HttpOrigin {
     /// forms share one key.
     #[must_use]
     pub(crate) fn origin_string(&self) -> String {
-        format!("{}://{}:{}", self.scheme.as_str(), self.host, self.port)
+        format_origin(self.scheme.as_str(), &self.host, self.port)
     }
 }
 
 impl std::fmt::Display for HttpOrigin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}://{}:{}", self.scheme.as_str(), self.host, self.port)
+        f.write_str(&self.origin_string())
     }
 }
 
-/// Subject of an effective-port validation.
-///
-/// A caller-supplied destination must use the effective port of the logical
-/// origin it belongs to. The three subjects differ in the diagnostic they
-/// produce and in the error kind they use, but they share one comparison.
+/// Format `scheme://host:port` as an origin or route-cache key.
+pub(crate) fn format_origin(scheme: &str, host: &str, port: u16) -> String {
+    format!("{scheme}://{host}:{port}")
+}
+
+/// Origin string for a URL, falling back to full text for invalid components.
+#[cfg(feature = "proxy")]
+pub(crate) fn url_origin_string(url: &url::Url) -> String {
+    match (url.host_str(), url.port_or_known_default()) {
+        (Some(host), Some(port)) => format_origin(url.scheme(), host, port),
+        // Fail closed: never pool distinct invalid origins under a shared ""/0 key.
+        _ => url.as_str().to_owned(),
+    }
+}
+
+/// Validation context used to select an effective-port error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EffectivePortSubject {
     /// A caller-supplied resolved destination for the request's own origin.
@@ -268,15 +241,7 @@ pub(crate) enum EffectivePortSubject {
 }
 
 impl EffectivePortSubject {
-    /// The error produced when the logical URL is not a usable HTTP(S) URL.
-    ///
-    /// Two rules reach this diagnostic: the effective-port check, which
-    /// needs the URL's known port, and the route-key construction, which
-    /// needs a canonical HTTP(S) origin. The proxy-peer subject never
-    /// reaches this path: it resolves its expected port from the proxy URL,
-    /// which reports its own diagnostic (`proxy scheme ... has no known
-    /// default port`) before the comparison runs. The arm is kept so the
-    /// subject set stays exhaustive.
+    /// Return the error for a subject whose URL is not usable HTTP(S).
     pub(crate) fn requires_http_url(self) -> Error {
         match self {
             Self::ResolvedDestination => Error::InvalidResolvedTarget(
@@ -307,12 +272,10 @@ impl EffectivePortSubject {
     }
 }
 
-/// Validate that every supplied address uses the origin's effective port.
+/// Validate that supplied addresses use the expected port.
 ///
 /// # Errors
-///
-/// Returns the subject's port-mismatch error when any supplied address uses a
-/// port other than `expected_port`.
+/// Returns the subject-specific error if an address uses another port.
 pub(crate) fn validate_effective_port(
     subject: EffectivePortSubject,
     addresses: &[SocketAddr],
@@ -327,16 +290,10 @@ pub(crate) fn validate_effective_port(
     Ok(())
 }
 
-/// Validate that every supplied address uses the request URL's effective port.
-///
-/// The effective port is the URL's explicit port, or the scheme's default
-/// when the URL carries none.
+/// Validate that supplied addresses use the URL's effective port.
 ///
 /// # Errors
-///
-/// Returns the subject's known-port error when the URL has no effective port,
-/// or the subject's port-mismatch error when a supplied address uses a
-/// different port.
+/// Returns the subject-specific error for an unknown or mismatched port.
 #[cfg(feature = "high-level-url")]
 pub(crate) fn validate_url_effective_port(
     subject: EffectivePortSubject,
@@ -419,8 +376,6 @@ mod tests {
 
     #[test]
     fn missing_authority_rejected() {
-        // `http:/only-path` either fails URI parsing or carries no
-        // authority; both are rejections.
         match "http:/only-path".parse::<http::Uri>() {
             Err(_) => {}
             Ok(uri) => {
@@ -464,8 +419,6 @@ mod tests {
 
     #[test]
     fn empty_host_rejected() {
-        // `http:///path` either fails URI parsing or yields no usable host;
-        // both are rejections and must never become a pool origin.
         match "http:///path".parse::<http::Uri>() {
             Err(_) => {}
             Ok(uri) => {
@@ -480,8 +433,6 @@ mod tests {
 
     #[test]
     fn malformed_port_rejected() {
-        // Malformed ports either fail URI parsing or parse but are rejected
-        // by `from_uri` (no silent fallback to the scheme default).
         for candidate in ["http://example.com:notaport/", "http://example.com:99999/"] {
             match candidate.parse::<http::Uri>() {
                 Err(_) => {}

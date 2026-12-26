@@ -13,9 +13,6 @@ from eggfetch.compat.httpx._mock import MockTransport, _build_response
 from eggfetch.compat.httpx._exceptions import RequestError
 
 
-# ---------------------------------------------------------------------------
-# Async context manager
-# ---------------------------------------------------------------------------
 
 
 class TestAsyncContextManager:
@@ -37,9 +34,6 @@ class TestAsyncContextManager:
             assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Sync handler with AsyncClient
-# ---------------------------------------------------------------------------
 
 
 class TestSyncHandlerAsyncClient:
@@ -56,9 +50,6 @@ class TestSyncHandlerAsyncClient:
             assert resp.text == "sync-ok"
 
 
-# ---------------------------------------------------------------------------
-# Async handler with AsyncClient
-# ---------------------------------------------------------------------------
 
 
 class TestAsyncHandlerAsyncClient:
@@ -75,9 +66,6 @@ class TestAsyncHandlerAsyncClient:
             assert resp.text == "async-ok"
 
 
-# ---------------------------------------------------------------------------
-# Sync client rejects async handler
-# ---------------------------------------------------------------------------
 
 
 class TestSyncClientRejectsAsyncHandler:
@@ -92,9 +80,6 @@ class TestSyncClientRejectsAsyncHandler:
                 client.get("http://test/")
 
 
-# ---------------------------------------------------------------------------
-# Closed client detection
-# ---------------------------------------------------------------------------
 
 
 class TestClosedClientDetection:
@@ -116,9 +101,6 @@ class TestClosedClientDetection:
             client.send(req)
 
 
-# ---------------------------------------------------------------------------
-# Event loop detection (sync path)
-# ---------------------------------------------------------------------------
 
 
 class TestEventLoopDetection:
@@ -133,9 +115,6 @@ class TestEventLoopDetection:
             assert resp.text == "standalone"
 
 
-# ---------------------------------------------------------------------------
-# send() type validation
-# ---------------------------------------------------------------------------
 
 
 class TestSendTypeValidation:
@@ -153,9 +132,6 @@ class TestSendTypeValidation:
                 await client.send("not-a-request")  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
-# Asyncio leaked task detection
-# ---------------------------------------------------------------------------
 
 
 class TestAsyncioLeakedTaskDetection:
@@ -218,9 +194,6 @@ class TestAsyncioLeakedTaskDetection:
         assert len(new_tasks) == 0, f"Leaked tasks: {new_tasks}"
 
 
-# ---------------------------------------------------------------------------
-# Event loop blocking verification
-# ---------------------------------------------------------------------------
 
 
 class TestEventLoopNonBlocking:
@@ -265,9 +238,6 @@ class TestEventLoopNonBlocking:
             assert resp.text == "in-loop"
 
 
-# ---------------------------------------------------------------------------
-# Client extensions parameter
-# ---------------------------------------------------------------------------
 
 
 class TestClientExtensions:

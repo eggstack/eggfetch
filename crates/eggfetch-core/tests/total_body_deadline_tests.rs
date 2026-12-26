@@ -1,6 +1,3 @@
-// This target exercises the redirect-following client builder, which the lean profile compiles out.
-// It therefore requires `redirects` and compiles to an empty
-// test binary under a profile that omits them.
 #![allow(
     missing_docs,
     dead_code,
@@ -10,18 +7,7 @@
     clippy::expect_used
 )]
 #![cfg(feature = "redirects")]
-//! Total-deadline response-body lifecycle regressions.
-//!
-//! Planning baseline `60a6e2b3` was red for these cases: response headers
-//! arrived before `Timeout.total` but body completion exceeded it, and the
-//! body incorrectly finished (or waited beyond total) instead of reporting
-//! `TimeoutPhase::Total`.
-//!
-//! Covers: immediate-headers/body-total, post-first-chunk stall with no
-//! read timeout, continuous trickle within read but past total, delayed
-//! first poll, read-vs-total precedence, buffered/streaming/text/raw/decoded
-//! modes, trailers, pool-lease release, redirect remaining-budget, and the
-//! native frame-preserving surface.
+//! Total-deadline response-body lifecycle tests.
 
 mod test_server;
 
@@ -67,8 +53,6 @@ fn assert_read(err: &Error) {
     );
 }
 
-// --- G1: immediate headers, body exceeds total (bytes) ---
-
 #[tokio::test]
 async fn total_body_deadline_bytes_reports_total() {
     let mut server = TestServer::start(&TestServerConfig {
@@ -88,8 +72,6 @@ async fn total_body_deadline_bytes_reports_total() {
     assert_total(&err);
     server.shutdown();
 }
-
-// --- G1: post-first-chunk stall with no read timeout ---
 
 #[tokio::test]
 async fn total_body_deadline_stall_without_read_reports_total() {
@@ -111,8 +93,6 @@ async fn total_body_deadline_stall_without_read_reports_total() {
     assert_total(&err);
     server.shutdown();
 }
-
-// --- G1: continuous trickle within read but past total ---
 
 #[tokio::test]
 async fn total_body_deadline_trickle_within_read_still_reports_total() {
@@ -141,8 +121,6 @@ async fn total_body_deadline_trickle_within_read_still_reports_total() {
     server.shutdown();
 }
 
-// --- G1: no total configured -> streaming unchanged ---
-
 #[tokio::test]
 async fn no_total_streaming_body_completes() {
     let mut server = TestServer::start(&TestServerConfig {
@@ -164,8 +142,6 @@ async fn no_total_streaming_body_completes() {
     server.shutdown();
 }
 
-// --- G2: delayed first poll after total ---
-
 #[tokio::test]
 async fn delayed_first_poll_after_total_reports_total() {
     let mut server = TestServer::start(&TestServerConfig {
@@ -179,9 +155,7 @@ async fn delayed_first_poll_after_total_reports_total() {
         .send()
         .await
         .expect("headers before total");
-    // Wait until the original total deadline has passed without polling.
     tokio::time::sleep(Duration::from_millis(400)).await;
-    // The ready inner body must not extend the request.
     let err = resp.bytes().await.unwrap_err();
     assert_total(&err);
     server.shutdown();
@@ -204,12 +178,9 @@ async fn delayed_first_stream_poll_after_total_reports_total() {
     let mut stream = resp.bytes_stream().unwrap();
     let err = stream.next().await.unwrap().unwrap_err();
     assert_total(&err);
-    // Fused: repeated polling does not repeatedly emit errors.
     assert!(stream.next().await.is_none());
     server.shutdown();
 }
-
-// --- G3: read-vs-total precedence ---
 
 #[tokio::test]
 async fn shorter_read_wins_over_total() {
@@ -256,8 +227,6 @@ async fn shorter_total_wins_over_read() {
     assert_total(&err);
     server.shutdown();
 }
-
-// --- G4: consumption modes share semantics ---
 
 #[tokio::test]
 async fn total_applies_to_bytes_stream_mode() {
@@ -313,11 +282,7 @@ async fn total_applies_to_json_mode() {
     server.shutdown();
 }
 
-// Compressed raw + decoded paths (all-features): headers arrive, body
-// stalls past total. Stall-before-body is used because mid-body gzip
-// trickling surfaces decoder errors before the outer absolute deadline in
-// the current async-compression pipeline; stall proves the single outer
-// total mechanism covers both raw and decoded final streams.
+// Stalling compressed bodies tests the outer deadline without decoder errors.
 
 #[cfg(all(
     feature = "compression-gzip",
@@ -420,8 +385,6 @@ mod compressed {
     }
 }
 
-// --- G5: trailers cannot outlive total ---
-
 #[tokio::test]
 async fn trailer_arrival_delayed_past_total_reports_total() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -450,14 +413,8 @@ async fn trailer_arrival_delayed_past_total_reports_total() {
     );
 }
 
-// --- G6: total-timeout releases the logical pool lease ---
-
 #[tokio::test]
 async fn total_timeout_releases_pool_lease() {
-    // Slow trickle body: ~700ms total. First body has a 250ms total and
-    // must fail with Total, releasing its permit while a second same-origin
-    // request waits on the pool (max 1). Without Total-on-body, the first
-    // stream would hold the permit indefinitely and the second would stall.
     let mut server = TestServer::start(&TestServerConfig {
         chunked: true,
         response_body: Some(b"0123456789ABCDEFGHIJ".to_vec()),
@@ -475,15 +432,11 @@ async fn total_timeout_releases_pool_lease() {
 
     let mut first = client.get(&url).unwrap().send().await.unwrap();
     let mut first_stream = first.bytes_stream().unwrap();
-    // First chunk arrives quickly.
     let _ = first_stream.next().await.unwrap().unwrap();
 
-    // Second request starts while the first body is still streaming; it
-    // must block on the pool until the first body's Total releases it.
     let client2 = client.clone();
     let url2 = url.clone();
     let second = tokio::spawn(async move {
-        // Generous total so the slow body can complete once admitted.
         client2
             .get(&url2)
             .unwrap()
@@ -495,7 +448,6 @@ async fn total_timeout_releases_pool_lease() {
             .await
     });
 
-    // Drive the first body to its Total terminal state.
     let mut saw_total = false;
     while let Some(item) = first_stream.next().await {
         if let Err(e) = item {
@@ -507,7 +459,6 @@ async fn total_timeout_releases_pool_lease() {
     assert!(saw_total, "first body must hit Total");
     drop(first);
 
-    // The waiting second request must now be admitted and succeed.
     let mut second_resp = tokio::time::timeout(Duration::from_secs(5), second)
         .await
         .expect("second request admitted after Total lease release")
@@ -517,21 +468,11 @@ async fn total_timeout_releases_pool_lease() {
     server.shutdown();
 }
 
-// --- E1: redirect aggregate deadline ---
-
 #[tokio::test]
 async fn redirect_final_body_uses_remaining_original_budget() {
-    // Discrimination window: a fresh total after final headers would need
-    // the full `total` again, while the correct remaining budget resolves
-    // much sooner. The external timeout sits between those two deadlines.
-    //
-    // total = 1500ms, first hop ~= 1000ms, remaining ~= 500ms,
-    // discrimination = 900ms, fresh restarted total = 1500ms after headers.
     let total = Duration::from_millis(1500);
     let discrimination = Duration::from_millis(900);
 
-    // Final origin: headers immediately, then stall well beyond both the
-    // remaining budget and a freshly restarted total.
     let final_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let final_addr = final_listener.local_addr().unwrap();
     let final_url = format!("http://{final_addr}/");
@@ -544,14 +485,11 @@ async fn redirect_final_body_uses_remaining_original_budget() {
                 .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
                 .await;
             let _ = socket.flush().await;
-            // Stall past both the remaining budget (~500ms) and a fresh
-            // total (1500ms) so only the deadline decides the outcome.
             tokio::time::sleep(Duration::from_millis(3000)).await;
             let _ = socket.write_all(b"0\r\n\r\n").await;
         }
     });
 
-    // First hop consumes most of the total via header delay, then redirects.
     let mut first_server = TestServer::start(&TestServerConfig {
         response_delay_ms: 1000,
         redirect: Some((302, final_url.clone())),
@@ -573,12 +511,8 @@ async fn redirect_final_body_uses_remaining_original_budget() {
         .send()
         .await
         .expect("redirect reaches final headers before original total");
-    // Final URL reached; body must still respect the original deadline.
     assert_eq!(resp.url().as_str(), final_url.as_str());
 
-    // After final headers, the body must fail with Total inside the
-    // discrimination window. A restarted fresh total would still be pending
-    // here, surfacing as the outer test timeout instead of Total.
     let body_start = Instant::now();
     let outcome = tokio::time::timeout(discrimination, resp.bytes()).await;
     let body_elapsed = body_start.elapsed();
@@ -600,8 +534,6 @@ async fn redirect_final_body_uses_remaining_original_budget() {
     first_server.shutdown();
 }
 
-// --- Body-size controls remain authoritative (Part F) ---
-
 #[tokio::test]
 async fn unknown_length_chunked_body_respects_decoded_limit() {
     let mut server = TestServer::start(&TestServerConfig {
@@ -616,8 +548,6 @@ async fn unknown_length_chunked_body_respects_decoded_limit() {
     assert_eq!(err.kind(), "decoded_body_too_large");
     server.shutdown();
 }
-
-// --- G7: native frame-preserving surface ---
 
 mod native {
     use super::*;
@@ -659,7 +589,6 @@ mod native {
             .await
             .expect("headers before total");
         let mut body = Box::pin(response.into_body());
-        // First DATA frame may arrive before total; terminal stall must be Total.
         let mut saw_total = false;
         while let Some(frame) =
             futures_util::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await
@@ -727,7 +656,6 @@ mod native {
             .await
             .unwrap();
         let mut body = Box::pin(response.into_body());
-        // Drain the ready "ab" frame, then the stall must be Read.
         let first = futures_util::future::poll_fn(|cx| body.as_mut().poll_frame(cx))
             .await
             .unwrap()
@@ -778,9 +706,6 @@ mod native {
         tokio::spawn(async move {
             for _ in 0..2 {
                 if let Ok((mut socket, _)) = listener.accept().await {
-                    // Handle each connection concurrently so the second
-                    // same-origin request is served promptly while the first
-                    // timed-out body value is still alive.
                     tokio::spawn(async move {
                         let mut buf = [0u8; 1024];
                         let _ = socket.read(&mut buf).await;
@@ -794,17 +719,12 @@ mod native {
                             return;
                         }
                         let _ = socket.flush().await;
-                        // Stall past the first body's total deadline; the
-                        // second connection serves the same shape promptly
-                        // enough for the generous outer admission timeout.
                         tokio::time::sleep(Duration::from_millis(800)).await;
                         let _ = socket.write_all(b"cd").await;
                     });
                 }
             }
         });
-        // Simpler deterministic lease proof: first body times out, second
-        // same-origin request proceeds after the lease is released.
         let slow_url = format!("http://{addr}/slow");
         let client = Client::builder().max_in_flight_requests(1).build();
         let request = http::Request::get(&slow_url)
@@ -840,8 +760,7 @@ mod native {
         }
         assert!(saw_total, "first native body must hit Total");
 
-        // Keep `body` alive here: timeout terminalization itself must have
-        // released the logical permit, not ordinary `Drop`.
+        // Timeout must release the permit while the response body remains alive.
         let request2 = http::Request::get(&slow_url)
             .body(http_body_util::Empty::<Bytes>::new())
             .unwrap();
@@ -854,7 +773,6 @@ mod native {
         .expect("second request should reach response headers");
         assert_eq!(response.status(), http::StatusCode::OK);
 
-        // Only now may the first timed-out body be dropped.
         drop(body);
     }
 }

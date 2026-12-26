@@ -1,30 +1,8 @@
-//! HTTP/2 forbidden header handling.
-//!
-//! Per RFC 9113, Section 8.2.2, certain HTTP/1.1 connection-specific headers
-//! are forbidden in HTTP/2 requests. This module provides utilities to strip
-//! those headers before sending.
-//!
-//! # Forbidden headers
-//!
-//! The following headers MUST NOT be used in HTTP/2:
-//!
-//! - `Connection`
-//! - `Keep-Alive`
-//! - `Proxy-Connection`
-//! - `Transfer-Encoding` (HTTP/2 uses DATA frames with content-length instead)
-//! - `Upgrade`
-//! - `TE` (only `trailers` is permitted as a value)
-//!
-//! Stripping these headers unconditionally is safe because they are
-//! hop-by-hop headers that should never be forwarded end-to-end anyway.
-//! Hyper's HTTP/2 transport would reject them if present.
+//! Removes HTTP/2-forbidden headers from requests (RFC 9113 §8.2.2).
 
 use crate::headers::Headers;
 
-/// Headers that are forbidden in HTTP/2 requests.
-///
-/// Per RFC 9113, Section 8.2.2, these connection-specific headers must
-/// not be used in HTTP/2 messages.
+/// Connection-specific headers forbidden by HTTP/2.
 const H2_FORBIDDEN_HEADERS: &[&str] = &[
     "connection",
     "keep-alive",
@@ -33,20 +11,12 @@ const H2_FORBIDDEN_HEADERS: &[&str] = &[
     "upgrade",
 ];
 
-/// Strip HTTP/2-forbidden headers from the given headers.
-///
-/// This removes `Connection`, `Keep-Alive`, `Proxy-Connection`,
-/// `Transfer-Encoding`, and `Upgrade` unconditionally. The `TE` header
-/// is special-cased: only the value `trailers` is permitted in HTTP/2,
-/// so if `TE` contains any other value, it is removed.
-///
-/// This is a no-op if no forbidden headers are present.
+/// Remove forbidden headers, retaining `TE` only when its value is `trailers`.
 pub(crate) fn strip_h2_forbidden_headers(headers: &mut Headers) {
     for name in H2_FORBIDDEN_HEADERS {
         headers.remove(name);
     }
 
-    // TE is special: only "trailers" is allowed in HTTP/2.
     if let Some(te_value) = headers.get("te") {
         let te_str = te_value.to_str().unwrap_or("");
         let allowed = te_str

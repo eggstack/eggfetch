@@ -4,11 +4,11 @@ use pyo3::prelude::*;
 
 /// Which rule set a client applies when it interprets proxy configuration.
 ///
-/// The native `eggfetch` surface uses eggfetch's own rules.  The HTTPX
-/// compatibility facades reproduce HTTPX 0.28.1's rules and therefore opt
-/// into [`ProxyEnvSemantics::Httpx`] explicitly; the native default is
-/// [`ProxyEnvSemantics::Native`] so that native users never inherit
-/// compat-only semantics (ADR-0009 rule 5).
+/// The native `eggfetch` surface uses eggfetch's own rules. The HTTPX
+/// compatibility facades reproduce HTTPX 0.28.1's rules and opt into
+/// [`ProxyEnvSemantics::Httpx`] explicitly; the default is
+/// [`ProxyEnvSemantics::Native`] so native users never inherit compat-only
+/// semantics.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum ProxyEnvSemantics {
     /// eggfetch's native rules: `NoProxy::parse` for environment `NO_PROXY`,
@@ -160,16 +160,10 @@ pub(crate) fn normalize_httpx_proxy_url(url: &str) -> String {
 
 /// Parse a Python `proxy` argument into a `ProxyOverride`.
 ///
-/// Accepts:
-/// - Omitted or `None` → `ProxyOverride::Inherit`
-/// - `False` → `ProxyOverride::Disable`
-/// - A string URL → `ProxyOverride::Override(url_string)`
-/// - A Proxy object → extracts URL (with embedded auth) and returns `ProxyOverride::Override(url_string)`
-/// - Anything else → `Err`
-///
-/// The returned URL is unmodified.  Scheme-specific normalization (the
-/// HTTPX `socks5` → `socks5h` rewrite) is applied later by
-/// [`apply_proxy_semantics`], once the client's selected semantics are known.
+/// `None`/omitted inherits, `False` disables, a string URL overrides, and a
+/// `Proxy` object contributes its URL (with embedded auth); anything else is
+/// an error. The URL is returned unmodified; the HTTPX `socks5` → `socks5h`
+/// rewrite happens later in [`apply_proxy_semantics`].
 pub fn parse_proxy(proxy: Option<&Bound<'_, PyAny>>) -> PyResult<ProxyOverride> {
     match proxy {
         None => Ok(ProxyOverride::Inherit),

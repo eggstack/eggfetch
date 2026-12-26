@@ -1,41 +1,14 @@
 #!/usr/bin/env python3
 """Run a downstream package's tests in an isolated virtual environment.
 
-Creates a temporary venv, installs the eggfetch wheel AND the controlled
-replacement httpx wheel, installs the target package, and runs its tests
-with network disabled. Verifies shim identity at multiple points.
-
-Usage:
-    run_isolated_downstream.py --package <name> --artifact-manifest <manifest.json> \
-        [--candidate-identity <identity.json>] [--timeout <seconds>] [--keep-env]
-
-The package name must exist in compat/downstream/manifest.toml.
-The artifact-manifest must list both the eggfetch wheel and the httpx
-controlled replacement wheel with verified SHA-256 hashes.
-
-Exit codes:
-    0 — tests passed or package not found (graceful skip)
-    1 — tests failed
-    2 — argument or manifest error
-    3 — structured diagnostic (see diagnostic_code in result JSON)
-
-Diagnostic codes:
-    E001 unknown-package          Package not found in downstream manifest
-    E002 empty-selection          Package selection filter yielded no matches
-    E003 missing-test-command     Required package has no test-command
-    E004 import-only-required     Required package has import-only test-command
-    E005 source-hash-missing      Package has no source-hash in manifest
-    E006 source-hash-mismatch     Downloaded source hash does not match manifest
-    E007 upstream-httpx-detected  Upstream httpx found instead of shim
-    E008 shim-identity-mismatch   httpx does not resolve to eggfetch shim
-    E009 pip-check-failure        pip check found dependency conflicts
-    E010 zero-tests              Zero tests collected for required package
-    E011 skipped-required         Required suite was skipped
-    E012 xfailed-required         Required suite was xfailed (expected failures)
-    E013 below-min-count         Collected/passed below manifest minimum
-    E014 malformed-result        Runner produced unparseable output
-    E015 identity-mismatch       Candidate identity does not match
-    E016 artifact-mismatch       Artifact hash mismatch
+Creates a temp venv, installs the eggfetch and controlled-replacement httpx
+wheels plus the target package, and runs tests with network disabled while
+verifying shim identity. The package must exist in compat/downstream/manifest.toml
+and the artifact manifest must list both wheels with verified SHA-256 hashes.
+Usage: run_isolated_downstream.py --package NAME --artifact-manifest FILE
+    [--candidate-identity FILE] [--timeout SECONDS] [--keep-env]
+Exit codes: 0 passed or graceful skip, 1 tests failed, 2 argument/manifest
+error, 3 structured diagnostic (`diagnostic_code` in result JSON).
 """
 
 from __future__ import annotations
@@ -391,15 +364,10 @@ def parse_pytest_counts(output: str) -> dict:
 def run_tests(venv_dir: Path, pkg: dict, timeout: int) -> subprocess.CompletedProcess:
     """Run the package's test command from the manifest.
 
-    The manifest test-command is ALWAYS used when present. We never fall back
-    to pytest --pyargs when a command is specified.
-
-    Commands are executed through the shell to preserve shell quoting (e.g.
-    ``python -c 'import foo; print(foo.__version__)'``).
-
-    pytest commands are redirected to the isolated venv's python -m pytest
-    to avoid using the outer workflow's pytest binary. The cwd is set to the
-    repo root so relative test file paths resolve correctly.
+    Always uses the manifest test-command when present (never falls back to
+    ``pytest --pyargs``). Commands run through the shell to preserve quoting;
+    pytest uses the outer binary with the isolated site-packages on
+    ``PYTHONPATH``, cwd ``/tmp``, and ``--rootdir=/tmp``.
     """
     test_command = pkg.get("test-command", "")
     if not test_command:
@@ -408,12 +376,9 @@ def run_tests(venv_dir: Path, pkg: dict, timeout: int) -> subprocess.CompletedPr
         normalized = pkg["name"].replace("-", "_")
         test_command = f"{python_bin} -c \"import {normalized}; print(f'{normalized} OK')\""
 
-    # For pytest commands, add --tb=short for structured output
-    # Remove --co/--collect-only (we want to actually run tests, not just collect)
-    # Use the outer venv's pytest via PATH, NOT the isolated venv's python.
-    # The isolated venv's site-packages is set in PYTHONPATH so imports resolve there.
-    # --rootdir=/tmp prevents pytest from adding the source tree to sys.path,
-    # which would shadow the installed eggfetch wheel with the source eggfetch/.
+    # The outer venv's pytest runs via PATH with the isolated site-packages on
+    # PYTHONPATH; --rootdir=/tmp and cwd=/tmp keep the source tree from
+    # shadowing the installed eggfetch wheel.
     if "pytest" in test_command:
         test_command = test_command.replace(" --co", "").replace(" --collect-only", "")
         # Add --tb=short but do NOT add -q (it suppresses the summary line
@@ -689,11 +654,8 @@ def main() -> int:
             _emit_result(result, args.output)
             return 3
 
-        # --- Step 6: Install the downstream package ---
-        # Use --no-deps to prevent pip from replacing the controlled httpx
-        # wheel. The downstream package's httpx version constraint may not
-        # match the controlled replacement (0.28.1), causing pip to install
-        # the real httpx from PyPI.
+        # Install without dependencies so pip cannot replace the controlled
+        # httpx wheel with real httpx from PyPI when version constraints differ.
         downstream_deps = [d for d in pkg.get("optional-dependencies", []) if d != "httpx"]
         downstream_spec = pkg.get("source-locator") or pkg["name"]
         downstream_install = pip_install_no_deps(
@@ -707,18 +669,14 @@ def main() -> int:
             _emit_result(result, args.output)
             return 1
 
-        # --- Step 6b: Install declared helper dependencies ---
-        # The downstream package itself is installed without dependencies so
-        # pip cannot replace the controlled HTTPX wheel. Install the remaining
-        # declared helpers normally; in particular, pydantic must resolve its
-        # matching pydantic-core pair.
+        # Install declared helpers normally (pydantic needs its matching
+        # pydantic-core pair); the package itself stays dependency-free so the
+        # controlled HTTPX wheel is preserved.
         if downstream_deps:
             pip_install(venv_dir, downstream_deps, args.timeout)
 
-        # --- Step 6c: Install safe transitive deps ---
-        # The --no-deps install above skips all transitive dependencies.
-        # Install safe ones (excluding httpx) so the downstream package can
-        # import its own dependencies. Use --no-deps to avoid pulling httpx.
+        # Install allowlisted transitive dependencies without deps so the
+        # downstream package can import its own imports without pulling httpx.
         safe_transitive = []
         for dep_name in ["httpcore", "anyio", "sniffio", "idna", "certifi",
                          "h11", "h2", "pydantic", "typing-extensions",

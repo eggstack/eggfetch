@@ -1,6 +1,3 @@
-// This target exercises the retry policy and the redirect-following client builder, which the lean profile compiles out.
-// It therefore requires `logical-retry` and `redirects` and compiles to an empty
-// test binary under a profile that omits them.
 #![allow(
     missing_docs,
     dead_code,
@@ -25,9 +22,7 @@
     clippy::map_unwrap_or
 )]
 #![cfg(all(feature = "logical-retry", feature = "redirects"))]
-//! Integration tests for retry + redirect+auth subsystems.
-//!
-//! These tests use tokio's async TCP utilities.
+//! Retry and redirect integration tests.
 
 use std::error::Error as StdError;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,10 +34,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 
-// ---------------------------------------------------------------------------
-// Helper: start a mock HTTP server
-// ---------------------------------------------------------------------------
-
 struct MockServer {
     port: u16,
     shutdown: watch::Sender<bool>,
@@ -50,8 +41,6 @@ struct MockServer {
 }
 
 impl MockServer {
-    /// Start a server that returns 503 for the first `fail_count` requests,
-    /// then 200 for subsequent requests.
     async fn start(fail_count: usize) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -118,9 +107,6 @@ impl MockServer {
         }
     }
 
-    /// Start a server that redirects on `/redirect` to `/final`.
-    /// `/final` returns 503 for the first `fail_count` requests to `/final`,
-    /// then 200.
     async fn start_redirect_then_fail(fail_count: usize) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -206,28 +192,7 @@ impl MockServer {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Deterministic dropped-connection fixture
-// ---------------------------------------------------------------------------
-
-/// A loopback server that reads one request and then closes the connection
-/// without writing a single response byte.
-///
-/// This makes a *mid-request* transport failure deterministic: the client has
-/// already written the request when the socket goes away, so Hyper reports
-/// `IncompleteMessage`.
-///
-/// It deliberately replaces the earlier stale-idle fixture, which closed a
-/// pooled idle connection and asserted that the client had *not* yet observed
-/// the FIN. Whether Hyper classifies that situation as `is_canceled`
-/// (retryable) or `IncompleteMessage` (not retryable) depends on scheduling,
-/// so those tests failed intermittently under load — on unmodified `main` as
-/// well as here. A canceled error cannot be forced from the server side: when
-/// the pool does observe the close it quietly opens a new connection, and when
-/// it does not the resulting failure is a mid-request one. These tests
-/// therefore pin the contract eggfetch owns — non-retryable transport failures
-/// surface and are never retried, with or without a policy — instead of
-/// Hyper's internal classification.
+// Closing after reading the request makes the transport failure deterministic.
 struct DroppedConnectionServer {
     port: u16,
     request_count: Arc<AtomicUsize>,
@@ -257,9 +222,7 @@ impl DroppedConnectionServer {
                             if read_http_request(&mut reader).await.is_some() {
                                 counter.fetch_add(1, Ordering::SeqCst);
                             }
-                            // Close without writing a response: dropping the
-                            // write half sends the FIN the client observes
-                            // mid-response.
+                            // Dropping the write half sends FIN after the request is read.
                             drop(write_half);
                         });
                     }
@@ -323,10 +286,6 @@ async fn read_http_request(reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf
     Some(())
 }
 
-// ---------------------------------------------------------------------------
-// Retry + redirect integration
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn retry_across_redirect_chain() {
     let server = MockServer::start_redirect_then_fail(2).await;
@@ -342,7 +301,6 @@ async fn retry_across_redirect_chain() {
     let url = format!("{}/redirect", server.url());
     let resp = client.get(&url).unwrap().send().await.unwrap();
     assert_eq!(resp.status(), 200);
-    // 2 redirects failed (503) + 1 succeeded = 3 requests to /final
     assert_eq!(server.request_count.load(Ordering::SeqCst), 3);
     server.shutdown();
 }
@@ -381,9 +339,7 @@ async fn retry_respects_total_timeout() {
     let _ = client.get(&url).unwrap().send().await;
     let elapsed = start.elapsed();
 
-    // Should have been cut short by the elapsed budget
     assert!(elapsed < Duration::from_secs(2));
-    // Made some attempts but not all 50
     let count = server.request_count.load(Ordering::SeqCst);
     assert!(count >= 2, "expected at least 2 attempts, got {count}");
     assert!(count < 50, "expected fewer than 50 attempts, got {count}");
@@ -392,9 +348,6 @@ async fn retry_respects_total_timeout() {
 
 #[tokio::test]
 async fn retry_total_deadline_caps_across_attempts() {
-    // Every response is a delayed retryable 503. The original total
-    // deadline of 250ms must cap the whole retry sequence; restarting
-    // the full `total` per attempt would spend ~1s across 10 attempts.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -461,10 +414,8 @@ async fn retry_stream_body_sends_once() {
 
     let client = Client::builder().retry(policy).build();
     let url = format!("{}/", server.url());
-    // Stream body with retry configured: sends once without retry
     let resp = client.post(&url).unwrap().body(body).send().await.unwrap();
     assert_eq!(resp.status(), 503);
-    // Only 1 request — no retries for stream bodies
     assert_eq!(server.request_count.load(Ordering::SeqCst), 1);
     server.shutdown();
 }
@@ -488,9 +439,7 @@ async fn dropped_connection_mid_request_surfaces_as_a_transport_error() {
 
 #[tokio::test]
 async fn dropped_connection_mid_request_is_not_retried_by_a_policy() {
-    // A mid-request failure may already have reached the server, so it is
-    // never replayed: is_error_retryable excludes it and a configured policy
-    // must not mask it.
+    // Mid-request transport failures must not be replayed.
     let mut server = DroppedConnectionServer::start().await;
     let policy = RetryPolicy::builder()
         .max_attempts(3)
@@ -528,10 +477,7 @@ async fn dropped_connection_mid_request_is_not_retried_for_a_one_shot_body() {
 
 #[tokio::test]
 async fn retry_honors_retry_after_over_backoff() {
-    // First response is a retryable 503 carrying `Retry-After: 1`.
-    // With respect_retry_after enabled, the server-directed delay must
-    // take precedence over the configured backoff (whose initial delay
-    // alone would exceed the whole-test bound below).
+    // Verify that Retry-After overrides the configured retry backoff.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let request_count = Arc::new(AtomicUsize::new(0));
@@ -603,11 +549,7 @@ async fn retry_honors_retry_after_over_backoff() {
 
 #[tokio::test]
 async fn retry_final_body_uses_remaining_original_budget() {
-    // Explicit logical-retry -> successful headers -> slow final body must
-    // observe the remaining original `Timeout.total`, not a fresh total.
-    //
-    // total = 1500ms, attempt 1 consumes ~800ms then 503, backoff ~50ms,
-    // remaining ~= 650ms, discrimination = 1000ms, fresh = 1500ms.
+    // The final response body must use the original total deadline.
     let total = Duration::from_millis(1500);
     let discrimination = Duration::from_millis(1000);
 
@@ -634,7 +576,6 @@ async fn retry_final_body_uses_remaining_original_budget() {
                 }
                 let count = rc.fetch_add(1, Ordering::SeqCst);
                 if count == 0 {
-                    // Material attempt-1 cost before the retryable failure.
                     tokio::time::sleep(Duration::from_millis(800)).await;
                     stream
                         .write_all(
@@ -643,9 +584,6 @@ async fn retry_final_body_uses_remaining_original_budget() {
                         .await
                         .ok();
                 } else {
-                    // Successful final headers immediately, then stall the
-                    // body well beyond both the remaining budget and a fresh
-                    // total so only the deadline decides the outcome.
                     stream
                         .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
                         .await
@@ -684,8 +622,6 @@ async fn retry_final_body_uses_remaining_original_budget() {
     );
     assert_eq!(resp.status(), 200);
 
-    // Final body must fail with Total inside the discrimination window. A
-    // fresh total after retry would still be pending here.
     let body_start = std::time::Instant::now();
     let outcome = tokio::time::timeout(discrimination, resp.bytes()).await;
     let body_elapsed = body_start.elapsed();

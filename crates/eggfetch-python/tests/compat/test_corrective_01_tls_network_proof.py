@@ -1,16 +1,8 @@
-"""Network proof tests for HTTPX parity corrective 01.
+"""Network proof tests for TLS context translation.
 
-These tests exercise live TLS handshakes to confirm:
-- Translation determinism: identical cardinalities but different
-  contents produce different network behavior.
-- Fingerprint mutation: live changes to a helper-created context
-  are honored, not silently masked by stale metadata.
-- mTLS provenance: external client certs without helper path
-  provenance are not silently downgraded.
-- Proxy trust-domain isolation: the proxy endpoint TLS does not
-  inherit the origin TLS state (or vice versa).
-- Proxy-header redaction: sentinel secrets never reach the
-  network or appear in error messages.
+Exercises live TLS handshakes to confirm translation determinism, fingerprint
+mutation handling, mTLS provenance, proxy trust-domain isolation, and
+proxy-header redaction (sentinel secrets never reach the network or errors).
 """
 
 from __future__ import annotations
@@ -51,15 +43,12 @@ from native_fixtures import (
 )
 
 
-# ── Translation determinism over the wire ─────────────────────────────
 
 
 class TestTranslationDeterminismOverTheWire:
     """Two CA stores with identical cardinalities but different
-    contents must produce different network behavior.
-
-    The corrective removes the CA-count heuristic that treated
-    similar-cardinality stores as ``verify=True``.
+    contents must produce different network behavior; trust is decided
+    by anchor content, never by CA count.
     """
 
     def test_custom_ca_with_default_count_is_not_default_trust(self):
@@ -103,16 +92,13 @@ class TestTranslationDeterminismOverTheWire:
                 _cert_path,
             ):
                 c = Client(verify=ctx, timeout=5.0)
-                # The connection must be rejected.  We do not
-                # assert the specific error message because the
-                # mapping of rustls errors to exception text
-                # varies, but the handshake must not succeed.
+                # The connection must be rejected; rustls error text varies,
+                # so assert only that the handshake does not succeed.
                 with pytest.raises(Exception):
                     c.get(f"https://{origin_host}:{origin_port}/health")
                 c.close()
 
 
-# ── Fingerprint mutation honored on the wire ──────────────────────────
 
 
 class TestFingerprintMutationOverTheWire:
@@ -173,14 +159,13 @@ class TestFingerprintMutationOverTheWire:
                 thread.join(timeout=2)
 
 
-# ── Proxy trust-domain isolation ──────────────────────────────────────
 
 
 class TestProxyTrustDomainIsolation:
     """Proxy TLS config is independent from origin TLS config.
 
-    The plan requires that origin ``verify=False``/custom CA/mTLS
-    must not mutate proxy endpoint policy, and vice versa.
+    Origin ``verify=False``/custom CA/mTLS must not mutate proxy endpoint
+    policy, and vice versa.
     """
 
     def test_origin_verify_false_does_not_disable_proxy_verification(self):
@@ -207,11 +192,9 @@ class TestProxyTrustDomainIsolation:
                     _handler,
                     (proxy_cert, proxy_ca),
                 ):
-                    # The proxy uses a CA-signed cert pair.  Use
-                    # an SSLContext that trusts only a *different*
-                    # CA.  The connection must fail because the
-                    # proxy endpoint is verified using its own
-                    # trust domain.
+                    # Proxy cert is signed by its own CA; this context trusts
+                    # only a different CA, so verification uses the proxy's
+                    # own trust domain and the handshake must fail.
                     untrusted_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                     untrusted_ctx.check_hostname = False
                     untrusted_ctx.verify_mode = ssl.CERT_REQUIRED
@@ -292,12 +275,9 @@ class TestProxyTrustDomainIsolation:
                         _handler,
                         (proxy_cert, proxy_ca),
                     ):
-                        # The origin context trusts the origin CA
-                        # (NOT the proxy CA).  The proxy context
-                        # trusts the proxy CA (NOT the origin CA).
-                        # If the proxy TLS accidentally fell back
-                        # to the origin context, the handshake
-                        # would fail.
+                        # Origin context trusts only the origin CA; proxy
+                        # context trusts only the proxy CA. A fallback to the
+                        # origin context would fail the proxy handshake.
                         origin_ctx = ssl.create_default_context()
                         origin_ctx.load_verify_locations(
                             cafile=origin_ca_path
@@ -323,7 +303,6 @@ class TestProxyTrustDomainIsolation:
                 origin_thread.join(timeout=2)
 
 
-# ── Proxy header redaction across surfaces ────────────────────────────
 
 
 class TestProxyHeaderRedactionAcrossSurfaces:

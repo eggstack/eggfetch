@@ -1,7 +1,8 @@
 # eggfetch Planning System
 
 > **Current status:** TLS/protocols M006–M012 closed (H3 **experimental
-> retained**). Core transport M011 (#31–#33) is conditionally closed. The
+> retained**). Core transport M011 (#31–#33) is conditionally closed. Code
+> quality M001 is conditionally closed. The
 > exact-SHA Stage C binding was renewed on 2026-11-24, which requalified the
 > tree after the free-threaded wheel work and corrected the required-profile
 > skip auditor. The bound SHA is recorded in the ledger and the two

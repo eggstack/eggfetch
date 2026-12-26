@@ -12,8 +12,6 @@ use super::{PyStreamingResponse, StreamMode};
 type AsyncByteRx = Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Result<Bytes, PyErr>>>>;
 type AsyncTextRx = Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Result<String, PyErr>>>>;
 
-// ---------------------------------------------------------------------------
-
 #[pyclass(name = "AsyncStreamingBytesIterator")]
 pub(crate) struct PyAsyncBytesIterator {
     rx: AsyncByteRx,
@@ -138,10 +136,6 @@ impl PyAsyncBytesIterator {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Async text iterator
-// ---------------------------------------------------------------------------
-
 #[pyclass(name = "AsyncStreamingTextIterator")]
 pub(crate) struct PyAsyncTextIterator {
     rx: AsyncTextRx,
@@ -245,10 +239,6 @@ impl PyAsyncTextIterator {
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-// Async lines iterator
-// ---------------------------------------------------------------------------
 
 #[pyclass(name = "AsyncStreamingLinesIterator")]
 pub(crate) struct PyAsyncLinesIterator {
@@ -363,10 +353,6 @@ impl PyAsyncLinesIterator {
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 
 #[pyclass(name = "AsyncStreamingRawBytesIterator")]
 pub(crate) struct PyAsyncRawBytesIterator {

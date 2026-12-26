@@ -2,19 +2,9 @@
 #![cfg(feature = "high-level-url")]
 //! Lean standard-route profile coverage.
 //!
-//! Exercises the supported lean standard-route recipe
-//! (`standard-http1` + `tls-rustls`, i.e. `transport-http1` +
-//! `standard-route` + `high-level-url` + `tls-rustls`, without
-//! `advanced-routing` and without the `logical-retry`/`redirects`/
-//! `basic-auth` policy bundle) through stable APIs only. Every test here
-//! must also pass under the full `http1`/`http2`/default compatibility
-//! profiles, where the same calls take the ordinary standard Hyper path.
-//!
-//! Advanced routing (custom Dialer, resolved-target pinning, SNI override,
-//! local-address/socket options, UDS) is intentionally absent from the lean
-//! profile. Lean rejection of pinned/SNI hints is covered by
-//! `lean_rejects_advanced_hints` below (which branches on
-//! `advanced-routing` so the same file passes under both profiles).
+//! Exercises the lean standard-route recipe through stable APIs only; the same
+//! tests run under full profiles. Pinned and SNI hints are covered by
+//! `lean_rejects_advanced_hints`, which branches on `advanced-routing`.
 
 mod test_server;
 #[cfg(feature = "tls-rustls")]
@@ -183,10 +173,8 @@ async fn lean_rejects_advanced_hints() {
     let target: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let resolved = eggfetch_core::ResolvedTarget::new([target]).unwrap();
 
-    // A pinned destination must never silently take the standard path in the
-    // lean profile; it fails closed. Under full profiles the same hint takes
-    // the advanced direct route (or fails for another typed reason if the
-    // port mismatches), so branch the assertion on the feature.
+    // A pinned destination must fail closed in the lean profile; under full
+    // profiles it takes the advanced direct route or returns a typed error.
     let hints = TransportHints {
         resolved_target: Some(resolved),
         ..Default::default()

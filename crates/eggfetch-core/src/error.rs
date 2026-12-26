@@ -8,14 +8,10 @@ use std::sync::Arc;
 /// Result alias using [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Generic transport-failure classification for native embedders.
+/// Evidence-backed transport-failure category for native callers.
 ///
-/// This is a diagnostic-only fact surface. It does not imply retryability and
-/// does not replace [`Error::kind`], [`Error::is_physical_connection_admission_timeout`],
-/// [`Error::is_transport_io_timeout`], [`Error::custom_transport_error`], or
-/// [`RequestFailure::network_failure_kind`]. Unknown or ambiguous evidence
-/// maps to `None`; classification never parses `Display`/`Debug` text and
-/// never exposes URLs, credentials, bodies, or nested error strings.
+/// Diagnostic only; it does not imply retryability or replace existing error
+/// accessors. Unknown evidence maps to `None`; rendered error text is not parsed.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportFailureKind {
@@ -33,12 +29,9 @@ pub enum TransportFailureKind {
     Cancelled,
 }
 
-/// Evidence-backed detail for a request that failed while establishing a
-/// network connection.
+/// Evidence-backed detail for a network connection failure.
 ///
-/// This is an additive, opt-in classification. It deliberately does not
-/// replace [`Error::kind`] and is only reported when the transport exposes
-/// typed evidence for the category.
+/// Reported only when typed transport evidence proves a category.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NetworkFailureKind {
@@ -51,13 +44,9 @@ pub enum NetworkFailureKind {
     Connect,
 }
 
-/// A request error with optional structured connection-failure detail.
+/// A request error with optional evidence-backed connection-failure detail.
 ///
-/// The ordinary [`Error`] remains the compatibility surface. Use
-/// [`Client::send_detailed`](crate::Client::send_detailed) or
-/// [`RequestBuilder::send_detailed`](crate::RequestBuilder::send_detailed)
-/// when native Rust code needs the additional, evidence-backed network
-/// classification.
+/// Use a detailed send method to access the additional classification.
 pub struct RequestFailure {
     error: Error,
     network_failure: Option<NetworkFailureKind>,
@@ -82,12 +71,9 @@ impl RequestFailure {
         self.network_failure
     }
 
-    /// Return whether the error represents a timeout.
+    /// Return whether the error is a request-phase or transport-I/O timeout.
     ///
-    /// This includes both ordinary request-phase [`Error::Timeout`] values
-    /// and established-transport inactivity [`Error::TransportIoTimeout`]
-    /// values. Caller-dialer timeout categories remain available through
-    /// [`Error::custom_transport_error`] and are not reclassified here.
+    /// Caller-dialer timeout categories remain available via [`Error::custom_transport_error`].
     #[must_use]
     pub fn is_timeout(&self) -> bool {
         matches!(
@@ -96,10 +82,9 @@ impl RequestFailure {
         )
     }
 
-    /// Return the request timeout phase, when the error carries one.
+    /// Return the request timeout phase, if present.
     ///
-    /// Established-transport inactivity timeouts intentionally return
-    /// `None`; they are not ordinary request-phase timeouts.
+    /// Transport-I/O inactivity timeouts return `None`.
     #[must_use]
     pub fn timeout_phase(&self) -> Option<TimeoutPhase> {
         match self.error {
@@ -144,11 +129,9 @@ impl std::error::Error for RequestFailure {
     }
 }
 
-/// Request-local storage for the one terminal network classification.
+/// Request-local storage for detailed-send network classification.
 ///
-/// This is only allocated by detailed sends. An atomic is sufficient because
-/// the context stores one small value and later terminal attempts replace
-/// earlier transient classifications.
+/// Later terminal attempts replace earlier transient classifications.
 pub(crate) struct RequestFailureContext {
     network_failure: AtomicU8,
 }
@@ -597,13 +580,9 @@ struct TransportEvidence {
 }
 
 impl TransportEvidence {
-    /// Record the typed evidence carried by one wrapped cause.
+    /// Record typed evidence from one wrapped cause.
     ///
-    /// `body_boundary` proves the failure surfaced while polling a Hyper
-    /// response body (the `Error::Hyper` variant is only constructed there),
-    /// so premature-termination/malformed-framing I/O inside it is proven
-    /// HTTP framing evidence, while the same I/O kinds elsewhere stay
-    /// unknown. No `Display`/`Debug` text is inspected.
+    /// At the Hyper body boundary, malformed or premature I/O proves framing failure.
     fn inspect(&mut self, node: &(dyn std::error::Error + 'static), body_boundary: bool) {
         use std::sync::Arc;
         if let Some(inner) = node
@@ -691,25 +670,10 @@ impl TransportEvidence {
     }
 }
 
-/// Central private classifier authority for [`TransportFailureKind`].
+/// Classify typed transport evidence with bounded source traversal.
 ///
-/// Precedence is typed and explicit: explicit Eggfetch variants first, then
-/// bounded wrapped causes with TLS before generic connect, cancellation
-/// next, protocol next, and proven connection I/O last. Caller-owned dialer
-/// sources are never inspected beyond their
-/// [`crate::transport::dialer::DialErrorKind`]; unknown evidence stays
-/// unknown and no `Display`/`Debug` text is parsed.
-///
-/// Two transport-layer facts shape the walk. First, `std::io::Error` hides
-/// its custom payload from `source()` (it is exposed only through
-/// `get_ref()`), so the walk descends through `get_ref()` edges as well as
-/// `source()` edges; this is how nested `rustls::Error` evidence behind
-/// hyper-rustls `io::Error` wrappers is found without string matching.
-/// Second, the `Error::Hyper` variant is only constructed at the
-/// `IncomingErrorBody` polling boundary (after response headers), so I/O
-/// premature-termination/malformed-framing evidence inside it proves an HTTP
-/// body framing failure, while the same I/O kinds in a bare `Error::Io`
-/// stay unknown.
+/// TLS, cancellation, protocol, then connection-I/O evidence take precedence.
+/// Dialer sources and rendered error text are not inspected.
 fn classify_transport_failure(error: &Error) -> Option<TransportFailureKind> {
     use std::error::Error as StdError;
     // Caller-owned dialer failures preserve DialErrorKind authority. Only

@@ -1,12 +1,10 @@
-//! CONNECT wire primitive tests (plan workstream 6.1-6.3).
+//! CONNECT wire primitive tests.
 
 use eggfetch_http_connect::{
     basic_auth_value, encode_connect_request, read_connect_response_head, ConnectRequest,
     ConnectResponseLimits, ConnectTarget,
 };
 use tokio::io::{AsyncWriteExt, BufReader};
-
-// ── Target ───────────────────────────────────────────────────────────────
 
 #[test]
 fn target_domain_authority() {
@@ -69,8 +67,6 @@ fn target_request_delimiters_rejected() {
     assert!(ConnectTarget::new("user@host", 443).is_err());
     assert!(ConnectTarget::new("[::1]/path", 443).is_err());
 }
-
-// ── Request ──────────────────────────────────────────────────────────────
 
 fn encode(
     host: &str,
@@ -168,8 +164,6 @@ fn request_header_injection_rejected() {
     let bad_value = vec![("X-Ok".to_owned(), b"a\r\nB: c".to_vec())];
     assert!(encode("example.com", 443, None, &bad_value, 65_536).is_err());
 }
-
-// ── Response ─────────────────────────────────────────────────────────────
 
 async fn parse(
     raw: &[u8],
@@ -355,8 +349,6 @@ async fn response_readahead_preserved() {
     }
     let _ = client;
 }
-
-// ── Secrets ──────────────────────────────────────────────────────────────
 
 #[test]
 fn auth_debug_redacted() {

@@ -1,36 +1,7 @@
 #!/usr/bin/env bash
-# check_lint_suppressions.sh — Fail CI when forbidden broad lint suppressions
-# are introduced in production, test, or fuzz Rust source files.
-#
-# Usage:
-#   bash scripts/check_lint_suppressions.sh             # scan the repository
-#   bash scripts/check_lint_suppressions.sh --self-test # assert the verdicts
-#
-# Forbidden blanket suppressions (the lint list may contain other entries and
-# a `reason = "..."` field; the attribute may be `allow`, `deny` or `expect`):
-#   - warnings
-#   - clippy::all
-#   - clippy::pedantic — use specific lint names instead
-#   - clippy::nursery
-#   - clippy::restriction
-#
-# The match is anchored on the lint list, not on the whole attribute body, so a
-# blanket lint combined with other lints (`#[allow(clippy::all, clippy::pedantic)]`)
-# is rejected too. `#[expect(...)]` has the same effect as `#[allow(...)]` and
-# is rejected identically.
-#
-# Scan roots: `crates/` and `fuzz/` (every `*.rs` file).
-#
-# Known limitation: the scanner reads source text, so a blanket attribute
-# quoted inside a string literal is ignored, but one written inside a comment
-# is still reported. Do not paste a blanket attribute into a comment.
-#
-# Crates with explicit exceptions (FFI/Node pedantic exemption):
-#   - crates/eggfetch-ffi/  (pedantic clippy is overridden there by policy)
-#   - crates/eggfetch-node/ (pedantic clippy is overridden there by policy)
-# The exemption covers `allow` and `expect` of `clippy::pedantic` only; the
-# blanket `deny` forms stay rejected everywhere, as do `warnings`,
-# `clippy::all`, `clippy::nursery` and `clippy::restriction`.
+# Reject blanket lint suppressions (`warnings`, `clippy::all|pedantic|nursery|restriction`)
+# in `crates/` and `fuzz/`; FFI/Node may allow or expect `clippy::pedantic` only.
+# Usage: `bash scripts/check_lint_suppressions.sh [--self-test]`.
 
 set -euo pipefail
 

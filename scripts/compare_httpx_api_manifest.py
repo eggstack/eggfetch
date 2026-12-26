@@ -178,14 +178,9 @@ def _compare_signatures(ref_sig, cand_sig, symbol):
 def _match_allowed(symbol, diff, allowed_entry):
     """Match an allowed entry against a difference record by exact tuple.
 
-    An allowed entry matches only when all applicable fields match:
-    - symbol
-    - difference type
-    - member
-    - canonical reference value
-    - canonical candidate value
-
-    No wildcard, regex, glob, prefix, suffix, or symbol-only matching is allowed.
+    All applicable fields must match exactly: symbol, difference type, member,
+    canonical reference value, and canonical candidate value. No wildcard,
+    regex, glob, prefix, suffix, or symbol-only matching is allowed.
     """
     if symbol != allowed_entry.get("symbol", ""):
         return False
@@ -334,9 +329,8 @@ def compare(reference, candidate, allowed_diffs):
             })
         if ad_id in used_ids:
             continue
-        # Per plan: resolved entries must not waive current differences.
-        # They may remain only as historical records in a separate resolved
-        # ledger or must fail as stale if present in the active allowed file.
+        # Resolved entries must not waive current differences; they survive
+        # only in the separate resolved ledger or fail as stale in the active file.
         symbol = ad.get("symbol", "")
         if symbol in ref_map and symbol in cand_map:
             ref_s = ref_map[symbol]
@@ -361,17 +355,10 @@ def compare(reference, candidate, allowed_diffs):
 def validate_allowed_diffs(path):
     """Validate allowed-differences.toml schema. Returns list of errors.
 
-    Non-resolved entries that carry a ``difference-type`` field must also
-    provide ``member``, ``reference``, and ``candidate`` (exact typed tuple).
-    Entries without ``difference-type`` are behavioral descriptions and are
-    not matched against API manifest differences.
-
-    Enforced rules:
-    - ``resolved`` category entries in the active file are flagged as errors.
-    - ``expiry`` field is validated when present.
-    - Duplicate IDs fail validation.
-    - Duplicate tuples (symbol, difference-type, member, reference, candidate) fail.
-    - Wildcard entries (``*``) are rejected.
+    Entries with ``difference-type`` must provide ``member``, ``reference``, and
+    ``candidate`` (exact typed tuple); entries without it are behavioral
+    descriptions. Errors cover active ``resolved`` entries, invalid or stale
+    ``expiry``, duplicate IDs, duplicate tuples, and wildcard (``*``) entries.
     """
     entries = _load_toml(path)
     errors = []

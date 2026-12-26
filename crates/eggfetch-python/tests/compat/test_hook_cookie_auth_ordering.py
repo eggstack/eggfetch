@@ -1,4 +1,4 @@
-"""Phase 4 Track 5: Hook, cookie, auth ordering parity tests.
+"""Hook, cookie, auth ordering parity tests.
 
 Verifies the exact per-hop order with event recording:
   auth yields Request → cookie header set → request hook → transport
@@ -18,7 +18,7 @@ from eggfetch.compat.httpx import (
 
 
 class TestPerHopOrdering:
-    """5.1 Per-hop event order matches HTTPX."""
+    """Per-hop event order matches HTTPX."""
 
     def test_direct_request_order(self):
         """Single request: hooks run once, cookies extracted."""

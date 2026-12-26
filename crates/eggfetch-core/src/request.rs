@@ -1,9 +1,4 @@
 //! High-level URL request types and builder.
-//!
-//! This module requires the `high-level-url` feature. Protocol-neutral
-//! transport controls (`ResolvedTarget`, `TransportHints`,
-//! `NativeRequestOptions`) live in [`crate::transport_hints`] so the minimal
-//! native slice compiles without `url`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -25,17 +20,9 @@ use crate::auth::AuthScheme;
 #[cfg(feature = "proxy")]
 use crate::proxy::ProxyConfig;
 
-// Historical paths: native transport controls moved to
-// `crate::transport_hints`. Re-export here so existing
-// `crate::request::{ResolvedTarget, TransportHints, NativeRequestOptions}`
-// paths keep working for high-level users. New code should import from
-// `crate::transport_hints` directly.
 pub use crate::transport_hints::{NativeRequestOptions, ResolvedTarget, TransportHints};
 
-/// Proxy override for a specific request.
-///
-/// Controls whether a request inherits the client-level proxy,
-/// bypasses the proxy entirely, or uses a specific proxy configuration.
+/// Proxy selection for a specific request.
 #[derive(Debug, Clone, Default)]
 #[allow(
     clippy::large_enum_variant,
@@ -52,12 +39,6 @@ pub enum ProxyOverride {
     Override(ProxyConfig),
 }
 
-/// Parts returned by [`Request::into_parts`].
-///
-/// This is the complete logical-request state carried across retry and
-/// redirect policy transformations. All reconstruction goes through the
-/// typed helpers below so a newly added field fails to compile (via
-/// exhaustive construction) rather than being silently dropped.
 pub(crate) struct RequestParts {
     pub(crate) method: http::Method,
     pub(crate) url: url::Url,
@@ -74,11 +55,6 @@ pub(crate) struct RequestParts {
     pub(crate) proxy_override: ProxyOverride,
     #[cfg(feature = "logical-retry")]
     pub(crate) retry: Option<RetryPolicy>,
-    /// Whether logical retries are disabled for this request.
-    ///
-    /// Always present so `without_retry()` stays expressible in profiles
-    /// that compile out the retry engine. The gated retry loop consults
-    /// this flag; in a profile without the loop it is inert.
     pub(crate) retry_disabled: bool,
     pub(crate) transport_hints: TransportHints,
     pub(crate) proxied_target: Option<ResolvedTarget>,
@@ -86,12 +62,6 @@ pub(crate) struct RequestParts {
 }
 
 impl RequestParts {
-    /// Reassemble the parts into a [`Request`] without body replay.
-    ///
-    /// Exhaustively constructs the request so adding a field to
-    /// [`RequestParts`] without updating this path is a compile error.
-    /// Used by regression tests as the canonical round-trip anchor; the
-    /// live retry path uses [`Self::retry_request`] with a shrunk deadline.
     #[allow(
         dead_code,
         reason = "exhaustiveness anchor for RequestParts: guarantees new fields fail to compile even though live code uses retry_request"
@@ -144,20 +114,6 @@ impl RequestParts {
         request
     }
 
-    /// Build the retry attempt for the same logical request.
-    ///
-    /// Only available with the `logical-retry` feature. Preserves every
-    /// request-local override that remains valid for
-    /// another attempt (including transport hints, proxy/decompression
-    /// overrides, auth-disable state, redirect and retry policy) while
-    /// applying the shrunk `attempt_timeout` for the remaining total
-    /// deadline. Non-replayable stream bodies return the existing
-    /// [`crate::error::Error::BodyNotReplayableForRetry`] classification.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::Error::BodyNotReplayableForRetry`] when the
-    /// saved body is a one-shot stream.
     #[cfg(feature = "logical-retry")]
     pub(crate) fn retry_request(
         &self,
@@ -185,19 +141,6 @@ impl RequestParts {
         Ok(request)
     }
 
-    /// Apply a shrunk total deadline to a timeout value.
-    ///
-    /// Only available with the `logical-retry` feature. Returns the timeout
-    /// with `total` replaced by `total - elapsed` (saturating). The retry
-    /// loop uses this so the original total deadline shrinks rather than
-    /// restarting on each attempt; the redirect loop inlines the same
-    /// shrinking for per-hop budgets.
-    ///
-    /// Per-phase (`connect`/`read`/`write`/`pool`) values are intentionally
-    /// left unclamped: the remaining total stays authoritative as the outer
-    /// `send_with_total_timeout` bound around each attempt/hop, so a late
-    /// attempt cannot overshoot the total budget even with full per-phase
-    /// values.
     #[cfg(feature = "logical-retry")]
     pub(crate) fn shrink_total_deadline(
         timeout: &Timeout,
@@ -211,14 +154,7 @@ impl RequestParts {
     }
 }
 
-/// An outgoing HTTP request.
-///
-/// # Security
-///
-/// The `Debug` implementation redacts secrets: the URL is rendered without
-/// userinfo, query parameters, or fragments (query strings routinely carry
-/// API keys), sensitive headers use the redacted form, and the body is
-/// summarized by length only. See [`crate::redact`].
+/// An outgoing HTTP request with secret-redacting debug output.
 pub struct Request {
     method: http::Method,
     url: url::Url,
@@ -232,15 +168,9 @@ pub struct Request {
     decompress: Option<bool>,
     max_decoded_body_size: Option<usize>,
     max_decompression_ratio: Option<f64>,
-    /// Proxy override: `None` = inherit, `Some(None)` = direct, `Some(Some(c))` = explicit.
     proxy_override: ProxyOverride,
-    /// Per-request retry policy override. Only available with `logical-retry`.
     #[cfg(feature = "logical-retry")]
     retry: Option<RetryPolicy>,
-    /// Whether logical retries are disabled for this request.
-    ///
-    /// Always present so `without_retry()` stays expressible in profiles
-    /// that compile out the retry engine.
     retry_disabled: bool,
     /// Typed transport-level hints (target override, SNI hostname, etc.).
     transport_hints: TransportHints,
@@ -284,7 +214,6 @@ impl std::fmt::Debug for Request {
 }
 
 impl Request {
-    /// Create a new request (crate-internal).
     pub(crate) fn new(method: http::Method, url: url::Url) -> Self {
         Self {
             method,
@@ -571,10 +500,6 @@ pub struct RequestBuilder {
     proxy_override: ProxyOverride,
     #[cfg(feature = "logical-retry")]
     retry: Option<RetryPolicy>,
-    /// Whether logical retries are disabled for this request.
-    ///
-    /// Always present so `without_retry()` stays expressible in profiles
-    /// that compile out the retry engine.
     retry_disabled: bool,
     transport_hints: TransportHints,
     proxied_target: Option<ResolvedTarget>,
@@ -645,19 +570,11 @@ impl RequestBuilder {
         self.body(RequestBody::Bytes(data.into()))
     }
 
-    /// Serialize a value as JSON and use it as a replayable request body.
-    ///
-    /// Sets `Content-Type: application/json` unless the request already has
-    /// an explicit content type. The value is serialized before any network
-    /// operation; serialization failures are returned immediately. Like the
-    /// other body setters, this replaces a body set earlier in the chain. A
-    /// later `body()` or `bytes()` call replaces the JSON bytes; it does not
-    /// remove a content type that was already set.
+    /// Serialize JSON as a replayable request body.
+    /// Sets `Content-Type` unless one is already present.
     ///
     /// # Errors
-    ///
-    /// Returns [`crate::Error::JsonSerialize`] when the value cannot be
-    /// serialized, or a header error if the default content type is invalid.
+    /// Returns a serialization or header error.
     #[cfg(feature = "json")]
     pub fn json<T: serde::Serialize>(mut self, value: &T) -> Result<Self> {
         let bytes = serde_json::to_vec(value)
@@ -669,34 +586,21 @@ impl RequestBuilder {
         Ok(self)
     }
 
-    /// Set the timeout for this specific request.
-    ///
-    /// When set, this overrides the client-level timeout on a per-field
-    /// basis: only fields present here replace the corresponding
-    /// client-level fields.
+    /// Set per-field timeout overrides for this request.
     #[must_use]
     pub fn timeout(mut self, timeout: Timeout) -> Self {
         self.timeout = Some(timeout);
         self
     }
 
-    /// Override the redirect policy for this specific request.
-    ///
-    /// Available in every profile. When the `redirects` feature is
-    /// enabled, the override replaces the client-level redirect policy for
-    /// this request only. Without that feature there is no redirect loop,
-    /// so a stored policy has no effect and 3xx responses are returned
-    /// unchanged; the setter stays callable so profile-independent code
-    /// can express the same request contract in every build.
+    /// Override the client redirect policy for this request.
     #[must_use]
     pub fn redirect_policy(mut self, policy: RedirectPolicy) -> Self {
         self.redirect = Some(policy);
         self
     }
 
-    /// Set authentication for this specific request.
-    ///
-    /// Overrides client-level auth.
+    /// Set authentication for this request.
     #[must_use]
     pub fn auth(mut self, auth: impl Into<AuthScheme>) -> Self {
         self.auth = Some(auth.into());
@@ -704,10 +608,7 @@ impl RequestBuilder {
         self
     }
 
-    /// Disable authentication for this specific request.
-    ///
-    /// When set, no auth is applied to this request even if the client
-    /// has a default auth configured.
+    /// Disable authentication for this request, including client defaults.
     #[must_use]
     pub fn without_auth(mut self) -> Self {
         self.auth_disabled = true;
@@ -715,9 +616,7 @@ impl RequestBuilder {
         self
     }
 
-    /// Override the proxy for this specific request.
-    ///
-    /// When set, this proxy is used instead of the client-level proxy.
+    /// Override the client proxy for this request.
     #[cfg(feature = "proxy")]
     #[must_use]
     pub fn proxy(mut self, proxy: &crate::proxy::Proxy) -> Self {
@@ -725,10 +624,7 @@ impl RequestBuilder {
         self
     }
 
-    /// Disable proxy for this specific request.
-    ///
-    /// When set, the request is sent directly without going through
-    /// any proxy, even if the client has a default proxy configured.
+    /// Send this request directly, bypassing client proxy settings.
     #[cfg(feature = "proxy")]
     #[must_use]
     pub fn without_proxy(mut self) -> Self {
@@ -736,37 +632,25 @@ impl RequestBuilder {
         self
     }
 
-    /// Override decompression for this specific request.
-    ///
-    /// - `true`: enable decompression regardless of client setting
-    /// - `false`: disable decompression regardless of client setting
+    /// Override the client decompression setting for this request.
     #[must_use]
     pub fn decompress(mut self, decompress: bool) -> Self {
         self.decompress = Some(decompress);
         self
     }
 
-    /// Override the client decoded response body size limit for this request.
+    /// Override the decoded response body size limit for this request.
     ///
-    /// The request setting takes precedence over the client setting and is
-    /// carried across retries and redirects. It applies to decoded compressed
-    /// data and ordinary unencoded/identity response bodies, whether the
-    /// response is buffered or streamed. A value of zero rejects any
-    /// non-empty decoded response body and yields
-    /// [`crate::Error::DecodedBodyTooLarge`].
+    /// The limit applies to buffered and streamed decoded bodies.
     #[must_use]
     pub fn max_decoded_body_size(mut self, max: usize) -> Self {
         self.max_decoded_body_size = Some(max);
         self
     }
 
-    /// Override the client decompression ratio limit for this request.
-    ///
-    /// The request setting takes precedence over the client setting and is
-    /// carried across retries and redirects.
+    /// Override the client decompression ratio limit.
     ///
     /// # Panics
-    ///
     /// Panics if `ratio` is not finite or not positive.
     #[must_use]
     pub fn max_decompression_ratio(mut self, ratio: f64) -> Self {
@@ -778,13 +662,7 @@ impl RequestBuilder {
         self
     }
 
-    /// Override the retry policy for this specific request.
-    ///
-    /// Only available with the `logical-retry` feature. When set, this
-    /// overrides the client-level retry policy for this request only.
-    ///
-    /// This re-enables retries for the request, so a later call clears a
-    /// preceding [`Self::without_retry`].
+    /// Override the client retry policy for this request.
     #[cfg(feature = "logical-retry")]
     #[must_use]
     pub fn retry(mut self, policy: RetryPolicy) -> Self {
@@ -793,35 +671,17 @@ impl RequestBuilder {
         self
     }
 
-    /// Replace the per-request retry policy override with the
-    /// no-retry default policy.
-    ///
-    /// The override only exists with the `logical-retry` feature; in a
-    /// profile without the retry engine there is nothing to replace.
     #[cfg(feature = "logical-retry")]
     fn disable_retry_policy(&mut self) {
         self.retry = Some(RetryPolicy::default());
     }
 
-    /// Replace the per-request retry policy override with the
-    /// no-retry default policy.
-    ///
-    /// The override only exists with the `logical-retry` feature; in a
-    /// profile without the retry engine there is nothing to replace.
     #[cfg(not(feature = "logical-retry"))]
     fn disable_retry_policy(&mut self) {}
 
-    /// Disable retries for this specific request, even if the client
-    /// has a retry policy configured.
+    /// Disable retries for this request, even if the client has a retry policy.
     ///
-    /// Available in every profile. With the `logical-retry` feature the
-    /// request is dispatched exactly once, which is the behavior this
-    /// setter has always had. Without that feature there is no retry
-    /// engine to disable, so the request is already dispatched once and
-    /// the call is a semantic no-op that keeps the single-attempt
-    /// assertion expressible in profile-independent code.
-    ///
-    /// A later `retry()` call re-enables retries for the request.
+    /// A later `retry()` call re-enables retries.
     #[must_use]
     pub fn without_retry(mut self) -> Self {
         self.retry_disabled = true;
@@ -829,27 +689,16 @@ impl RequestBuilder {
         self
     }
 
-    /// Set the transport hints for this request.
-    ///
-    /// Transport hints control wire-level behavior (target override,
-    /// SNI hostname) without affecting logical URL semantics.
+    /// Set wire-level transport hints without changing logical URL semantics.
     #[must_use]
     pub fn transport_hints(mut self, hints: TransportHints) -> Self {
         self.transport_hints = hints;
         self
     }
 
-    /// Pin this request to caller-supplied remote destinations.
+    /// Pin this request to non-empty addresses on the URL's effective port.
     ///
-    /// The logical URL remains unchanged for HTTP authority, TLS identity,
-    /// redirects, cookies, and authentication. The set must be non-empty and
-    /// each address must use the URL's effective HTTP/HTTPS port. Static
-    /// routing is direct-only; proxy and HTTP/3 combinations fail closed.
-    ///
-    /// Only available with the `advanced-routing` feature (enabled by the
-    /// `native-http1`/`native-http2` compatibility slices). The lean
-    /// standard-route profile omits pinned routing and fails closed if a
-    /// resolved destination is supplied via transport hints.
+    /// The logical URL remains authoritative; pinned routing is direct-only.
     #[cfg(feature = "advanced-routing")]
     #[must_use]
     pub fn resolved_addresses<I>(mut self, addresses: I) -> Self
@@ -869,12 +718,8 @@ impl RequestBuilder {
 
     /// Pin a proxied request to caller-supplied physical destinations.
     ///
-    /// This is distinct from [`Self::resolved_addresses`], which remains a
-    /// direct-only route. The logical URL remains authoritative for proxy
-    /// selection, HTTP Host, TLS SNI/certificate verification, redirects,
-    /// cookies, and authentication. HTTP CONNECT and local-resolution
-    /// SOCKS5 use these addresses without an origin DNS lookup. SOCKS5H and
-    /// plaintext HTTP forward-proxy requests reject this option.
+    /// The logical URL remains authoritative. SOCKS5H and forward-proxy
+    /// requests reject this option.
     #[must_use]
     pub fn proxy_target_addresses<I>(mut self, addresses: I) -> Self
     where
@@ -894,9 +739,7 @@ impl RequestBuilder {
     /// Build the request without sending it.
     ///
     /// # Errors
-    ///
-    /// Returns an error if a previous builder step failed (e.g., invalid
-    /// header).
+    /// Returns an error if a builder step or request validation fails.
     pub fn build(mut self) -> Result<Request> {
         if let Some(e) = self.error.take() {
             return Err(e);
@@ -954,17 +797,10 @@ impl RequestBuilder {
         Box::pin(client.send(request)).await
     }
 
-    /// Build and send the request with optional structured native failure
-    /// classification.
-    ///
-    /// The underlying [`crate::Error`] and all ordinary request behavior are
-    /// unchanged. Use [`RequestFailure::into_error`](crate::RequestFailure::into_error)
-    /// to recover the legacy error without loss.
+    /// Build and send the request with structured failure classification.
     ///
     /// # Errors
-    ///
-    /// Returns the original error wrapped in [`crate::RequestFailure`] if the
-    /// request could not be built or sent.
+    /// Returns the build or send error in a [`crate::RequestFailure`].
     pub async fn send_detailed(self) -> std::result::Result<Response, crate::RequestFailure> {
         let Some(client) = self.client.clone() else {
             return Err(crate::RequestFailure::from_error(

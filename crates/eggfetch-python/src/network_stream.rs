@@ -1,15 +1,9 @@
 //! Python network stream wrappers.
 //!
-//! Provides sync and async wrappers for the core [`UpgradedStream`]
-//! and [`ConnectionMetadata`] types. These establish the HTTPX/httpcore
-//! method names for `network_stream` compatibility.
-//!
-//! The sync [`PyNetworkStream`] executes IO on the explicit runtime
-//! handle carried by the wrapper, rather than relying on the ambient
-//! [`tokio::runtime::Handle::current`]. The async [`PyAsyncNetworkStream`]
-//! uses [`pyo3_async_runtimes::tokio::future_into_py`] to bridge Rust
-//! futures into Python coroutines; the IO is dispatched on the
-//! shared Tokio runtime that drives the client's async engine.
+//! Sync and async wrappers for core `UpgradedStream` and `ConnectionMetadata`
+//! matching HTTPX/httpcore `network_stream` names. The sync wrapper drives I/O
+//! on its explicit runtime handle; the async wrapper bridges Rust futures to
+//! Python coroutines on the client's shared Tokio runtime.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -75,12 +69,9 @@ impl From<eggfetch_core::network_stream::UpgradedStreamVariant> for StreamVarian
     }
 }
 
-/// Type alias for the sync-side stream lock shared between the sync
-/// and async wrappers. The sync wrapper takes a `std::Mutex` lock for
-/// Type alias kept for documentation; the sync and async wrappers each
-/// own their own `Arc<Mutex<Option<UpgradedStream>>>` (sync = std,
-/// async = tokio). They cannot share the lock because `std::sync::MutexGuard`
-/// is not `Send` across the async boundary.
+/// Sync-side stream lock shape; the sync and async wrappers each own their
+/// mutex type (`std::sync::Mutex` vs `tokio::sync::Mutex`), since
+/// `MutexGuard` is not `Send` across the async boundary.
 #[allow(
     dead_code,
     reason = "the alias documents the lock shape that the sync and async wrappers each instantiate with their own mutex type, and no in-crate code names it"
@@ -90,18 +81,11 @@ pub(crate) type SharedStreamInner =
 
 /// A Python-accessible network stream handle.
 ///
-/// For upgraded connections (101 Switching Protocols), provides full
-/// read/write/close access. For ordinary pooled connections, provides
-/// read-only metadata.
-///
-/// This is the core of the HTTPX `network_stream` compatibility layer.
-/// The sync wrapper carries an explicit runtime handle so it can drive
-/// Tokio futures without relying on an ambient runtime.
-///
-/// Clones share a single `UpgradedStream` behind one mutex. Sync
-/// read/write hold the lock across the blocking IO, so concurrent clones
-/// serialize and a slow peer stalls all clones. For independent
-/// concurrent IO, do not clone — open separate streams.
+/// For upgraded connections (101 Switching Protocols), provides
+/// read/write/close; for ordinary pooled connections, read-only metadata.
+/// Clones share one `UpgradedStream` behind a mutex, so sync read/write hold
+/// the lock across blocking I/O and a slow peer stalls all clones; open
+/// separate streams for independent concurrent I/O.
 #[pyclass(name = "NetworkStream", from_py_object)]
 pub struct PyNetworkStream {
     /// Inner upgraded stream, wrapped in `Arc<Mutex<>>` so multiple
@@ -259,10 +243,8 @@ impl PyNetworkStream {
         let dur = validated_timeout(timeout)?;
         let handle = self.runtime_handle.clone();
 
-        // The OS-mutex acquire and the blocking IO both happen with the
-        // GIL released: if a cloned stream handle is contended from
-        // another Python thread, this thread must not hold the GIL while
-        // it waits for the lock or for IO to complete.
+        // Lock acquisition and blocking I/O run with the GIL released so a
+        // contended clone or slow peer cannot stall other Python threads.
         let result: PyResult<
             Result<Result<bytes::Bytes, eggfetch_core::Error>, tokio::time::error::Elapsed>,
         > = py.detach(|| {
@@ -356,19 +338,9 @@ impl PyNetworkStream {
 
     /// Get extra information about the connection.
     ///
-    /// Supported keys:
-    /// - `"client_addr"`: local socket address as string.
-    /// - `"server_addr"`: remote socket address as string.
-    /// - `"ssl_version"`: TLS version string (e.g. `"TLSv1.3"`), or None.
-    /// - `"ssl_cipher"`: negotiated cipher suite, or None.
-    /// - `"ssl_alpn"`: negotiated ALPN protocol, or None.
-    /// - `"ssl_server_name"`: SNI server name, or None.
-    ///
-    /// Args:
-    ///     key: Information key string.
-    ///
-    /// Returns:
-    ///     str or None: The requested information, or None if not available.
+    /// Supported keys: `client_addr`, `server_addr`, `ssl_version`,
+    /// `ssl_cipher`, `ssl_alpn`, and `ssl_server_name`; unavailable values
+    /// return `None`. Returns `str` or `None`.
     fn get_extra_info(&self, key: &str) -> Option<String> {
         let meta = self.metadata.as_ref()?;
         match key {
@@ -388,31 +360,12 @@ impl PyNetworkStream {
         self.upgraded.load(Ordering::Relaxed)
     }
 
-    /// Upgrade this stream to TLS.
-    ///
-    /// Wraps the inner TCP stream with a new TLS layer. The supplied
-    /// `ssl_context` is translated through the Corrective 01 safe
-    /// `SSLContext` translation boundary; only the supported subset of
-    /// `SSLContext` policies can be represented. Adapter-based streams
-    /// (from Hyper's 101 upgrade) are rejected because the concrete
-    /// type cannot be recovered.
-    ///
-    /// This method is provided for API compatibility with HTTPX's
-    /// `network_stream.start_tls()`. It will return an error for
-    /// streams obtained from 101 Switching Protocols responses,
-    /// which use Hyper's opaque adapter internally.
-    ///
-    /// Args:
-    ///     `ssl_context`: An `ssl.SSLContext` (or `None` for default).
-    ///     `server_hostname`: TLS server name for SNI.
-    ///     `timeout`: TLS handshake timeout in seconds (optional).
-    ///
-    /// Returns:
-    ///     `NetworkStream`: A new TLS-wrapped network stream.
-    ///
-    /// Raises:
-    ///     `ValueError`: If the stream does not support TLS upgrade.
-    ///     `TypeError`: If the `SSLContext` cannot be translated.
+    /// Upgrade this stream to TLS using the supplied `ssl_context` (or `None`
+    /// for defaults) and `server_hostname` for SNI, with optional `timeout`
+    /// seconds. Returns a new `NetworkStream`; raises `ValueError` for streams
+    /// that cannot be upgraded (already TLS, metadata-only, or Hyper adapter-
+    /// backed from a 101 upgrade) and `TypeError` when the `SSLContext` cannot
+    /// be safely translated.
     #[pyo3(signature = (ssl_context, server_hostname, *, timeout=None))]
     fn start_tls(
         &self,
@@ -442,9 +395,8 @@ impl PyNetworkStream {
             }
         }
 
-        // Translate the SSLContext through Corrective 01: this applies
-        // the registry fingerprint check, the post-construction mutation
-        // detection, and the unsafe-representation rejection.
+        // Translate through the safe SSLContext boundary: registry fingerprint,
+        // post-construction mutation detection, and unsafe-state rejection.
         let tls_config = match ssl_context {
             Some(ctx) if !ctx.is_none() => {
                 let cfg = crate::tls::ssl_context_to_tls_config(py, Some(ctx))?;
@@ -462,10 +414,9 @@ impl PyNetworkStream {
         // Build a TlsConnector from the translated config.
         let connector = tls_config.tls_connector().map_err(map_err)?;
 
-        // Take ownership of the inner stream with the GIL released so a
-        // contended mutex cannot stall other Python threads (matches
-        // read/write). Irreversible: a prior start_tls consumes the stream,
-        // including failed handshakes.
+        // Take ownership with the GIL released so a contended mutex cannot
+        // stall other threads; irreversible: a failed handshake also consumes
+        // the stream.
         let taken = py.detach(|| {
             let mut guard = self
                 .inner
@@ -558,10 +509,6 @@ fn extra_info_dict<'py>(
     }
     Ok(dict)
 }
-
-// ---------------------------------------------------------------------------
-// AsyncNetworkStream
-// ---------------------------------------------------------------------------
 
 /// Internal enum that holds either a sync or async network stream wrapper.
 ///
@@ -797,13 +744,9 @@ impl PyAsyncNetworkStream {
 
     /// Get extra information about the connection.
     ///
-    /// Supported keys:
-    /// - `"client_addr"`: local socket address as string.
-    /// - `"server_addr"`: remote socket address as string.
-    /// - `"ssl_version"`: TLS version string, or None.
-    /// - `"ssl_cipher"`: negotiated cipher suite, or None.
-    /// - `"ssl_alpn"`: negotiated ALPN protocol, or None.
-    /// - `"ssl_server_name"`: SNI server name, or None.
+    /// Supported keys: `client_addr`, `server_addr`, `ssl_version`,
+    /// `ssl_cipher`, `ssl_alpn`, and `ssl_server_name`; unavailable values
+    /// return `None`.
     fn get_extra_info(&self, key: &str) -> Option<String> {
         let meta = self.metadata.as_ref()?;
         match key {
@@ -825,11 +768,10 @@ impl PyAsyncNetworkStream {
 
     /// Upgrade this stream to TLS (async).
     ///
-    /// The supplied `ssl_context` is translated through the Corrective 01
-    /// safe boundary before any irreversible ownership transition. The
-    /// returned future resolves to a dict with the new stream's metadata;
-    /// the caller is expected to wrap it in a new `AsyncNetworkStream`
-    /// through the `_wrap_after_tls` helper.
+    /// The supplied `ssl_context` is translated before any irreversible
+    /// ownership transition. The returned future resolves to a dict with the
+    /// new stream's metadata. The caller wraps it in a new
+    /// `AsyncNetworkStream` through `_wrap_after_tls`.
     #[pyo3(signature = (ssl_context, server_hostname, *, timeout=None))]
     fn start_tls<'py>(
         &self,

@@ -14,7 +14,7 @@ use clap::Parser;
 use eggfetch_core::cookie::CookieJar;
 use eggfetch_core::{
     AuthScheme, Client, HttpVersionPolicy, Method, Multipart, NoProxy, Proxy, RedirectPolicy,
-    RetryPolicy, Timeout, TlsConfig,
+    RequestBody, RequestBuilder, Response, RetryPolicy, Timeout, TlsConfig,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -36,136 +36,92 @@ fn select_http_version_policy(cli: &Cli) -> Result<HttpVersionPolicy> {
     Ok(policy)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the CLI dispatch is one linear request/response flow that reads worse once split into helpers"
-)]
-async fn run(cli: Cli) -> Result<()> {
-    if let Some(shell) = cli.generate_completion {
-        let mut cmd = <Cli as clap::CommandFactory>::command();
-        let bin_name = "eggfetch";
-        let writer = std::io::stdout();
-        match shell {
-            Shell::Bash => clap_complete::generate(
-                clap_complete::shells::Bash,
-                &mut cmd,
-                bin_name,
-                &mut writer.lock(),
-            ),
-            Shell::Zsh => clap_complete::generate(
-                clap_complete::shells::Zsh,
-                &mut cmd,
-                bin_name,
-                &mut writer.lock(),
-            ),
-            Shell::Fish => clap_complete::generate(
-                clap_complete::shells::Fish,
-                &mut cmd,
-                bin_name,
-                &mut writer.lock(),
-            ),
-            Shell::PowerShell => clap_complete::generate(
-                clap_complete::shells::PowerShell,
-                &mut cmd,
-                bin_name,
-                &mut writer.lock(),
-            ),
-            Shell::Elvish => clap_complete::generate(
-                clap_complete::shells::Elvish,
-                &mut cmd,
-                bin_name,
-                &mut writer.lock(),
-            ),
+fn parse_method(cli: &Cli) -> Result<Method> {
+    let method_str = detect_method(cli);
+    Method::from_bytes(method_str.as_bytes())
+        .with_context(|| format!("invalid HTTP method: {method_str}"))
+}
+
+fn write_completions(shell: &Shell) {
+    let mut cmd = <Cli as clap::CommandFactory>::command();
+    let bin_name = "eggfetch";
+    let writer = std::io::stdout();
+    match shell {
+        Shell::Bash => clap_complete::generate(
+            clap_complete::shells::Bash,
+            &mut cmd,
+            bin_name,
+            &mut writer.lock(),
+        ),
+        Shell::Zsh => clap_complete::generate(
+            clap_complete::shells::Zsh,
+            &mut cmd,
+            bin_name,
+            &mut writer.lock(),
+        ),
+        Shell::Fish => clap_complete::generate(
+            clap_complete::shells::Fish,
+            &mut cmd,
+            bin_name,
+            &mut writer.lock(),
+        ),
+        Shell::PowerShell => clap_complete::generate(
+            clap_complete::shells::PowerShell,
+            &mut cmd,
+            bin_name,
+            &mut writer.lock(),
+        ),
+        Shell::Elvish => clap_complete::generate(
+            clap_complete::shells::Elvish,
+            &mut cmd,
+            bin_name,
+            &mut writer.lock(),
+        ),
+    }
+}
+
+async fn load_cookie_jar(path: &std::path::Path) -> Result<CookieJar> {
+    let content = tokio::fs::read_to_string(path)
+        .await
+        .with_context(|| format!("failed to read cookie jar: {}", path.display()))?;
+    let jar = CookieJar::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
         }
-        return Ok(());
+        if let Some((name, value)) = line.split_once('=') {
+            if let Err(e) = jar.set_default_cookie(name.trim().to_owned(), value.trim().to_owned())
+            {
+                // Never echo the raw line: it carries the cookie value.
+                let name: String = name.trim().chars().take(64).collect();
+                eprintln!("Warning: skipping invalid cookie jar line for cookie '{name}': {e}");
+            }
+        } else if !line.is_empty() {
+            eprintln!(
+                "Warning: skipping unrecognized cookie jar line ({} bytes)",
+                line.len()
+            );
+        }
     }
+    Ok(jar)
+}
 
-    let method_str = detect_method(&cli);
-    let method = Method::from_bytes(method_str.as_bytes())
-        .with_context(|| format!("invalid HTTP method: {method_str}"))?;
-
-    let follow = cli.follow && !cli.no_follow;
-    let mut redirect_policy = RedirectPolicy::new(follow, cli.max_redirects);
-    if cli.no_downgrade {
-        redirect_policy =
-            redirect_policy.with_downgrade(eggfetch_core::RedirectDowngradePolicy::Deny);
-    }
-
-    let mut client_builder = Client::builder().redirect_policy(redirect_policy);
-
-    if let Some(ref auth_str) = cli.auth {
-        let (user, pass) = auth_str
+fn build_proxy(proxy_url: &str, cli: &Cli) -> Result<Proxy> {
+    let mut proxy = Proxy::all(proxy_url)?;
+    if let Some(ref proxy_auth_str) = cli.proxy_auth {
+        let (user, pass) = proxy_auth_str
             .split_once(':')
-            .context("auth must be in USER:PASS format")?;
-        let scheme = AuthScheme::basic(user, pass)?;
-        client_builder = client_builder.auth(scheme);
+            .context("proxy-auth must be in USER:PASS format")?;
+        proxy = proxy.auth(eggfetch_core::ProxyAuth::basic(user, pass)?);
     }
-
-    if let Some(ref token) = cli.bearer {
-        let scheme = AuthScheme::bearer(token)?;
-        client_builder = client_builder.auth(scheme);
+    if let Some(ref no_proxy_str) = cli.no_proxy {
+        proxy = proxy.no_proxy(NoProxy::parse(no_proxy_str)?);
     }
+    Ok(proxy)
+}
 
-    if !cli.cookie.is_empty() {
-        let jar = CookieJar::new();
-        for c in &cli.cookie {
-            let (name, value) = parse_query(c)?;
-            jar.set_default_cookie(name.to_owned(), value.to_owned())
-                .map_err(|e| anyhow::anyhow!("invalid --cookie '{c}': {e}"))?;
-        }
-        client_builder = client_builder.cookie_jar(jar);
-    }
-
-    if let Some(ref path) = cli.cookie_jar {
-        let content = tokio::fs::read_to_string(path)
-            .await
-            .with_context(|| format!("failed to read cookie jar: {}", path.display()))?;
-        let jar = CookieJar::new();
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((name, value)) = line.split_once('=') {
-                if let Err(e) =
-                    jar.set_default_cookie(name.trim().to_owned(), value.trim().to_owned())
-                {
-                    // Never echo the raw line: it carries the cookie value.
-                    // Log the (truncated) name and the reason only.
-                    let name: String = name.trim().chars().take(64).collect();
-                    eprintln!("Warning: skipping invalid cookie jar line for cookie '{name}': {e}");
-                }
-            } else if !line.is_empty() {
-                eprintln!(
-                    "Warning: skipping unrecognized cookie jar line ({} bytes)",
-                    line.len()
-                );
-            }
-        }
-        client_builder = client_builder.cookie_jar(jar);
-    }
-
-    // `--proxy-auth`/`--no-proxy` without `--proxy` would be silently
-    // ignored, sending the request direct when the user expected a proxy.
-    if cli.proxy.is_none() && (cli.proxy_auth.is_some() || cli.no_proxy.is_some()) {
-        anyhow::bail!("--proxy-auth and --no-proxy require --proxy");
-    }
-
-    if let Some(ref proxy_url) = cli.proxy {
-        let mut proxy = Proxy::all(proxy_url)?;
-        if let Some(ref proxy_auth_str) = cli.proxy_auth {
-            let (user, pass) = proxy_auth_str
-                .split_once(':')
-                .context("proxy-auth must be in USER:PASS format")?;
-            proxy = proxy.auth(eggfetch_core::ProxyAuth::basic(user, pass)?);
-        }
-        if let Some(ref no_proxy_str) = cli.no_proxy {
-            let bypass = NoProxy::parse(no_proxy_str)?;
-            proxy = proxy.no_proxy(bypass);
-        }
-        client_builder = client_builder.proxy(proxy);
-    }
-
+fn build_tls_config(cli: &Cli) -> Result<TlsConfig> {
     let mut tls_builder = TlsConfig::builder();
     if cli.no_verify {
         tls_builder = tls_builder.danger_accept_invalid_certs(true);
@@ -193,7 +149,61 @@ async fn run(cli: Cli) -> Result<()> {
         #[cfg(not(feature = "tls-aws-lc-pqc"))]
         anyhow::bail!("PQC policy {policy} requires a build with tls-aws-lc-pqc");
     }
-    client_builder = client_builder.tls_config(tls_builder.build());
+    Ok(tls_builder.build())
+}
+
+fn build_retry_policy(cli: &Cli) -> Option<RetryPolicy> {
+    let attempts = cli.retry?;
+    let mut retry_builder = RetryPolicy::builder().max_attempts(attempts);
+    if let Some(delay) = cli.retry_delay {
+        // Plain inter-retry delay: pin the backoff factor to 1.
+        retry_builder = retry_builder
+            .initial_delay(Duration::from_secs(delay))
+            .backoff_factor(1.0);
+    }
+    Some(retry_builder.build())
+}
+
+async fn build_client(cli: &Cli) -> Result<Client> {
+    let follow = cli.follow && !cli.no_follow;
+    let mut redirect_policy = RedirectPolicy::new(follow, cli.max_redirects);
+    if cli.no_downgrade {
+        redirect_policy =
+            redirect_policy.with_downgrade(eggfetch_core::RedirectDowngradePolicy::Deny);
+    }
+    let mut client_builder = Client::builder().redirect_policy(redirect_policy);
+
+    if let Some(ref auth_str) = cli.auth {
+        let (user, pass) = auth_str
+            .split_once(':')
+            .context("auth must be in USER:PASS format")?;
+        client_builder = client_builder.auth(AuthScheme::basic(user, pass)?);
+    }
+    if let Some(ref token) = cli.bearer {
+        client_builder = client_builder.auth(AuthScheme::bearer(token)?);
+    }
+    if !cli.cookie.is_empty() {
+        let jar = CookieJar::new();
+        for c in &cli.cookie {
+            let (name, value) = parse_query(c)?;
+            jar.set_default_cookie(name.to_owned(), value.to_owned())
+                .map_err(|e| anyhow::anyhow!("invalid --cookie '{c}': {e}"))?;
+        }
+        client_builder = client_builder.cookie_jar(jar);
+    }
+    if let Some(ref path) = cli.cookie_jar {
+        client_builder = client_builder.cookie_jar(load_cookie_jar(path).await?);
+    }
+
+    // --proxy-auth/--no-proxy without --proxy would be silently ignored.
+    if cli.proxy.is_none() && (cli.proxy_auth.is_some() || cli.no_proxy.is_some()) {
+        anyhow::bail!("--proxy-auth and --no-proxy require --proxy");
+    }
+    if let Some(ref proxy_url) = cli.proxy {
+        client_builder = client_builder.proxy(build_proxy(proxy_url, cli)?);
+    }
+
+    client_builder = client_builder.tls_config(build_tls_config(cli)?);
 
     let protocol_count = [cli.http1, cli.http2, cli.http3]
         .into_iter()
@@ -202,42 +212,105 @@ async fn run(cli: Cli) -> Result<()> {
     if protocol_count > 1 {
         anyhow::bail!("--http1, --http2, and --http3 are mutually exclusive");
     }
-
-    // mTLS requires both halves; one-sided configuration would silently
-    // produce a client without client-auth.
+    // mTLS requires both halves; one-sided configuration would silently skip client auth.
     if cli.cert.is_some() != cli.key.is_some() {
         anyhow::bail!("--cert and --key must be provided together for mTLS");
     }
-
-    client_builder = client_builder.http_version_policy(select_http_version_policy(&cli)?);
-
-    // `--no-compress` is enforced per-request below (`decompress(false)`),
-    // which is sufficient for this single-request CLI; no client-level
-    // `automatic_decompression(false)` is needed.
+    client_builder = client_builder.http_version_policy(select_http_version_policy(cli)?);
 
     if let Some(max_size) = cli.max_body_size {
         client_builder = client_builder.max_decoded_body_size(max_size);
     }
-
     if let Some(ratio) = cli.max_decompression_ratio {
         client_builder = client_builder.max_decompression_ratio(ratio);
     }
+    if let Some(retry) = build_retry_policy(cli) {
+        client_builder = client_builder.retry(retry);
+    }
+    Ok(client_builder.build())
+}
 
-    if let Some(attempts) = cli.retry {
-        let mut retry_builder = RetryPolicy::builder().max_attempts(attempts);
-        if let Some(delay) = cli.retry_delay {
-            // Plain inter-retry delay: pin the backoff factor to 1
-            // explicitly so each retry waits `delay` seconds rather than
-            // growing geometrically (`delay^n`).
-            retry_builder = retry_builder
-                .initial_delay(Duration::from_secs(delay))
-                .backoff_factor(1.0);
-        }
-        client_builder = client_builder.retry(retry_builder.build());
+async fn build_multipart_body(cli: &Cli) -> Result<RequestBody> {
+    let mut multipart = Multipart::new();
+    for f in &cli.form {
+        let (name, value) = parse_form(f)?;
+        multipart = multipart.text(&name, &value)?;
+    }
+    for f in &cli.file {
+        let (name, path, filename) = parse_file_part(f)?;
+        let data = tokio::fs::read(&path)
+            .await
+            .with_context(|| format!("failed to read file: {path}"))?;
+        let fname = filename.unwrap_or_else(|| {
+            std::path::Path::new(&path)
+                .file_name()
+                .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned())
+        });
+        let mime = guess_mime(&path);
+        multipart = multipart.bytes(&name, &fname, mime, Bytes::from(data))?;
+    }
+    Ok(multipart.into_body())
+}
+
+async fn apply_body(req_builder: RequestBuilder, cli: &mut Cli) -> Result<RequestBuilder> {
+    let has_form = !cli.form.is_empty();
+    let has_files = !cli.file.is_empty();
+    let has_body = cli.body.is_some();
+    let has_body_file = cli.body_file.is_some();
+    let has_json = cli.json.is_some();
+
+    let body_count = [has_form, has_files, has_body, has_body_file, has_json]
+        .iter()
+        .filter(|&&x| x)
+        .count();
+
+    if body_count > 1 && !(has_form && has_files && body_count == 2) {
+        anyhow::bail!(
+            "--body/--body-file/--json are mutually exclusive with --form/--file; --form and --file may be combined for multipart"
+        );
     }
 
-    let client = client_builder.build();
+    if has_json {
+        let Some(json_str) = cli.json.as_deref() else {
+            anyhow::bail!("--json body is missing");
+        };
+        let _value: Value = serde_json::from_str(json_str).context("invalid JSON body string")?;
+        Ok(req_builder
+            .header("content-type", "application/json")
+            .body(json_str))
+    } else if has_body {
+        let Some(body) = cli.body.take() else {
+            anyhow::bail!("--body is missing");
+        };
+        Ok(req_builder.body(body))
+    } else if has_body_file {
+        let Some(body_file) = cli.body_file.as_deref() else {
+            anyhow::bail!("--body-file is missing");
+        };
+        let body_bytes = read_body_file(body_file).await?;
+        Ok(req_builder.body(body_bytes))
+    } else if has_files {
+        Ok(req_builder.body(build_multipart_body(cli).await?))
+    } else if has_form {
+        let mut params = Vec::new();
+        for f in &cli.form {
+            let (key, value) = parse_form(f)?;
+            params.push(format!(
+                "{}={}",
+                percent_encode(&key),
+                percent_encode(&value)
+            ));
+        }
+        let form_body = params.join("&");
+        Ok(req_builder
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(form_body))
+    } else {
+        Ok(req_builder)
+    }
+}
 
+async fn build_request(client: &Client, cli: &mut Cli, method: Method) -> Result<RequestBuilder> {
     let mut req_builder = client.request(method, &cli.url)?;
 
     for h in &cli.header {
@@ -268,368 +341,311 @@ async fn run(cli: Cli) -> Result<()> {
         req_builder = req_builder.timeout(request_timeout);
     }
 
-    let has_form = !cli.form.is_empty();
-    let has_files = !cli.file.is_empty();
-    let has_body = cli.body.is_some();
-    let has_body_file = cli.body_file.is_some();
-    let has_json = cli.json.is_some();
-
-    let body_count = [has_form, has_files, has_body, has_body_file, has_json]
-        .iter()
-        .filter(|&&x| x)
-        .count();
-
-    if body_count > 1 && !(has_form && has_files && body_count == 2) {
-        anyhow::bail!(
-            "--body/--body-file/--json are mutually exclusive with --form/--file; --form and --file may be combined for multipart"
-        );
-    }
-
-    if has_json {
-        let Some(json_str) = cli.json.as_deref() else {
-            anyhow::bail!("--json body is missing");
-        };
-        let _value: Value = serde_json::from_str(json_str).context("invalid JSON body string")?;
-        req_builder = req_builder
-            .header("content-type", "application/json")
-            .body(json_str);
-    } else if has_body {
-        let Some(body) = cli.body else {
-            anyhow::bail!("--body is missing");
-        };
-        req_builder = req_builder.body(body);
-    } else if has_body_file {
-        let Some(body_file) = cli.body_file.as_deref() else {
-            anyhow::bail!("--body-file is missing");
-        };
-        let body_bytes = read_body_file(body_file).await?;
-        req_builder = req_builder.body(body_bytes);
-    } else if has_files && has_form {
-        let mut multipart = Multipart::new();
-        for f in &cli.form {
-            let (name, value) = parse_form(f)?;
-            multipart = multipart.text(&name, &value)?;
-        }
-        for f in &cli.file {
-            let (name, path, filename) = parse_file_part(f)?;
-            let data = tokio::fs::read(&path)
-                .await
-                .with_context(|| format!("failed to read file: {path}"))?;
-            let fname = filename.unwrap_or_else(|| {
-                std::path::Path::new(&path)
-                    .file_name()
-                    .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned())
-            });
-            let mime = guess_mime(&path);
-            multipart = multipart.bytes(&name, &fname, mime, Bytes::from(data))?;
-        }
-        req_builder = req_builder.body(multipart.into_body());
-    } else if has_files {
-        let mut multipart = Multipart::new();
-        for f in &cli.file {
-            let (name, path, filename) = parse_file_part(f)?;
-            let data = tokio::fs::read(&path)
-                .await
-                .with_context(|| format!("failed to read file: {path}"))?;
-            let fname = filename.unwrap_or_else(|| {
-                std::path::Path::new(&path)
-                    .file_name()
-                    .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned())
-            });
-            let mime = guess_mime(&path);
-            multipart = multipart.bytes(&name, &fname, mime, Bytes::from(data))?;
-        }
-        req_builder = req_builder.body(multipart.into_body());
-    } else if has_form {
-        let mut params = Vec::new();
-        for f in &cli.form {
-            let (key, value) = parse_form(f)?;
-            params.push(format!(
-                "{}={}",
-                percent_encode(&key),
-                percent_encode(&value)
-            ));
-        }
-        let form_body = params.join("&");
-        req_builder = req_builder
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(form_body);
-    }
+    req_builder = apply_body(req_builder, cli).await?;
 
     if cli.no_compress {
         req_builder = req_builder.decompress(false);
     }
+    Ok(req_builder)
+}
 
-    let start = Instant::now();
-
+async fn execute_request(req_builder: RequestBuilder) -> Result<Response> {
     #[allow(
         clippy::large_futures,
         reason = "the core RequestBuilder::send future is large because it carries the hyper and h2 state machine inline"
     )]
     let send_result = req_builder.send().await;
+    send_result.map_err(Into::into)
+}
 
-    match send_result {
-        Ok(mut response) => {
-            let elapsed = start.elapsed();
-            let status = response.status();
-            let is_success = status.is_success();
-
-            if cli.json_output || cli.ndjson {
-                let body_result = response.bytes().await;
-                let body_len = body_result.as_ref().ok().map(bytes::Bytes::len);
-                let mut json_errors: Vec<String> = Vec::new();
-                if let Err(ref e) = body_result {
-                    json_errors.push(crate::output::redact_credentials(&e.to_string()));
-                }
-
-                let body_b64 = if cli.base64 {
-                    body_result.as_ref().ok().map(|b| base64_encode(b))
-                } else {
-                    None
-                };
-
-                let mut json_val = build_json_response(
-                    &response,
-                    elapsed,
-                    body_len,
-                    cli.base64,
-                    body_b64.as_deref(),
-                    &json_errors,
-                );
-
-                if !cli.json_output {
-                    // NDJSON mode: redirect hops are emitted as their own
-                    // chronological records below, so embedding them again
-                    // in the final record's `history` would double-report
-                    // each hop.
-                    if let Some(obj) = json_val.as_object_mut() {
-                        obj.remove("history");
-                    }
-                }
-
-                if cli.json_output {
-                    let output = serde_json::to_string_pretty(&json_val)?;
-                    if let Some(ref path) = cli.output {
-                        let mut f = create_output_file(path, cli.no_clobber).await?;
-                        tokio::io::AsyncWriteExt::write_all(&mut f, output.as_bytes()).await?;
-                    } else {
-                        println!("{output}");
-                    }
-                } else {
-                    // NDJSON records are chronological: redirect hops
-                    // oldest-first, then the final response.
-                    let mut lines: Vec<Value> = Vec::new();
-                    for entry in response.history() {
-                        lines.push(json!({
-                            "type": "redirect",
-                            "status": entry.status().as_u16(),
-                            "url": safe_url_for_display(entry.url().as_str()),
-                            "version": version_string(entry.version()),
-                        }));
-                    }
-                    lines.push(json_val);
-                    if let Some(ref path) = cli.output {
-                        let output: String = lines
-                            .iter()
-                            .map(|l| serde_json::to_string(l).unwrap_or_default())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let mut f = create_output_file(path, cli.no_clobber).await?;
-                        tokio::io::AsyncWriteExt::write_all(
-                            &mut f,
-                            format!("{output}\n").as_bytes(),
-                        )
-                        .await?;
-                    } else {
-                        for line in &lines {
-                            println!("{}", serde_json::to_string(line)?);
-                        }
-                    }
-                }
-                // A body read failure is a real error: the JSON record has
-                // been emitted (with the message in `errors`), but the
-                // process must still exit non-zero with the mapped code.
-                if let Err(e) = body_result {
-                    return Err(e.into());
-                }
-                if cli.check_status && !is_success {
-                    return Err(StatusError(status.as_u16()).into());
-                }
-                return Ok(());
-            }
-
-            if cli.include || cli.verbose {
-                if !response.history().is_empty() {
-                    eprintln!(
-                        "\n--- Redirect History ({} hops) ---",
-                        response.history().len()
-                    );
-                    for (i, entry) in response.history().iter().enumerate() {
-                        eprintln!(
-                            "  Hop {}: {} {} {}",
-                            i + 1,
-                            entry.status(),
-                            entry.url().path(),
-                            version_string(entry.version()),
-                        );
-                        eprint!("{}", format_headers(entry.headers(), cli.verbose, true));
-                    }
-                    eprintln!();
-                }
-
-                eprint!(
-                    "< HTTP/{} {} {}\r\n",
-                    version_string(response.version()),
-                    status.as_u16(),
-                    status.canonical_reason().unwrap_or("")
-                );
-                eprint!("{}", format_headers(response.headers(), cli.verbose, true));
-                eprintln!("\n--- Response time: {:.3}s ---\n", elapsed.as_secs_f64());
-            }
-
-            if cli.headers_only {
-                let header_str = format!(
-                    "HTTP/{} {} {}\r\n{}",
-                    version_string(response.version()),
-                    status.as_u16(),
-                    status.canonical_reason().unwrap_or(""),
-                    format_headers(response.headers(), false, true)
-                );
-                if let Some(ref path) = cli.output {
-                    let mut f = create_output_file(path, cli.no_clobber).await?;
-                    tokio::io::AsyncWriteExt::write_all(&mut f, header_str.as_bytes()).await?;
-                } else {
-                    print!("{header_str}");
-                }
-                if cli.check_status && !is_success {
-                    return Err(StatusError(status.as_u16()).into());
-                }
-                return Ok(());
-            }
-
-            if cli.no_body {
-                if cli.check_status && !is_success {
-                    return Err(StatusError(status.as_u16()).into());
-                }
-                return Ok(());
-            }
-
-            let mut output_file: Option<tokio::fs::File> = None;
-            let mut output_path: Option<PathBuf> = None;
-
-            if let Some(ref path) = cli.output {
-                output_path = Some(path.clone());
-                let f = create_output_file(path, cli.no_clobber).await?;
-                output_file = Some(f);
-            } else if cli.download {
-                let filename = derive_filename(&response).unwrap_or_else(|| "download".to_owned());
-                let path = std::path::Path::new(&filename);
-                if cli.no_clobber && path.exists() {
-                    anyhow::bail!(
-                        "output file already exists: {} (remove --no-clobber to allow overwrite)",
-                        path.display()
-                    );
-                }
-                if path.exists() {
-                    let stem = path.file_stem().unwrap_or_default();
-                    let ext = path
-                        .extension()
-                        .map(|e| format!(".{}", e.to_string_lossy()))
-                        .unwrap_or_default();
-                    // A u64 range iterator terminates instead of wrapping,
-                    // so a pathological filesystem cannot loop forever.
-                    // Each candidate is created with O_CREAT|O_EXCL so
-                    // concurrent downloads cannot truncate each other's files.
-                    let mut created: Option<(PathBuf, tokio::fs::File)> = None;
-                    for counter in 1u64.. {
-                        let candidate = format!("{} ({}){}", stem.to_string_lossy(), counter, ext);
-                        match tokio::fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(&candidate)
-                            .await
-                        {
-                            Ok(f) => {
-                                created = Some((PathBuf::from(candidate), f));
-                                break;
-                            }
-                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                            Err(e) => {
-                                anyhow::bail!("failed to create: {candidate} ({e})");
-                            }
-                        }
-                    }
-                    match created {
-                        Some((new_path, f)) => {
-                            output_path = Some(new_path);
-                            output_file = Some(f);
-                        }
-                        None => anyhow::bail!(
-                            "could not find an unused filename for download after u64::MAX attempts"
-                        ),
-                    }
-                } else {
-                    let f = tokio::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(path)
-                        .await
-                        .with_context(|| format!("failed to create: {}", path.display()))?;
-                    output_file = Some(f);
-                }
-            }
-
-            if let Some(ref path) = output_path {
-                eprintln!("Saving to: {}", path.display());
-            }
-
-            let mut stream = response.bytes_stream()?;
-            // Warn if writing binary body to a terminal
-            if std::io::stdout().is_terminal() {
-                if let Some(ct) = response.headers().get("content-type") {
-                    if let Ok(ct_str) = ct.to_str() {
-                        if is_binary_content_type(ct_str) {
-                            eprintln!("Warning: binary content type detected; writing to terminal may produce garbled output");
-                        }
-                    }
-                }
-            }
-            let mut total_bytes: usize = 0;
-
-            while let Some(chunk_result) = stream.next().await {
-                let chunk = chunk_result?;
-                total_bytes += chunk.len();
-
-                if let Some(ref mut f) = output_file {
-                    f.write_all(&chunk).await?;
-                } else {
-                    let mut stdout = tokio::io::stdout();
-                    stdout.write_all(&chunk).await?;
-                    stdout.flush().await?;
-                }
-            }
-
-            if let Some(mut f) = output_file {
-                f.flush().await?;
-            }
-
-            if cli.verbose {
-                eprintln!();
-                eprintln!("Status: {}", status.as_u16());
-                eprintln!("Body: {total_bytes} bytes");
-                eprintln!("Time: {:.3}s", elapsed.as_secs_f64());
-            }
-
-            if cli.check_status && !is_success {
-                return Err(StatusError(status.as_u16()).into());
-            }
-            Ok(())
-        }
-        // Return the error so main() maps it to an exit code. Using
-        // std::process::exit here would skip destructors (pool guards,
-        // buffered writers) on the error path.
-        Err(err) => Err(err.into()),
+fn check_status(cli: &Cli, status: http::StatusCode, is_success: bool) -> Result<()> {
+    if cli.check_status && !is_success {
+        return Err(StatusError(status.as_u16()).into());
     }
+    Ok(())
+}
+
+fn print_response_headers(cli: &Cli, response: &Response, elapsed: Duration) {
+    let status = response.status();
+    if !response.history().is_empty() {
+        eprintln!(
+            "\n--- Redirect History ({} hops) ---",
+            response.history().len()
+        );
+        for (i, entry) in response.history().iter().enumerate() {
+            eprintln!(
+                "  Hop {}: {} {} {}",
+                i + 1,
+                entry.status(),
+                entry.url().path(),
+                version_string(entry.version()),
+            );
+            eprint!("{}", format_headers(entry.headers(), cli.verbose, true));
+        }
+        eprintln!();
+    }
+
+    eprint!(
+        "< HTTP/{} {} {}\r\n",
+        version_string(response.version()),
+        status.as_u16(),
+        status.canonical_reason().unwrap_or("")
+    );
+    eprint!("{}", format_headers(response.headers(), cli.verbose, true));
+    eprintln!("\n--- Response time: {:.3}s ---\n", elapsed.as_secs_f64());
+}
+
+async fn write_headers_only(cli: &Cli, response: &Response) -> Result<()> {
+    let status = response.status();
+    let header_str = format!(
+        "HTTP/{} {} {}\r\n{}",
+        version_string(response.version()),
+        status.as_u16(),
+        status.canonical_reason().unwrap_or(""),
+        format_headers(response.headers(), false, true)
+    );
+    if let Some(ref path) = cli.output {
+        let mut f = create_output_file(path, cli.no_clobber).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut f, header_str.as_bytes()).await?;
+    } else {
+        print!("{header_str}");
+    }
+    Ok(())
+}
+
+async fn write_json_response(
+    cli: &Cli,
+    response: &mut Response,
+    elapsed: Duration,
+    status: http::StatusCode,
+    is_success: bool,
+) -> Result<()> {
+    let body_result = response.bytes().await;
+    let body_len = body_result.as_ref().ok().map(bytes::Bytes::len);
+    let mut json_errors: Vec<String> = Vec::new();
+    if let Err(ref e) = body_result {
+        json_errors.push(crate::output::redact_credentials(&e.to_string()));
+    }
+
+    let body_b64 = if cli.base64 {
+        body_result.as_ref().ok().map(|b| base64_encode(b))
+    } else {
+        None
+    };
+
+    let mut json_val = build_json_response(
+        response,
+        elapsed,
+        body_len,
+        cli.base64,
+        body_b64.as_deref(),
+        &json_errors,
+    );
+
+    if !cli.json_output {
+        // NDJSON emits redirect hops separately; drop the duplicate history.
+        if let Some(obj) = json_val.as_object_mut() {
+            obj.remove("history");
+        }
+    }
+
+    if cli.json_output {
+        let output = serde_json::to_string_pretty(&json_val)?;
+        if let Some(ref path) = cli.output {
+            let mut f = create_output_file(path, cli.no_clobber).await?;
+            tokio::io::AsyncWriteExt::write_all(&mut f, output.as_bytes()).await?;
+        } else {
+            println!("{output}");
+        }
+    } else {
+        let mut lines: Vec<Value> = Vec::new();
+        for entry in response.history() {
+            lines.push(json!({
+                "type": "redirect",
+                "status": entry.status().as_u16(),
+                "url": safe_url_for_display(entry.url().as_str()),
+                "version": version_string(entry.version()),
+            }));
+        }
+        lines.push(json_val);
+        if let Some(ref path) = cli.output {
+            let output: String = lines
+                .iter()
+                .map(|l| serde_json::to_string(l).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut f = create_output_file(path, cli.no_clobber).await?;
+            tokio::io::AsyncWriteExt::write_all(&mut f, format!("{output}\n").as_bytes()).await?;
+        } else {
+            for line in &lines {
+                println!("{}", serde_json::to_string(line)?);
+            }
+        }
+    }
+    // The record was emitted with the message in errors; still exit non-zero.
+    if let Err(e) = body_result {
+        return Err(e.into());
+    }
+    check_status(cli, status, is_success)
+}
+
+async fn create_unique_download_file(path: &std::path::Path) -> Result<(PathBuf, tokio::fs::File)> {
+    let stem = path.file_stem().unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    // O_CREAT|O_EXCL keeps concurrent downloads from truncating each other.
+    let mut created: Option<(PathBuf, tokio::fs::File)> = None;
+    for counter in 1u64.. {
+        let candidate = format!("{} ({}){}", stem.to_string_lossy(), counter, ext);
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+            .await
+        {
+            Ok(f) => {
+                created = Some((PathBuf::from(candidate), f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                anyhow::bail!("failed to create: {candidate} ({e})");
+            }
+        }
+    }
+    match created {
+        Some(created) => Ok(created),
+        None => {
+            anyhow::bail!("could not find an unused filename for download after u64::MAX attempts")
+        }
+    }
+}
+
+async fn open_response_output(
+    cli: &Cli,
+    response: &Response,
+) -> Result<(Option<PathBuf>, Option<tokio::fs::File>)> {
+    if let Some(ref path) = cli.output {
+        let f = create_output_file(path, cli.no_clobber).await?;
+        return Ok((Some(path.clone()), Some(f)));
+    }
+    if cli.download {
+        let filename = derive_filename(response).unwrap_or_else(|| "download".to_owned());
+        let path = std::path::Path::new(&filename);
+        if cli.no_clobber && path.exists() {
+            anyhow::bail!(
+                "output file already exists: {} (remove --no-clobber to allow overwrite)",
+                path.display()
+            );
+        }
+        if path.exists() {
+            let (new_path, f) = create_unique_download_file(path).await?;
+            return Ok((Some(new_path), Some(f)));
+        }
+        let f = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .await
+            .with_context(|| format!("failed to create: {}", path.display()))?;
+        return Ok((Some(path.to_path_buf()), Some(f)));
+    }
+    Ok((None, None))
+}
+
+fn warn_if_binary_to_terminal(response: &Response) {
+    if std::io::stdout().is_terminal() {
+        if let Some(ct) = response.headers().get("content-type") {
+            if let Ok(ct_str) = ct.to_str() {
+                if is_binary_content_type(ct_str) {
+                    eprintln!("Warning: binary content type detected; writing to terminal may produce garbled output");
+                }
+            }
+        }
+    }
+}
+
+async fn write_streamed_response(
+    cli: &Cli,
+    response: &mut Response,
+    elapsed: Duration,
+) -> Result<()> {
+    let (output_path, mut output_file) = open_response_output(cli, response).await?;
+    if let Some(ref path) = output_path {
+        eprintln!("Saving to: {}", path.display());
+    }
+
+    let mut stream = response.bytes_stream()?;
+    warn_if_binary_to_terminal(response);
+    let mut total_bytes: usize = 0;
+
+    while let Some(chunk_result) = stream.next().await {
+        let chunk = chunk_result?;
+        total_bytes += chunk.len();
+
+        if let Some(ref mut f) = output_file {
+            f.write_all(&chunk).await?;
+        } else {
+            let mut stdout = tokio::io::stdout();
+            stdout.write_all(&chunk).await?;
+            stdout.flush().await?;
+        }
+    }
+
+    if let Some(mut f) = output_file {
+        f.flush().await?;
+    }
+
+    if cli.verbose {
+        let status = response.status();
+        eprintln!();
+        eprintln!("Status: {}", status.as_u16());
+        eprintln!("Body: {total_bytes} bytes");
+        eprintln!("Time: {:.3}s", elapsed.as_secs_f64());
+    }
+    Ok(())
+}
+
+async fn write_response(cli: &Cli, mut response: Response, elapsed: Duration) -> Result<()> {
+    let status = response.status();
+    let is_success = status.is_success();
+
+    if cli.json_output || cli.ndjson {
+        return write_json_response(cli, &mut response, elapsed, status, is_success).await;
+    }
+
+    if cli.include || cli.verbose {
+        print_response_headers(cli, &response, elapsed);
+    }
+
+    if cli.headers_only {
+        write_headers_only(cli, &response).await?;
+        return check_status(cli, status, is_success);
+    }
+
+    if cli.no_body {
+        return check_status(cli, status, is_success);
+    }
+
+    write_streamed_response(cli, &mut response, elapsed).await?;
+    check_status(cli, status, is_success)
+}
+
+async fn run(mut cli: Cli) -> Result<()> {
+    if let Some(ref shell) = cli.generate_completion {
+        write_completions(shell);
+        return Ok(());
+    }
+
+    let method = parse_method(&cli)?;
+    let client = build_client(&cli).await?;
+    let request = build_request(&client, &mut cli, method).await?;
+
+    let start = Instant::now();
+    let response = execute_request(request).await?;
+    write_response(&cli, response, start.elapsed()).await
 }
 
 #[tokio::main]

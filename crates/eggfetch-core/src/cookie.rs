@@ -1,11 +1,4 @@
-//! Cookie subsystem: parsing, matching, and jar management.
-//!
-//! This module implements an HTTP-client cookie jar following RFC 6265
-//! semantics. It handles `Set-Cookie` parsing, domain/path/secure matching,
-//! cookie serialization for requests, and thread-safe storage.
-//!
-//! The [`CookieJar`] is the central type: it stores cookies and answers
-//! queries about which cookies should be sent for a given URL.
+//! RFC 6265 cookie parsing, matching, and jar management.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +7,6 @@ use std::time::SystemTime;
 
 use url::Url;
 
-/// Global monotonic counter for cookie creation ordering.
 static CREATION_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// The `SameSite` cookie attribute.
@@ -38,42 +30,23 @@ impl From<cookie::SameSite> for SameSite {
     }
 }
 
-/// A stored HTTP cookie with all relevant attributes.
-///
-/// # Security
-///
-/// The `Debug` implementation redacts the cookie `value`: cookie values
-/// routinely carry session identifiers and CSRF tokens, so they must never
-/// appear in logs, panic messages, or test snapshots. Use [`Cookie::value`]
-/// or [`Cookie::name_value_pair`] to access the raw value when actually
-/// serializing a `Cookie` header.
+/// A stored HTTP cookie; its `Debug` implementation redacts the value.
 #[derive(Clone)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "the four flags are the independent RFC 6265 cookie attributes (host-only, secure, http-only, persistent) stored exactly as Set-Cookie declared them"
 )]
 pub struct Cookie {
-    /// Cookie name.
     pub(crate) name: String,
-    /// Cookie value.
     pub(crate) value: String,
-    /// Effective domain (normalized, no leading dot).
     pub(crate) domain: String,
-    /// Whether this cookie is restricted to the exact host that set it.
     pub(crate) host_only: bool,
-    /// Cookie path.
     pub(crate) path: String,
-    /// Whether the cookie requires a secure connection.
     pub(crate) secure: bool,
-    /// Whether the cookie is inaccessible to client-side scripts.
     pub(crate) http_only: bool,
-    /// The `SameSite` attribute, if present.
     pub(crate) same_site: Option<SameSite>,
-    /// Absolute expiry time, if the cookie is persistent.
     pub(crate) expires: Option<SystemTime>,
-    /// Whether the cookie has an explicit expiry (persistent cookie).
     pub(crate) persistent: bool,
-    /// Monotonic creation index for ordering among same-name cookies.
     pub(crate) creation_index: u64,
 }
 
@@ -169,7 +142,6 @@ impl Cookie {
     }
 }
 
-/// Replacement key for stored cookies: `name + domain + path`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct CookieKey {
     name: String,
@@ -180,8 +152,7 @@ struct CookieKey {
 impl CookieKey {
     fn new(name: &str, domain: &str, path: &str) -> Self {
         Self {
-            // RFC 6265 cookie names are case-sensitive; only the domain
-            // is ASCII case-insensitive (§5.1.3, §5.2.3).
+            // RFC 6265 names are case-sensitive; domains are ASCII-insensitive.
             name: name.to_owned(),
             domain: domain.to_lowercase(),
             path: path.to_owned(),
@@ -189,10 +160,6 @@ impl CookieKey {
     }
 }
 
-/// Inner state of the cookie jar, protected by a read-write lock.
-///
-/// `Debug` reports only the entry count: the entries themselves hold
-/// secret cookie values (see [`Cookie`]).
 struct JarInner {
     cookies: HashMap<CookieKey, Cookie>,
     next_expiry: Option<SystemTime>,
@@ -248,13 +215,7 @@ impl std::fmt::Debug for JarInner {
     }
 }
 
-/// A thread-safe cookie jar.
-///
-/// The jar stores cookies and answers queries about which cookies should
-/// be sent for a given URL. It is safe to share across threads via `Clone`
-/// (the inner state is `Arc`-wrapped).
-///
-/// `Debug` reports only the entry count, never cookie values.
+/// A thread-safe cookie jar; `Debug` exposes only the entry count.
 #[derive(Clone)]
 pub struct CookieJar {
     inner: Arc<RwLock<JarInner>>,
@@ -262,9 +223,7 @@ pub struct CookieJar {
 
 impl std::fmt::Debug for CookieJar {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `try_read` so diagnostics never block (or deadlock when a panic
-        // message is rendered while the jar lock is already held).
-        // `None` means the length was unavailable without blocking.
+        // Avoid blocking diagnostics if the jar lock is already held.
         let len = self.inner.try_read().map(|inner| inner.cookies.len()).ok();
         f.debug_struct("CookieJar")
             .field("len", &len)
@@ -290,11 +249,7 @@ impl CookieJar {
         }
     }
 
-    /// Create a cookie jar pre-loaded with a single cookie.
-    ///
-    /// Invalid names/values are dropped (the jar stays empty) so this
-    /// infallible constructor keeps its signature; use [`Self::set`] when
-    /// the caller must observe validation failures.
+    /// Create a jar with one cookie, ignoring invalid names or values.
     #[must_use]
     pub fn with_initial_cookie(cookie: Cookie) -> Self {
         let jar = Self::new();
@@ -302,14 +257,7 @@ impl CookieJar {
         jar
     }
 
-    /// Parse `Set-Cookie` headers and update the jar.
-    ///
-    /// `response_url` is the URL of the response that contained the headers.
-    /// Each header value is parsed independently; they are never comma-split.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
+    /// Parse each `Set-Cookie` header independently; values are not comma-split.
     pub fn update_from_response(&self, response_url: &Url, set_cookie_headers: &[String]) {
         let response_host = response_url.host_str().unwrap_or("");
         let now = SystemTime::now();
@@ -341,13 +289,7 @@ impl CookieJar {
         jar.recompute_next_expiry();
     }
 
-    /// Get matching cookies for a request URL, serialized as a `Cookie` header.
-    ///
-    /// Returns `None` if no cookies match.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
+    /// Return matching cookies as a `Cookie` header, or `None` if there are none.
     #[must_use]
     pub fn cookies_for_url(&self, url: &Url) -> Option<String> {
         self.expire_if_due();
@@ -360,7 +302,6 @@ impl CookieJar {
         let is_secure = url.scheme() == "https";
         let url_path = url.path();
 
-        // Collect matching cookies.
         let mut matches: Vec<&Cookie> = jar
             .cookies
             .values()
@@ -371,9 +312,7 @@ impl CookieJar {
             return None;
         }
 
-        // RFC 6265 §5.4: cookies with longer paths are listed before
-        // cookies with shorter paths; among equal-length paths, earlier
-        // creation comes first. No name key: ordering is global.
+        // RFC 6265 §5.4: longer paths precede shorter paths; ties use creation order.
         matches.sort_by(|a, b| {
             b.path
                 .len()
@@ -381,8 +320,7 @@ impl CookieJar {
                 .then_with(|| a.creation_index.cmp(&b.creation_index))
         });
 
-        // Deduplicate by case-sensitive name and path. The same cookie name
-        // may legitimately be sent for multiple matching paths.
+        // Keep same-name cookies when their matching paths differ.
         let mut seen: HashSet<(&str, &str)> = HashSet::new();
         let mut result = String::new();
         for c in &matches {
@@ -403,11 +341,7 @@ impl CookieJar {
         }
     }
 
-    /// Get all cookies in the jar.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
+    /// Return all cookies in the jar.
     #[must_use]
     pub fn all_cookies(&self) -> Vec<Cookie> {
         self.expire_if_due();
@@ -418,15 +352,7 @@ impl CookieJar {
         jar.cookies.values().cloned().collect()
     }
 
-    /// Get a specific cookie by name.
-    ///
-    /// If `domain` and `path` are provided, performs an exact lookup.
-    /// If only `name` is provided, returns a cookie only when that name is
-    /// unambiguous across the jar.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
+    /// Look up a cookie by name, optionally matching an exact domain and path.
     #[must_use]
     pub fn get(&self, name: &str, domain: Option<&str>, path: Option<&str>) -> Option<Cookie> {
         self.expire_if_due();
@@ -440,30 +366,15 @@ impl CookieJar {
             return jar.cookies.get(&key).cloned();
         }
 
-        // Without domain+path, find all cookies with this (case-sensitive) name.
         let matching: Vec<&Cookie> = jar.cookies.values().filter(|c| c.name == name).collect();
 
         (matching.len() == 1).then(|| matching[0].clone())
     }
 
-    /// Set a cookie explicitly.
-    ///
-    /// Already-expired persistent cookies are rejected rather than
-    /// stored, so they are never transiently visible or counted before
-    /// the next lazy `expire_stale()`.
-    ///
-    /// Values are validated per RFC 6265 `cookie-octet` so a programmatic
-    /// `;`/`,`/CTL cannot split the serialized `Cookie` header into extra
-    /// pairs.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
+    /// Store a cookie after RFC 6265 name and value validation.
     ///
     /// # Errors
-    ///
-    /// Returns [`crate::error::Error::InvalidHeaderValue`] if the name or
-    /// value fails RFC 6265 validation.
+    /// Returns [`crate::error::Error::InvalidHeaderValue`] if validation fails.
     pub fn set(&self, cookie: Cookie) -> Result<(), crate::error::Error> {
         if !is_valid_cookie_name(&cookie.name) {
             return Err(crate::error::Error::InvalidHeaderValue(format!(
@@ -479,8 +390,7 @@ impl CookieJar {
         if cookie.persistent {
             if let Some(expires) = cookie.expires {
                 if SystemTime::now() >= expires {
-                    // Drop any existing entry instead of inserting an
-                    // expired replacement.
+                    // An expired replacement deletes the existing cookie.
                     let key = CookieKey::new(&cookie.name, &cookie.domain, &cookie.path);
                     let mut jar = self
                         .inner
@@ -500,23 +410,10 @@ impl CookieJar {
         Ok(())
     }
 
-    /// Set a "default" cookie that matches every URL.
-    ///
-    /// Default cookies have an empty domain and are not host-only, so
-    /// they are sent on all requests regardless of the target host.
-    /// This is used for pre-populated cookies from a dict (e.g.
-    /// `Client(cookies={"name": "value"})`).
-    ///
-    /// Values are validated per RFC 6265 `cookie-octet`.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
+    /// Store a cookie with an empty domain that matches every host.
     ///
     /// # Errors
-    ///
-    /// Returns [`crate::error::Error::InvalidHeaderValue`] if the name or
-    /// value fails RFC 6265 validation.
+    /// Returns [`crate::error::Error::InvalidHeaderValue`] if validation fails.
     pub fn set_default_cookie(
         &self,
         name: String,
@@ -555,10 +452,6 @@ impl CookieJar {
     }
 
     /// Delete a cookie by name, domain, and path.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
     pub fn delete(&self, name: &str, domain: &str, path: &str) {
         let key = CookieKey::new(name, domain, path);
         let mut jar = self
@@ -569,10 +462,6 @@ impl CookieJar {
     }
 
     /// Remove all cookies from the jar.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
     pub fn clear(&self) {
         let mut jar = self
             .inner
@@ -582,11 +471,7 @@ impl CookieJar {
         jar.next_expiry = None;
     }
 
-    /// Returns the number of cookies in the jar.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
+    /// Return the number of cookies in the jar.
     #[must_use]
     pub fn len(&self) -> usize {
         self.inner
@@ -596,11 +481,7 @@ impl CookieJar {
             .len()
     }
 
-    /// Returns `true` if the jar is empty.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
+    /// Return whether the jar is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inner
@@ -611,13 +492,9 @@ impl CookieJar {
     }
 
     /// Expire cookies that have passed their expiry time.
-    ///
-    /// Lock poisoning is recovered from internally: the jar protects a
-    /// plain map with no cross-entry invariants, so a panicked writer
-    /// cannot leave it inconsistent.
     pub fn expire_stale(&self) {
         let now = SystemTime::now();
-        // Single write-locked check-and-evict; no read-then-write window.
+        // Check and evict under one write lock.
         let mut jar = self
             .inner
             .write()
@@ -651,19 +528,15 @@ impl CookieJar {
     }
 }
 
-/// Check whether a cookie matches a request.
 fn cookie_matches(cookie: &Cookie, url_host: &str, url_path: &str, is_secure: bool) -> bool {
-    // Secure cookies only sent over HTTPS.
     if cookie.secure && !is_secure {
         return false;
     }
 
-    // Default cookies (empty domain, not host-only) match every URL.
     if !cookie.host_only && cookie.domain.is_empty() {
         return path_matches(url_path, &cookie.path);
     }
 
-    // Domain matching.
     if cookie.host_only {
         if !url_host.eq_ignore_ascii_case(&cookie.domain) {
             return false;
@@ -672,14 +545,9 @@ fn cookie_matches(cookie: &Cookie, url_host: &str, url_path: &str, is_secure: bo
         return false;
     }
 
-    // Path matching.
     path_matches(url_path, &cookie.path)
 }
 
-/// Check if `request_path` matches the cookie's `cookie_path` per RFC 6265.
-///
-/// A cookie's path matches if the request path starts with the cookie path.
-/// The "/" path matches everything. Both strings must start with "/".
 fn path_matches(request_path: &str, cookie_path: &str) -> bool {
     if !request_path.starts_with('/') || !cookie_path.starts_with('/') {
         return false;
@@ -689,12 +557,11 @@ fn path_matches(request_path: &str, cookie_path: &str) -> bool {
         return true;
     }
 
-    // The cookie path must be a prefix of the request path.
     if !request_path.starts_with(cookie_path) {
         return false;
     }
 
-    // If the cookie path doesn't end with "/", the next char in request_path must be "/".
+    // RFC 6265 path matching requires a slash boundary after the prefix.
     if cookie_path.ends_with('/') {
         true
     } else {
@@ -702,25 +569,15 @@ fn path_matches(request_path: &str, cookie_path: &str) -> bool {
     }
 }
 
-/// Check if `host` domain-matches `domain` per RFC 6265.
-///
-/// A host domain-matches a domain if:
-/// - The host is an exact match, OR
-/// - The host is a suffix of the domain with a leading "." (i.e., is a subdomain).
-///
-/// For our purposes: `host` matches `domain` if `host` equals `domain`
-/// or `host` ends with `.{domain}` (case-insensitive).
 fn domain_matches(host: &str, domain: &str) -> bool {
     if host.eq_ignore_ascii_case(domain) {
         return true;
     }
-    // RFC 6265 §5.2.3: IP literals match only by exact equality; a suffix
-    // match like `sub.1.2.3.4` vs `1.2.3.4` must not match.
+    // RFC 6265 §5.2.3 restricts IP literals to exact matches.
     if is_ip_address(host) || is_ip_address(domain) {
         return false;
     }
-    // RFC 6265 domain matching is ASCII case-insensitive; compare bytes
-    // directly so the hot cookie-jar path performs no heap allocation.
+    // Compare ASCII-insensitively without allocating on the cookie-jar hot path.
     let host = host.as_bytes();
     let domain = domain.as_bytes();
     host.len() > domain.len() + 1
@@ -728,15 +585,11 @@ fn domain_matches(host: &str, domain: &str) -> bool {
         && host[host.len() - domain.len()..].eq_ignore_ascii_case(domain)
 }
 
-/// Determine if a string is an IP address (v4 or v6).
 fn is_ip_address(s: &str) -> bool {
     s.parse::<std::net::IpAddr>().is_ok()
 }
 
-/// Validate a cookie name per RFC 6265.
-///
-/// Cookie names must not be empty and must consist of valid token characters.
-/// We reject names containing control characters, spaces, tabs, or separators.
+/// Validate an RFC 6265 cookie name.
 pub(crate) fn is_valid_cookie_name(name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -746,13 +599,7 @@ pub(crate) fn is_valid_cookie_name(name: &str) -> bool {
         .any(|b| b <= 0x20 || b == 0x7f || b == b'"' || b == b',' || b == b';' || b == b'\\')
 }
 
-/// Validate a cookie value per RFC 6265 §4.2.1 `cookie-octet`.
-///
-/// Allowed: `%x21 / %x23-2B / %x2D-3A / %x3C-5B / %x5D-7E` (empty included).
-/// This rejects `;`, `,`, whitespace, CTLs, DEL, non-ASCII, `"` and `\`,
-/// which would otherwise split the serialized `Cookie` header into extra
-/// pairs (`value = "abc; evil=1"` serializes as two pairs). `=` is allowed
-/// (it stays inside the value after the first `=` split).
+/// Validate a cookie value against RFC 6265 `cookie-octet`.
 pub(crate) fn is_valid_cookie_value(value: &str) -> bool {
     value.bytes().all(|b| {
         b == 0x21
@@ -763,13 +610,6 @@ pub(crate) fn is_valid_cookie_value(value: &str) -> bool {
     })
 }
 
-/// Compute the default cookie path from the response URL path per RFC 6265.
-///
-/// The default path is computed by:
-/// 1. If the path is empty or doesn't start with "/", use "/".
-/// 2. If the path contains no more than one "/", use "/".
-/// 3. Otherwise, output the path from the first character to the character
-///    before the last "/".
 fn default_cookie_path(url_path: &str) -> String {
     if url_path.is_empty() || !url_path.starts_with('/') {
         return "/".to_owned();
@@ -780,9 +620,6 @@ fn default_cookie_path(url_path: &str) -> String {
     }
 }
 
-/// Parse a single `Set-Cookie` header value into a `Cookie`.
-///
-/// Returns `None` if the header is invalid or should be rejected.
 fn parse_set_cookie(header_value: &str, response_url: &Url, response_host: &str) -> Option<Cookie> {
     let Ok(parsed) = cookie::Cookie::parse_encoded(header_value) else {
         #[cfg(feature = "tracing")]
@@ -797,43 +634,28 @@ fn parse_set_cookie(header_value: &str, response_url: &Url, response_host: &str)
         return None;
     }
 
-    // Determine domain and host-only.
     let (domain, host_only) = match parsed.domain() {
         Some(raw_domain) => {
-            // Strip leading dot(s).
             let normalized = raw_domain.trim_start_matches('.').to_owned();
 
             if normalized.is_empty() {
                 return None;
             }
 
-            // RFC 6265 §5.3 step 5: an explicit `Domain` that names an IP
-            // literal is accepted only when it names exactly the response
-            // host. `domain_matches` below already restricts IP literals to
-            // exact equality (§5.2.3), so this narrows nothing: a different
-            // IP literal still fails the domain-match check.
-            //
-            // ADR-0009 rule 3: the facade's `http.cookiejar` (the jar HTTPX
-            // 0.28.1 uses) accepts the exact-match cookie, and both jars
-            // observe this header, so they must reach the same verdict.
+            // RFC 6265 permits an IP Domain only when it matches the response host.
             if is_ip_address(&normalized) && !normalized.eq_ignore_ascii_case(response_host) {
                 return None;
             }
 
-            // Validate: the setting host must domain-match the Domain attribute.
             if !domain_matches(response_host, &normalized) {
                 return None;
             }
 
             (normalized, false)
         }
-        None => {
-            // No Domain attribute: host-only cookie for the response host.
-            (response_host.to_owned(), true)
-        }
+        None => (response_host.to_owned(), true),
     };
 
-    // Determine path.
     let path = match parsed.path() {
         Some(p) if p.starts_with('/') => p.to_owned(),
         _ => default_cookie_path(response_url.path()),
@@ -843,7 +665,6 @@ fn parse_set_cookie(header_value: &str, response_url: &Url, response_host: &str)
     let http_only = parsed.http_only().unwrap_or(false);
     let same_site = parsed.same_site().map(SameSite::from);
 
-    // Max-Age and Expires handling.
     let (persistent, expires) = resolve_expiration(&parsed);
 
     Some(Cookie {
@@ -861,23 +682,18 @@ fn parse_set_cookie(header_value: &str, response_url: &Url, response_host: &str)
     })
 }
 
-/// Resolve cookie expiration from Max-Age and Expires attributes.
-///
-/// Max-Age takes precedence over Expires.
-/// Max-Age <= 0 means the cookie should be deleted (returns expiry in the past).
+/// Resolve expiry, with Max-Age taking precedence over Expires.
 fn resolve_expiration(parsed: &cookie::Cookie<'_>) -> (bool, Option<SystemTime>) {
     const MAX_AGE_CAP_SECS: u64 = 400 * 24 * 60 * 60;
     if let Some(max_age) = parsed.max_age() {
         let duration_secs = max_age.whole_seconds();
 
         if max_age.is_negative() || duration_secs == 0 {
-            // Max-Age <= 0: mark for deletion by setting expiry to UNIX epoch.
+            // Non-positive Max-Age marks the cookie for deletion.
             return (true, Some(SystemTime::UNIX_EPOCH));
         }
 
-        // Positive Max-Age: compute expiry from now, capping at 400 days
-        // (RFC 6265bis / browser behavior). A huge Max-Age (e.g. u64 overflow)
-        // must not become an immortal 400-year cookie via the overflow fallback.
+        // Cap positive Max-Age at the browser-style 400-day limit.
         #[allow(
             clippy::cast_sign_loss,
             reason = "the negative and zero Max-Age cases return above, so the remaining duration is known to be non-negative"
@@ -889,22 +705,15 @@ fn resolve_expiration(parsed: &cookie::Cookie<'_>) -> (bool, Option<SystemTime>)
         return (true, expiry);
     }
 
-    // No Max-Age: try Expires.
     if let Some(cookie::Expiration::DateTime(dt)) = parsed.expires() {
         let system_time = SystemTime::from(dt);
         return (true, Some(system_time));
     }
 
-    // Session cookie.
     (false, None)
 }
 
-/// Parse multiple `Set-Cookie` header values and return valid cookies.
-///
-/// Each header value is parsed independently. Invalid headers are silently
-/// skipped.
-///
-/// `response_url` is the URL of the response that contained the headers.
+/// Parse each `Set-Cookie` header independently, skipping invalid values.
 #[must_use]
 pub fn parse_set_cookie_headers(response_url: &Url, set_cookie_headers: &[String]) -> Vec<Cookie> {
     let response_host = response_url.host_str().unwrap_or("");
@@ -973,7 +782,6 @@ mod tests {
 
     #[test]
     fn ip_address_domain_rejected() {
-        // A `Domain` naming a *different* IP literal is rejected.
         let url = make_url("http://192.168.1.1/path");
         let headers = vec!["key=value; Domain=192.168.1.2".to_owned()];
         let cookies = parse_set_cookie_headers(&url, &headers);
@@ -982,10 +790,6 @@ mod tests {
 
     #[test]
     fn ip_address_domain_exact_match_accepted() {
-        // ADR-0009 rule 3: an explicit `Domain` naming the response host's
-        // own IP literal is accepted, matching the facade's `http.cookiejar`
-        // verdict (HTTPX 0.28.1). It is not host-only, and the IP literal
-        // only ever matches by exact equality (RFC 6265 §5.2.3).
         let url = make_url("http://192.168.1.1/path");
         let headers = vec!["key=value; Domain=192.168.1.1".to_owned()];
         let cookies = parse_set_cookie_headers(&url, &headers);
@@ -1016,7 +820,6 @@ mod tests {
 
     #[test]
     fn path_matching_slash_prefix() {
-        // "/a/b" should NOT match cookie path "/a/bc"
         assert!(!path_matches("/a/bc", "/a/b"));
     }
 
@@ -1044,13 +847,11 @@ mod tests {
         assert_eq!(cookies.len(), 1);
         assert!(cookies[0].is_secure());
 
-        // Should match HTTPS.
         let jar = CookieJar::with_initial_cookie(cookies.into_iter().next().unwrap());
         assert!(jar
             .cookies_for_url(&make_url("https://example.com/"))
             .is_some());
 
-        // Should NOT match HTTP.
         assert!(jar
             .cookies_for_url(&make_url("http://example.com/"))
             .is_none());
@@ -1095,14 +896,12 @@ mod tests {
     #[test]
     fn max_age_precedence_over_expires() {
         let url = make_url("http://example.com/path");
-        // Max-Age=3600 should override Expires (which is in the past).
         let headers =
             vec!["key=value; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT".to_owned()];
         let cookies = parse_set_cookie_headers(&url, &headers);
         assert_eq!(cookies.len(), 1);
         let c = &cookies[0];
         assert!(c.is_persistent());
-        // Should not be expired (Max-Age=3600 from now).
         if let Some(exp) = c.expires() {
             assert!(exp > SystemTime::now());
         } else {
@@ -1113,13 +912,11 @@ mod tests {
     #[test]
     fn max_age_zero_deletes() {
         let url = make_url("http://example.com/path");
-        // First set a cookie.
         let headers = vec!["key=value".to_owned()];
         let jar = CookieJar::new();
         jar.update_from_response(&url, &headers);
         assert_eq!(jar.len(), 1);
 
-        // Now delete it with Max-Age=0.
         let headers = vec!["key=anything; Max-Age=0".to_owned()];
         jar.update_from_response(&url, &headers);
         assert_eq!(jar.len(), 0);
@@ -1156,7 +953,6 @@ mod tests {
     #[test]
     fn expired_cookie_not_stored() {
         let url = make_url("http://example.com/path");
-        // Expires in the past.
         let headers = vec!["key=value; Expires=Thu, 01 Jan 1970 00:00:00 GMT".to_owned()];
         let jar = CookieJar::new();
         jar.update_from_response(&url, &headers);
@@ -1187,7 +983,6 @@ mod tests {
         let jar = CookieJar::new();
         let url = make_url("http://example.com/a/b/c");
 
-        // Set cookies with same name but different paths.
         let c1 = Cookie {
             name: "key".to_owned(),
             value: "short".to_owned(),
@@ -1218,8 +1013,6 @@ mod tests {
         jar.set(c2).expect("valid test cookie");
 
         let header = jar.cookies_for_url(&url).unwrap();
-        // Longer path is serialized first, while the shorter-path cookie is
-        // retained because it is a distinct cookie key.
         assert_eq!(header, "key=long; key=short");
     }
 
@@ -1258,22 +1051,18 @@ mod tests {
         .expect("valid test cookie");
 
         let header = jar.cookies_for_url(&url).unwrap();
-        // Equal path lengths fall back to creation order (RFC 6265 §5.4).
         assert_eq!(header, "a=1; b=2");
     }
 
     #[test]
     fn cookie_names_are_case_sensitive() {
         let jar = CookieJar::new();
-        // RFC 6265: cookie names are case-sensitive (only domains fold).
         jar.set_default_cookie("Session".to_owned(), "upper".to_owned())
             .expect("valid test cookie");
         jar.set_default_cookie("session".to_owned(), "lower".to_owned())
             .expect("valid test cookie");
 
         assert_eq!(jar.all_cookies().len(), 2);
-        // Name-only lookup is case-sensitive too: each spelling is
-        // unambiguous on its own.
         let upper = jar.get("Session", None, None).expect("Session stored");
         let lower = jar.get("session", None, None).expect("session stored");
         assert_eq!(upper.value, "upper");
@@ -1288,8 +1077,6 @@ mod tests {
     #[test]
     fn longer_path_wins_across_names() {
         let jar = CookieJar::new();
-        // RFC 6265 §5.4 ordering is global: longer path first regardless
-        // of name, then earlier creation.
         jar.set(Cookie {
             name: "a".to_owned(),
             value: "1".to_owned(),
@@ -1327,7 +1114,6 @@ mod tests {
     #[test]
     fn invalid_cookie_name_rejected() {
         let url = make_url("http://example.com/path");
-        // Cookie name with a semicolon is invalid.
         let headers = vec!["bad;name=value".to_owned()];
         let cookies = parse_set_cookie_headers(&url, &headers);
         assert!(cookies.is_empty());
@@ -1336,7 +1122,6 @@ mod tests {
     #[test]
     fn invalid_empty_cookie_name_rejected() {
         let url = make_url("http://example.com/path");
-        // Empty name should be rejected.
         let headers = vec!["=value".to_owned()];
         let cookies = parse_set_cookie_headers(&url, &headers);
         assert!(cookies.is_empty());
@@ -1364,9 +1149,7 @@ mod tests {
         assert!(c.is_some());
         assert_eq!(c.unwrap().value(), "val");
 
-        // Wrong domain.
         assert!(jar.get("key", Some("other.com"), Some("/")).is_none());
-        // Wrong path.
         assert!(jar
             .get("key", Some("example.com"), Some("/other"))
             .is_none());
@@ -1401,15 +1184,12 @@ mod tests {
         let cookies = parse_set_cookie_headers(&url, &headers);
 
         let jar = CookieJar::new();
-        // Store a live cookie first.
         let mut live = cookies[0].clone();
         live.domain = "example.com".to_owned();
         live.host_only = false;
         jar.set(live).expect("valid test cookie");
         assert_eq!(jar.len(), 1);
 
-        // Setting an expired replacement must not store it, and should
-        // remove the existing entry for the same key.
         let expired = Cookie {
             name: "key".to_owned(),
             value: "stale".to_owned(),
@@ -1506,11 +1286,9 @@ mod tests {
         })
         .expect("valid test cookie");
 
-        // Exact host matches.
         assert!(jar
             .cookies_for_url(&make_url("http://a.example.com/"))
             .is_some());
-        // Different host does not match.
         assert!(jar
             .cookies_for_url(&make_url("http://b.example.com/"))
             .is_none());
@@ -1543,7 +1321,6 @@ mod tests {
         assert!(jar
             .cookies_for_url(&make_url("http://a.b.example.com/"))
             .is_some());
-        // Sibling domain does not match.
         assert!(jar
             .cookies_for_url(&make_url("http://notexample.com/"))
             .is_none());
@@ -1560,7 +1337,6 @@ mod tests {
 
         let headers2 = vec!["key=new".to_owned()];
         jar.update_from_response(&url, &headers2);
-        // Should replace, not add.
         assert_eq!(jar.len(), 1);
         let c = jar.get("key", Some("example.com"), Some("/")).unwrap();
         assert_eq!(c.value(), "new");
@@ -1666,7 +1442,6 @@ mod tests {
         })
         .expect("valid test cookie");
 
-        // Should match case-insensitively.
         assert!(jar
             .cookies_for_url(&make_url("http://example.com/"))
             .is_some());
@@ -1700,7 +1475,6 @@ mod tests {
         })
         .expect("valid test cookie");
 
-        // Different domain.
         assert!(jar
             .cookies_for_url(&make_url("http://other.com/"))
             .is_none());
@@ -1712,7 +1486,6 @@ mod tests {
         let headers = vec!["key=value; Max-Age=-1".to_owned()];
         let jar = CookieJar::new();
         jar.update_from_response(&url, &headers);
-        // Max-Age negative => sets expiry to UNIX epoch => expired.
         assert_eq!(jar.len(), 0);
     }
 
@@ -1779,16 +1552,13 @@ mod tests {
         })
         .expect("valid test cookie");
 
-        // Both have same path length; earlier creation_index wins.
         let header = jar.cookies_for_url(&url).unwrap();
         assert_eq!(header, "key=first");
     }
 
     #[test]
     fn path_match_no_prefix_without_slash() {
-        // "/abc" should NOT match cookie path "/ab"
         assert!(!path_matches("/abc", "/ab"));
-        // But "/abc" should match "/a" if next char is "/"
         assert!(path_matches("/ab/c", "/ab"));
     }
 
@@ -1849,7 +1619,6 @@ mod tests {
         #[test]
         fn parse_set_cookie_returns_none_for_garbage(input in ".{0,100}") {
             let url = make_url("http://example.com/path");
-            // Must not panic, may return None or empty
             let _ = parse_set_cookie_headers(&url, &[input]);
         }
 
@@ -1861,7 +1630,6 @@ mod tests {
         #[test]
         fn path_matches_monotonic(path_a in "/[a-z]{1,5}", extra in "/[a-z]{1,5}") {
             let path_b = format!("{path_a}{extra}");
-            // path_a is a prefix of path_b
             prop_assert!(path_matches(&path_b, &path_a));
         }
 

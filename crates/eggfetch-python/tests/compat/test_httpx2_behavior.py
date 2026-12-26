@@ -79,10 +79,9 @@ def test_wsgi_transport_preserved():
 
 
 def test_decompression_chain_is_bounded():
-    # Native decompression is core-owned (Rust streaming decoders, bounded);
-    # MockTransport responses bypass the engine, so this test proves the
-    # facade never hangs or misattributes mock bytes (real bounded-decode
-    # evidence lives in core compression tests + H2X-COMP-001 wire corpus).
+    # Native decompression is core-owned and bounded; MockTransport bypasses
+    # the engine, so this proves the facade never hangs or misattributes mock
+    # bytes (bounded-decode evidence lives in core compression tests).
     def handler(request):
         return httpx2.Response(
             200,

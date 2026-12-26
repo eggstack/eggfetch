@@ -1,4 +1,4 @@
-"""Phase 4 Track 6: Multi-hop resource cleanup tests.
+"""Multi-hop resource cleanup tests.
 
 Tests for deterministic cleanup of intermediate responses,
 auth generators, and pool permits across redirects and auth flows.

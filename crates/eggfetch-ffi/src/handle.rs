@@ -66,12 +66,10 @@ impl FfiString {
     /// Create an owned C string from a Rust [`String`].
     ///
     /// Returns `None` if the string contains an interior null byte. Callers
-    /// must surface that case as a null pointer or error code; silently
-    /// substituting placeholder content would corrupt the reported value.
+    /// must free the returned [`FfiString`] with [`eggfetch_string_free`].
     ///
     /// # Safety
-    ///
-    /// Caller must free the returned [`FfiString`] with [`eggfetch_string_free`].
+    /// The returned value must be freed exactly once with [`eggfetch_string_free`].
     #[must_use]
     pub unsafe fn from_string(s: String) -> Option<Self> {
         let c = CString::new(s).ok()?;
@@ -126,32 +124,22 @@ pub unsafe extern "C" fn eggfetch_string_free(s: *mut c_char) {
     });
 }
 
-/// Read a C string from a pointer, returning an owned copy (`None` if null).
-///
-/// Returns owned data because a raw pointer carries no lifetime to borrow
-/// against; every caller immediately consumes the value into owned state.
-/// Maximum C-string scan length (1 MiB) to bound `cstr_to_string`.
-///
-/// The C ABI requires scanning for NUL, but an unterminated pointer must not
-/// read unbounded memory: fail closed past this limit. `MAX_FFI_BODY_LEN`
-/// (256 MiB) covers only `request_body` byte buffers, not NUL-terminated strings.
+/// Maximum C-string scan length (1 MiB) for [`cstr_to_string`].
 pub(crate) const MAX_CSTR_LEN: usize = 1024 * 1024;
+
+/// Read a C string from a pointer, returning an owned copy (`None` if null,
+/// unterminated past `MAX_CSTR_LEN`, or not UTF-8).
 ///
 /// # Safety
-///
 /// `ptr` must be null or point to a valid null-terminated C string.
-/// This performs a bounded scan for the terminator (up to `MAX_CSTR_LEN`);
-/// unterminated or over-long inputs return `None` instead of reading OOB.
 pub(crate) unsafe fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         None
     } else {
-        // Bounded `strnlen`: stop at NUL or MAX_CSTR_LEN.
         let mut len = 0usize;
         while len < MAX_CSTR_LEN {
-            // `c_char` is `i8` on most targets but `u8` on aarch64 Linux, so
-            // compare the C character against 0 directly instead of going
-            // through a signed-only conversion.
+            // `c_char` is `i8` on most targets but `u8` on aarch64 Linux, so compare
+            // the byte against 0 directly rather than via a signed conversion.
             let byte = unsafe { *ptr.add(len) };
             if byte == 0 {
                 break;
@@ -194,18 +182,16 @@ pub(crate) fn reject_missing_capability(
     client: *const ClientHandle,
     err_out: *mut *mut ErrorHandle,
 ) -> bool {
-    // SAFETY: `as_ref` returns `None` for a null pointer and otherwise
-    // borrows the handle for the duration of the call; the caller keeps the
-    // handle alive across the call.
+    // SAFETY: `as_ref` returns `None` for null and otherwise borrows the
+    // handle for this call; the caller keeps it alive across the call.
     let capability = unsafe { client.as_ref().and_then(|c| c.missing_capability) };
     let Some(capability) = capability else {
         return false;
     };
     if !err_out.is_null() {
         let err = capability.error();
-        // SAFETY: `err_out` is non-null and the caller owns the slot; it is
-        // written with a freshly allocated error handle that the caller frees
-        // with `eggfetch_error_free`.
+        // SAFETY: `err_out` is non-null and caller-owned; written with a fresh
+        // error handle the caller frees with `eggfetch_error_free`.
         unsafe {
             *err_out = Box::into_raw(error_to_handle(&err));
         }

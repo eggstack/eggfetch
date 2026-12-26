@@ -9,11 +9,10 @@ use futures_util::future::{MapErr, TryFutureExt};
 use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
 use tower_service::Service;
 
-/// The resolver used by the production standard Hyper connector.
+/// Standard Hyper resolver that preserves DNS failure provenance.
 pub(crate) type DefaultResolver = ClassifyingResolver<GaiResolver>;
 
-/// Preserve the fact that a resolver failed before Hyper's connector collapses
-/// the failure into its opaque client error.
+/// Resolver wrapper that marks failures before Hyper erases their type.
 #[derive(Clone)]
 pub(crate) struct ClassifyingResolver<R> {
     inner: R,
@@ -25,11 +24,7 @@ impl<R> ClassifyingResolver<R> {
     }
 }
 
-/// Private marker for a resolver failure on the standard route.
-///
-/// The original error remains the source so the legacy Hyper error keeps its
-/// existing diagnostics while detailed native requests can identify the
-/// resolver boundary without matching display text.
+/// Mark a standard-route resolver failure while retaining its source.
 #[derive(Debug)]
 pub(crate) struct ResolverFailure {
     source: Box<dyn StdError + Send + Sync>,

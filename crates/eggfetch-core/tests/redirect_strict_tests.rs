@@ -1,6 +1,4 @@
-// This target exercises the redirect policy and its HTTPS-downgrade rules, which the lean profile compiles out.
-// It therefore requires `redirects` and compiles to an empty
-// test binary under a profile that omits them.
+// Exercises redirect policy and HTTPS-downgrade rules; empty test binary without `redirects`.
 #![allow(
     missing_docs,
     dead_code,

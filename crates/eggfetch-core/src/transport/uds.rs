@@ -1,7 +1,4 @@
-//! Unix-domain transport connector.
-//!
-//! The connector only establishes the Unix stream. Hyper owns HTTP framing,
-//! streaming, keep-alive, and response lifecycle exactly as it does for TCP.
+//! Unix-domain connector; Hyper owns HTTP framing and response lifecycle.
 
 #[cfg(unix)]
 use std::future::Future;
@@ -87,10 +84,7 @@ impl tokio::io::AsyncWrite for UdsStream {
 #[cfg(unix)]
 impl hyper_util::client::legacy::connect::Connection for UdsStream {
     fn connected(&self) -> hyper_util::client::legacy::connect::Connected {
-        // Inspect the negotiated ALPN protocol on TLS streams so hyper-util
-        // knows whether the connection negotiated HTTP/2. Without this
-        // signal, an HTTP/2-only legacy client could silently downgrade to
-        // HTTP/1.1 even when ALPN selected `h2`.
+        // Report ALPN so HTTP/2-only clients cannot downgrade after `h2`.
         #[cfg(feature = "tls-rustls")]
         let mut connected = hyper_util::client::legacy::connect::Connected::new();
         #[cfg(not(feature = "tls-rustls"))]
@@ -214,17 +208,7 @@ impl Service<Uri> for UdsConnector {
     }
 }
 
-/// Convert a Hyper response from the UDS client into the core response type.
-///
-/// Reuses the shared trace lifecycle helpers, [`wrap_incoming`] body
-/// adapter, and connector-metadata upgrade helper from the direct path so
-/// generic trace/header/body conversion cannot diverge. Error mapping is
-/// unified through `map_send_error` so write-timeout and HTTP/2
-/// classifications propagate identically.
-///
-/// UDS 101 upgrades are downcast to the concrete `UdsStream` where the
-/// transport kind (`Unix`/`TlsUnix`) is observable without inventing IP
-/// addresses; local/peer remain explicitly `None`.
+/// Convert a Hyper response to the core response type, preserving UDS metadata.
 #[cfg(unix)]
 #[cfg(feature = "high-level-url")]
 pub(crate) async fn send_request(
@@ -260,8 +244,7 @@ pub(crate) async fn send_request(
 
             crate::transport::direct::emit_receive_complete(trace, status);
 
-            // Capture upgrade future before consuming the body (same
-            // lifecycle as the direct path).
+            // Capture upgrade state before consuming the body.
             let on_upgrade = hyper::upgrade::on(&mut response);
             let upgrading = crate::transport::direct::is_upgrade_status(status);
 
@@ -301,7 +284,3 @@ pub(crate) async fn send_request(
         }
     }
 }
-
-// Unix domain sockets are unsupported on this platform. The non-Unix
-// dispatch site in `pipeline/` returns `Error::Unsupported` directly,
-// so no fallback helper lives here.

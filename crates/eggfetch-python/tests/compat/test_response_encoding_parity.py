@@ -1,4 +1,4 @@
-"""Phase 2 Track 6: Public representations and missing exports parity tests."""
+"""Public representations and missing exports parity tests."""
 
 import pytest
 
@@ -21,7 +21,7 @@ from eggfetch.compat.httpx import (
 
 
 class TestReprBehavior:
-    """6.1 Match stable repr behavior."""
+    """Match stable repr behavior."""
 
     def test_request_repr(self):
         req = Request("GET", "https://example.com/path")
@@ -55,7 +55,7 @@ class TestReprBehavior:
 
 
 class TestMissingExports:
-    """6.2 Add or explicitly classify missing public exports."""
+    """Add or explicitly classify missing public exports."""
 
     def test_main_exists(self):
         from eggfetch.compat.httpx import main

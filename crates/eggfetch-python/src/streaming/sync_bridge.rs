@@ -11,12 +11,10 @@ struct SyncQueueState<T> {
 /// Runtime-neutral bounded bridge for synchronous Python iterators.
 ///
 /// Producers wait asynchronously for space; synchronous consumers wait on a
-/// condition variable after releasing the GIL. This keeps backpressure
-/// bounded without blocking a Tokio worker.
-///
-/// Note: capacity counts *messages*, not bytes. Bytes producers must split
-/// oversized network chunks (see `MAX_BRIDGE_CHUNK_BYTES`) before `send()`
-/// so a slow consumer cannot pin `capacity × unbounded-chunk` memory.
+/// condition variable after releasing the GIL, keeping backpressure bounded
+/// without blocking a Tokio worker. Capacity counts *messages*, not bytes:
+/// bytes producers split oversized chunks (see `MAX_BRIDGE_CHUNK_BYTES`) so a
+/// slow consumer cannot pin `capacity × unbounded-chunk` memory.
 pub(super) struct SyncBridge<T> {
     state: Mutex<SyncQueueState<T>>,
     available: Condvar,
@@ -109,7 +107,3 @@ impl<T> SyncBridge<T> {
         self.space.notify_waiters();
     }
 }
-
-// ---------------------------------------------------------------------------
-// PyStreamingResponse
-// ---------------------------------------------------------------------------

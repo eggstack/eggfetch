@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 #[cfg(feature = "advanced-routing")]
 use super::Dialer;
+#[cfg(all(feature = "advanced-routing", feature = "tls-rustls"))]
+use super::Error;
 #[cfg(feature = "advanced-routing")]
-use super::{Error, Result};
+use super::Result;
 #[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
 use crate::transport::Connector;
 

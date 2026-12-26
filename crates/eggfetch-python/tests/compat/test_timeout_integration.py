@@ -17,9 +17,6 @@ import pytest
 from eggfetch.compat.httpx import Client, AsyncClient, Timeout
 
 
-# ---------------------------------------------------------------------------
-# Local test server that echoes timeout-related headers
-# ---------------------------------------------------------------------------
 
 class _TimeoutHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -73,9 +70,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Client-level timeout defaults
-# ---------------------------------------------------------------------------
 
 class TestClientTimeoutDefaults:
     def test_default_timeout_is_timeout_object(self):
@@ -116,9 +110,6 @@ class TestClientTimeoutDefaults:
         client.close()
 
 
-# ---------------------------------------------------------------------------
-# Per-request timeout=None disables timeouts
-# ---------------------------------------------------------------------------
 
 class TestPerRequestTimeoutNone:
     def test_timeout_none_on_send(self, server):
@@ -163,9 +154,6 @@ class TestPerRequestTimeoutNone:
             assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Per-request timeout override
-# ---------------------------------------------------------------------------
 
 class TestPerRequestTimeoutOverride:
     def test_scalar_timeout_override(self, server):
@@ -195,9 +183,6 @@ class TestPerRequestTimeoutOverride:
             assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Phase-specific timeout
-# ---------------------------------------------------------------------------
 
 class TestPhaseSpecificTimeout:
     def test_connect_phase_timeout(self, server):
@@ -244,9 +229,6 @@ class TestPhaseSpecificTimeout:
             assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Timeout value validation
-# ---------------------------------------------------------------------------
 
 class TestTimeoutValidation:
     def test_negative_timeout_raises(self):
@@ -286,9 +268,6 @@ class TestTimeoutValidation:
         assert t.pool == 5.0
 
 
-# ---------------------------------------------------------------------------
-# Timeout object properties
-# ---------------------------------------------------------------------------
 
 class TestTimeoutObject:
     def test_as_dict(self):

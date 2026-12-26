@@ -211,11 +211,9 @@ class URL:
             if parts.scheme:
                 self._parts = parts
             else:
-                # Relative reference ("/a", "./b", "../baz",
-                # "//other.com/x"): keep the parsed components as-is
-                # instead of fabricating an "http://" authority, so
-                # resolution against a base URL (join(), redirect
-                # Location headers) behaves like RFC 3986.
+                # Relative reference ("/a", "./b", "//other.com/x"): keep parsed
+                # components instead of fabricating an authority, so resolution
+                # against a base URL behaves like RFC 3986.
                 self._parts = parts
 
     @property

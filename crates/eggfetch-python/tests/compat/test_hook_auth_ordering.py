@@ -1,6 +1,6 @@
 """Hook and auth ordering tests.
 
-Track 4.5: Verify the exact per-hop ordering:
+Verify the exact per-hop ordering:
   auth yields Request → request hook → transport → response hook → auth/redirect decision.
 """
 
@@ -52,7 +52,7 @@ class TestSyncHookAuthOrdering:
             resp = client.get("http://testserver/")
 
         assert resp.status_code == 200
-        # Per-hop ordering (Track 4.2):
+        # Per-hop ordering:
         # Hop 1: auth yields x-step=1 → request_hook sees "1" → dispatch 401 → response_hook sees 401
         # Hop 2: auth yields x-step=2 → request_hook sees "2" → dispatch 200 → response_hook sees 200
         assert event_log == [
@@ -63,7 +63,7 @@ class TestSyncHookAuthOrdering:
         ]
 
     def test_auth_modifies_request_before_hook(self):
-        """Auth yields the concrete Request, then hook sees it (Track 4.2)."""
+        """Auth yields the concrete Request, then hook sees it."""
         hook_saw = []
 
         def on_request(request):
@@ -90,7 +90,7 @@ class TestSyncHookAuthOrdering:
         assert resp.text == "Bearer token"
 
     def test_response_hook_on_every_hop(self):
-        """Response hook runs on every hop before auth decides (Track 4.2)."""
+        """Response hook runs on every hop before auth decides."""
         response_log = []
 
         def on_response(response):
@@ -164,7 +164,7 @@ class TestAsyncHookAuthOrdering:
 
     @pytest.mark.asyncio
     async def test_async_auth_modifies_request_before_hook(self):
-        """Async auth yields Request, then hook sees it (Track 4.2)."""
+        """Async auth yields Request, then hook sees it."""
         hook_saw = []
 
         async def on_request(request):
@@ -190,7 +190,7 @@ class TestAsyncHookAuthOrdering:
 
     @pytest.mark.asyncio
     async def test_async_response_hook_on_every_hop(self):
-        """Response hook runs on every hop in async (Track 4.2)."""
+        """Response hook runs on every hop in async."""
         response_log = []
 
         async def on_response(response):
