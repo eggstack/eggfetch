@@ -4,7 +4,44 @@ This record is the exact-SHA-bound status for the HTTPX 0.28.1 compatibility
 facade. Historical phase and corrective-pass records remain in the git history
 and referenced plans; counts below are only from the runs named here.
 
+## Stage C renewed after the code-quality pass (2026-12-26)
+
+Both documented facades are **Stage C qualified (renewal)** on frozen executable
+SHA `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f`. The previous
+`4807aa17d3a986ccd43b47821133c9fac01242f2` binding is historical: the
+comment-minimalism and private readability-helper pass changed executable
+inputs (Rust sources, tests, validation scripts, and facade docstrings),
+requiring renewed qualification.
+
+| Gate | Exact evidence |
+|---|---|
+| Tier 1 | Local run on the frozen SHA (CPython 3.14.11, Linux x86_64), log `target/qual-tier1.log` — `./scripts/check.sh` passed: 78 Rust test binaries / 1,821 passed / 0 failed / 0 ignored; 584 Python behavior tests passed (1 policy skip); 134 HTTPX compatibility smoke tests passed; comment-style guard 22-case self-test and 424-file scan clean; lint-suppression guard 33-case self-test clean; clippy and formatting clean |
+| Tier 2 | Local run on the frozen SHA, log `target/qual-extended.log` — `./scripts/check.sh extended` passed with one policy-defined optional skip (Node JS surface; `eggfetch.node` artifact not built): `httpx/0.28.1` and `httpx2/2.12.0` each 2082 passed / 1 approved `google-genai` skip; API manifest comparisons clean (74 and 76 symbols; 69 and 83 allowed matches, zero unexplained or stale); Rust API oracle passed all eight profiles, semver 223 pass / 30 skip, no update required; feature matrix, feature-gated tests, MSRV 1.89.0, documentation, FFI, resource monitor, lifecycle, soak, downstream portfolio (`overall_pass: true`, 4/4 packages), lossless-merge tests, and microbenchmarks passed |
+| Tier 3 | Local run on the frozen SHA, log `target/qual-tier3.log` — `./scripts/check.sh package` passed: crate packaging checks, CPython 3.14 release wheel build, wheel smoke, package content validation, and installed-wheel typing smoke |
+| Live security preflight | Local run on the frozen SHA, log `target/qual-security.log` — `./scripts/check_security.sh` passed (2026-12-26T05:54:33Z): `cargo-deny` advisories/bans/licenses/sources ok; `cargo-audit` scanned 277 crate dependencies with no vulnerability and one allowed yanked warning (`pin-project-lite` 0.2.17) |
+
+No GitHub CI run or publication was performed for this renewal. The downstream
+artifact manifest was supplied for the freeze: eggfetch wheel
+`9392baeac7eae010edae4041a6c85265eb2fe2b358c59315f85030b62bbb551e` and
+controlled replacement wheel
+`05702eef336dbf3024992e3442ff31e6e1e5c42d38a78ee035067b73ecac8a17`.
+The compatibility profiles ran against the editable build of the frozen
+checkout, while the downstream portfolio ran against wheels built from the
+same SHA. The exact candidate was qualified on CPython 3.14 for the required
+facades; their scope remains Python 3.10–3.14. API-manifest comparisons are
+clean under CPython 3.14; the `codes` differences previously observed under
+CPython 3.12 were enum-introspection artifacts of that interpreter.
+
+HTTP/3 remains experimental and outside the facade Stage C contract.
+
+Any change to executable inputs invalidates this binding and requires fresh
+exact-SHA qualification with the downstream artifact manifest.
+
+---
+
 ## Stage C renewed after stock hybrid TLS and explicit HTTP/3 work (2026-12-24)
+
+> **Superseded 2026-12-26.** The code-quality renewal above is the live binding.
 
 Both documented facades are **Stage C qualified (renewal)** on frozen executable
 SHA `4807aa17d3a986ccd43b47821133c9fac01242f2` (PR #36). The previous

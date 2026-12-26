@@ -2,11 +2,9 @@
 
 > **Current status:** TLS/protocols M006–M012 closed (H3 **experimental
 > retained**). Core transport M011 (#31–#33) is conditionally closed. Code
-> quality M001 is conditionally closed. The
-> exact-SHA Stage C binding was renewed on 2026-11-24, which requalified the
-> tree after the free-threaded wheel work and corrected the required-profile
-> skip auditor. The bound SHA is recorded in the ledger and the two
-> compatibility profiles, not here.
+> quality M001 is closed. The exact-SHA Stage C binding was renewed on
+> 2026-12-26 after the code-quality pass. The bound SHA is recorded in the
+> ledger and the two compatibility profiles, not here.
 > The current release, roadmap statuses, and maintainer actions are tracked in
 > `plans/registry.md`. The live Stage C state is recorded in
 > `plans/httpx-parity-correction-status.md` and `compat/*/profile.toml`.

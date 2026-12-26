@@ -1,9 +1,9 @@
 # Code Quality Milestone 001 — Closure Status
 
-Status: conditionally closed
+Status: closed
 
-Condition: implementation and Tier 1 are complete; a fresh exact-SHA Stage C
-requalification after commit remains outstanding (no commit was requested).
+Closed after implementation and exact-SHA Stage C requalification on the
+implementation commit `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` (2026-12-26).
 
 Source implementation plan:
 
@@ -17,8 +17,8 @@ Repository baseline reviewed: `01ee6e4add90a956e2b442476984784a043fd9a7`
 
 Implementation commits:
 
-- None — the pass is present as uncommitted working-tree changes on the
-  baseline above; no commit was requested.
+- `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` — Reduce comment noise and
+  extract private readability helpers.
 
 ## 1. Executive finding
 
@@ -44,20 +44,24 @@ re-verified against a HEAD snapshot using the current guard.
 | Total measured comment lines | 15,760 | 7,582 | -52% |
 | Guard violations (final guard rules) | 1,461 in 423 files | 0 in 424 files | fixed |
 
-Milestone disposition is `conditionally closed`: implementation and Tier 1
-are complete, while a fresh exact-SHA Stage C requalification remains
-outstanding after commit (§7, §10).
+Milestone disposition is `closed`: implementation, Tier 1, and the fresh
+exact-SHA Stage C requalification on the implementation commit are complete
+(§4, §7, §10).
 
-Tier 1 (`./scripts/check.sh`) exits 0 on the final tree: 78 Rust test
-binaries / 1,821 passed / 0 failed / 0 ignored, 584 Python behavior tests
-passed (1 policy skip), 134 HTTPX compatibility smoke tests passed, guard
-self-test 22 cases, lint-suppression self-test 33 cases, clippy all-features
-`-D warnings` clean, and formatting clean. Additional Tier 2-scoped checks
-were run: both full compat profiles, the Rust public-API oracle across 8
-profiles plus semver, MSRV 1.89.0, feature-matrix compiles, the resource
-monitor, and documentation checks passed; the API manifest comparison
-reported residual `codes` differences, and the downstream artifact gate and
-benchmarks were not run (§4, §10).
+On the frozen implementation commit, Tier 1 (`./scripts/check.sh`) exits 0:
+78 Rust test binaries / 1,821 passed / 0 failed / 0 ignored, 584 Python
+behavior tests passed (1 policy skip), 134 HTTPX compatibility smoke tests
+passed, guard self-test 22 cases with 424 files scanned, lint-suppression
+self-test 33 cases, clippy all-features `-D warnings` clean, and formatting
+clean. `./scripts/check.sh extended` exits 0 with the one policy-defined Node
+JS surface skip: both full compat profiles passed (2082 passed / 1 approved
+skip each), the API manifest comparisons are clean under CPython 3.14, the
+Rust public-API oracle passed all 8 profiles plus semver, and the feature
+matrix, feature-gated tests, MSRV 1.89.0, documentation checks, FFI tests,
+resource monitor, lifecycle tests, soak tests, downstream portfolio
+(`overall_pass: true`), lossless-merge tests, and microbenchmarks passed.
+`./scripts/check.sh package` and `./scripts/check_security.sh` also exited 0
+on the same frozen SHA (§4, §10).
 
 ## 2. Requirement-to-evidence matrix
 
@@ -69,7 +73,8 @@ Requirements are the acceptance criteria in §13 of the implementation plan.
 | House-style skill and guard references are wired into contributor/agent docs | `.skills/code-style.md` authored; `CONTRIBUTING.md`, `AGENTS.md`, `.skills/rust-development.md`, `.skills/python-bindings.md` link the skill and guard | Met | House rules cover comment ceilings, planning-artifact removal, no banners/append-only history, and lint-suppression reasons |
 | All comment-reduction partitions are completed | Scan roots `crates/`, `fuzz/`, `scripts/`, `qualification/`, `compat/`, `examples/`: 424 files, guard 0 violations; before/after counts in §1 | Met | Planning-document links, track/phase/item labels, plan-section markers (`§10.x`), and historical narration removed; FFI `// SAFETY:` comments and public docs retained; TOML profile/ledger data keeps schema fields and historical rationale (guard scope is source suffixes) |
 | Work packages WP1–WP14 are implemented with no public API changes | WP1–WP14 listed in §3; public API contract fixtures pass in all 8 profiles in Tier 1; no generated API manifests were edited | Met | Hand-written poll loops, exhaustive `RequestParts` destructuring, and `select_route`/`decide_h3_use` predicates preserved |
-| `cargo fmt`, clippy, workspace tests, and Tier 1 pass with no regressions | `cargo fmt --all -- --check` exit 0; `cargo clippy --workspace --all-targets --all-features -- -D warnings` exit 0; `./scripts/check.sh` exit 0; log `target/tier1-final3.log`; both full compat profiles, Rust public-API oracle, MSRV 1.89.0, feature matrix, resource monitor, and docs checks also passed (§4) | Met | Downstream artifact gate and `cargo bench` not run; closure is conditional on exact-SHA requalification (§10) |
+| `cargo fmt`, clippy, workspace tests, and Tier 1 pass with no regressions | `cargo fmt --all -- --check` exit 0; `cargo clippy --workspace --all-targets --all-features -- -D warnings` exit 0; `./scripts/check.sh`, `./scripts/check.sh extended`, `./scripts/check.sh package`, and `./scripts/check_security.sh` all exit 0 on the frozen implementation commit (logs `target/qual-*.log`) | Met | Tier 2 extended includes the downstream artifact gate, soak, and microbenchmarks; the only skip is the policy-defined Node JS surface (§4, §10) |
+| Exact-SHA Stage C requalification after commit | Frozen commit `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` passed Tier 1, Tier 2 extended, Tier 3, and the live security preflight (logs `target/qual-tier1.log`, `target/qual-extended.log`, `target/qual-tier3.log`, `target/qual-security.log`) | Met | Renewal recorded in the canonical ledger, both compatibility profiles, and canonical compatibility pages |
 
 ## 3. Production implementation evidence
 
@@ -207,22 +212,64 @@ python scripts/compare_httpx_api_manifest.py \
   `cargo test --doc -p eggfetch-core --all-features` ran 0 tests ok;
   `check_doc_examples.py` passed (125 Python blocks across 62 Markdown
   files); `check_doc_links.py` passed (log `target/docs-checks.log`).
-- API manifest comparison: both profiles exit 1 (log
-  `target/api-manifest-compare.log`). `httpx/0.28.1`: 2 unexplained
-  differences on `codes` (`parameter-name` `kwargs` vs `kwds`;
-  `parameter-kind` `POSITIONAL_ONLY` vs `POSITIONAL_OR_KEYWORD`).
-  `httpx2/2.12.0`: 2 stale allowed entries (`H2X-CODES-001`,
-  `H2X-CODES-002`). Both `_status_codes.py` implementations, the generator,
-  both checked-in manifests, and the allowed-differences ledgers are untouched
-  by this pass; modified compat facade files differ only in
-  docstrings/comments (AST-checked), and the comparator changed only in
-  docstrings. The differences therefore predate this pass; recorded as a
-  residual in §10.
-- Not run: Tier 2 downstream artifact gate
-  (`target/downstream-qualification/artifact-manifest.json` is absent, so the
-  gate fails closed), `cargo bench` / `scripts/performance_benchmark.py`,
-  soak, and fresh exact-SHA Stage C requalification (requires a commit). Tier
-  1 is the plan's required verification gate.
+- API manifest comparison under CPython 3.12: both profiles exited 1 (log
+  `target/api-manifest-compare.log`) with residual `codes` differences:
+  `httpx/0.28.1` parameter-name/kind differences and `httpx2/2.12.0` two
+  stale allowed entries (`H2X-CODES-001`, `H2X-CODES-002`). Both
+  `_status_codes.py` implementations, the generator, both checked-in
+  manifests, and the allowed-differences ledgers are untouched by this pass;
+  modified compat facade files differ only in docstrings/comments
+  (AST-checked), and the comparator changed only in docstrings. Re-run under
+  the CPython 3.14.11 qualification environment, both comparisons are clean
+  with zero unexplained and zero stale differences (see the exact-SHA results
+  below); `codes` is an enum-introspection difference of the older
+  interpreter.
+- Not run: `scripts/performance_benchmark.py` (non-CI timing harness) and
+  any GitHub CI job; the exact-SHA requalification ran locally on the frozen
+  commit. Before the commit, the downstream artifact gate, soak,
+  microbenchmarks, and exact-SHA requalification were still outstanding; all
+  ran and passed in the exact-SHA run below.
+
+### Exact-SHA Stage C requalification on `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` (2026-12-26)
+
+Environment: CPython 3.14.11 (`.venv-py314`), Linux x86_64; frozen commit in a
+clean worktree. Commands run after
+`maturin develop -m crates/eggfetch-python/Cargo.toml` and
+`python scripts/build_downstream_artifact.py`:
+
+```bash
+./scripts/check.sh              # log target/qual-tier1.log
+./scripts/check.sh extended     # log target/qual-extended.log
+./scripts/check.sh package      # log target/qual-tier3.log
+./scripts/check_security.sh     # log target/qual-security.log
+```
+
+- Tier 1: exit 0. 78 Rust test binaries / 1,821 passed / 0 failed / 0
+  ignored; 584 Python behavior tests passed (1 skipped); 134 compatibility
+  smoke tests passed; guard 22-case self-test and 424-file scan clean;
+  lint-suppression 33-case self-test clean; clippy and formatting clean.
+- Tier 2 extended: exit 0 with one policy-defined optional skip (Node JS
+  surface; `eggfetch.node` artifact not built). Full compatibility profiles:
+  `httpx/0.28.1` 2,082 passed / 1 approved `google-genai` skip (293.44s);
+  `httpx2/2.12.0` 2,082 passed / 1 approved skip (283.55s). API manifest
+  comparisons clean under CPython 3.14: `httpx/0.28.1` 74 symbols with 69
+  allowed matches, `httpx2/2.12.0` 76 symbols with 83 allowed matches, zero
+  unexplained and zero stale. Rust public-API oracle passed all 8 profiles;
+  semver 223 pass / 30 skip with no update required. Feature matrix,
+  feature-gated tests, MSRV 1.89.0, documentation (125 Python blocks across
+  62 Markdown files, links OK), FFI, resource monitor (`passed: true`, peak
+  44.41 MB against a 100 MB threshold), lifecycle (49 passed), soak (11
+  passed), downstream portfolio (`overall_pass: true`, 4/4 packages),
+  lossless-merge (12 passed), and microbenchmarks all passed.
+- Tier 3: exit 0. Crate packaging checks, CPython 3.14 release wheel build
+  (`eggfetch-0.4.1-cp314-cp314-manylinux_2_38_x86_64.whl`), wheel smoke,
+  package content validation, and installed-wheel typing smoke passed.
+- Live security preflight: exit 0 at 2026-12-26T05:54:33Z. `cargo-deny`
+  advisories/bans/licenses/sources ok; `cargo-audit` scanned 277 crate
+  dependencies with no vulnerability and one allowed yanked warning
+  (`pin-project-lite` 0.2.17).
+- Qualification ran locally on the frozen commit; no GitHub CI run or
+  publication was performed.
 
 ## 5. Invariant review
 
@@ -238,9 +285,15 @@ python scripts/compare_httpx_api_manifest.py \
 - **Performance/resources:** no new hot-path allocation, copy, or indirection;
   refactors move existing logic into private helpers. `remaining_total` is a
   `Copy` field scoped into the proxy arm. The resource monitor passed all
-  workloads under threshold (§4); no timing benchmark was run (see §10).
+  workloads under threshold (§4); the microbenchmark suite ran in the
+  exact-SHA Tier 2 qualification, but no before/after timing comparison was
+  made (see §10).
 - **Structure:** hand-written poll loops, exhaustive `RequestParts`
   destructuring, and route/H3 precedence predicates were not rewritten.
+- **Exact-SHA qualification:** the frozen implementation commit passed Tier
+  1, Tier 2 extended, Tier 3, and the live security preflight; the Stage C
+  renewal is recorded in the canonical ledger, profiles, and compatibility
+  pages.
 
 ## 6. Failure, timeout, pool, and recovery review
 
@@ -261,10 +314,12 @@ compiles clean under `-D warnings`. Lean test targets retain the Tier 1
 policy of bare `RUSTFLAGS=`.
 
 Executable inputs (Rust sources, Python tests/scripts, validation scripts)
-changed in this pass, so the live Stage C exact-SHA binding is invalidated on
-commit and requires fresh requalification per
-`.skills/verification-qualification.md`. That requalification is the condition
-on the milestone's `conditionally closed` status (see §10).
+changed in this pass, invalidating the prior Stage C binding. The
+implementation commit was frozen and requalified on 2026-12-26 per
+`.skills/verification-qualification.md`; the renewal is recorded in
+`plans/httpx-parity-correction-status.md`, both `compat/*/profile.toml` files,
+`docs/residual-differences.md`, `docs/reference/compatibility.md`, and
+`docs/reference/compatibility-stage-decision.md`.
 
 ## 8. Security review
 
@@ -273,6 +328,10 @@ existing FFI/Node `// SAFETY:` comments were preserved; three wrapped
 three-line blocks were condensed to the two-line house rule.
 Credential redaction, TLS trust rules, proxy precedence, and error
 classification were not modified; the lint-suppression policy guard passes.
+The live security preflight passed on the frozen commit on 2026-12-26:
+`cargo-deny` advisories/bans/licenses/sources ok, and `cargo-audit` scanned
+277 crate dependencies with no vulnerability (one allowed yanked warning for
+`pin-project-lite` 0.2.17).
 
 ## 9. Documentation and operations
 
@@ -280,34 +339,35 @@ Added `.skills/code-style.md` and updated `CONTRIBUTING.md`, `AGENTS.md`,
 `.skills/rust-development.md`, `.skills/python-bindings.md`, the
 implementation plan, `plans/subsystems/code-quality-roadmap.md`, and
 `plans/registry.md`. Tier 1 runs the guard and its self-test. No CI workflow
-or release automation was added.
+or release automation was added. After requalification, the canonical Stage C
+renewal records were updated and the milestone was marked closed in this
+record, the implementation plan, the roadmap, `plans/registry.md`, and
+`plans/README.md`.
 
 ## 10. Unresolved findings
 
 | Severity | Finding | Impact | Required action |
 |---|---|---|---|
-| Medium (process) | Executable inputs changed, invalidating the live Stage C exact-SHA binding; the work is uncommitted | A fresh exact-SHA Stage C qualification is required after commit, so the milestone stays `conditionally closed` | Commit the pass, freeze, run requalification, update `plans/httpx-parity-correction-status.md` and `compat/*/profile.toml`, then move the milestone to `closed` |
-| Medium | API manifest comparison reports residual differences on both profiles | `httpx/0.28.1`: unexplained `codes` parameter-name/kind differences; `httpx2/2.12.0`: stale `H2X-CODES-001`/`H2X-CODES-002`. `codes` is defined in untouched `_status_codes.py` (`httpx`: `codes = _StatusCodeGroup`; `httpx2`: `class codes(IntEnum, ...)`), the generator, manifests, and ledgers are untouched, and compat facade diffs are docstring/comment-only, so the differences predate this pass; Tier 2 is not green | Reconcile or regenerate the manifests via `scripts/generate_httpx_api_manifest.py` and `scripts/compare_httpx_api_manifest.py`; do not hand-edit |
-| Low | Tier 2 extended is only partially verified | Full compat profiles, Rust public-API oracle, MSRV, feature matrix, resource monitor, and docs passed (§4); the downstream artifact gate fails closed without `target/downstream-qualification/artifact-manifest.json`, and `cargo bench`, soak, benchmarking, and the full platform matrix were not run | Produce the downstream artifact manifest and run `./scripts/check.sh extended` once prerequisites are in place before release |
+| Informational | Qualification ran locally on Linux x86_64 CPython 3.14.11 | No GitHub CI job or publication was part of this renewal; the binding is recorded with local evidence logs (`target/qual-*.log`) | None required for closure; run through CI before publication if a CI-backed record is wanted |
 | Informational | Node JS surface test skipped | The `crates/eggfetch-node/eggfetch.node` artifact is absent; policy-defined Tier 1 skip | Run after `npm run build` in `crates/eggfetch-node` |
-| Informational | No timing benchmark measurement | Performance claim rests on no-allocation helper extraction, regression suites, and the passing resource monitor, not a timing benchmark | Run `scripts/performance_benchmark.py` / Tier 2 benchmarks if a timing delta is in question |
-| Informational | Profile-isolated lean/native builds emit profile-specific dead-code warnings under `-D warnings` | Existing Tier 1 policy builds them with bare `RUSTFLAGS=`; the nine-profile matrix compiled and `--all-features` is warning-free | None required |
+| Informational | No before/after timing comparison | The exact-SHA Tier 2 extended run executed the microbenchmark suite successfully; the performance claim still rests on no-allocation helper extraction, regression suites, and the passing resource monitor | Run `scripts/performance_benchmark.py` or a compared benchmark if a timing delta is in question |
+| Informational | Profile-isolated lean/native builds emit profile-specific dead-code warnings under `-D warnings` | Tier 1/2 isolate those profiles with bare `RUSTFLAGS=` by policy, while `--all-features` compiles warning-free | None required |
 | Informational | TOML profile/ledger files keep planning-era schema fields and rationale text | `compat/*/allowed-differences.toml` requires `review-milestone`; `resolved-differences.toml` records historical resolution rationale. These are data, not code comments, and outside guard scope | None required; scope documented in `.skills/code-style.md` |
 
 ## 11. Roadmap disposition
 
-M001 is conditionally closed. The Code Quality and Style subsystem roadmap
-records M001 as conditionally closed with the exact-SHA Stage C
-requalification after commit as the remaining condition; future comment/style
-regressions are gated by `.skills/code-style.md` and Tier 1
-`scripts/check_comment_style.py`.
+M001 is closed. The Code Quality and Style subsystem roadmap records M001 as
+closed; its exact-SHA Stage C requalification passed on the implementation
+commit on 2026-12-26. Future comment/style regressions are gated by
+`.skills/code-style.md` and Tier 1 `scripts/check_comment_style.py`.
 
 ## 12. Registry updates
 
 `plans/registry.md`: moved
 `plans/implementation/code-quality/001-comment-minimalism-and-readability.md`
-to conditionally closed with the exact-SHA Stage C requalification condition,
-and marked the Code Quality and Style subsystem roadmap conditionally closed.
-`plans/subsystems/code-quality-roadmap.md`: M001 marked conditionally closed
-with this record linked. `plans/README.md` current-status note updated to list
-the conditional closure.
+to recently closed (status `closed`), marked the Code Quality and Style
+subsystem roadmap `closed`, and updated the current Stage C renewal date in
+the operational blockers.
+`plans/subsystems/code-quality-roadmap.md`: M001 marked `closed` with this
+record linked. `plans/README.md` current-status note updated to record the
+closed milestone and the 2026-12-26 Stage C renewal.

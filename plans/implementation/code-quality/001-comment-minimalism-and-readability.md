@@ -1,6 +1,6 @@
 # Code Quality Milestone 001 — Comment Minimalism and Readability Pass
 
-Status: conditionally closed — fresh exact-SHA Stage C requalification pending after commit (see closure record §10)
+Status: closed — implementation and exact-SHA Stage C requalification passed (see closure record)
 
 Repository baseline: `01ee6e4add90a956e2b442476984784a043fd9a7`
 
