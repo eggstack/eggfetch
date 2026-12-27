@@ -5,7 +5,8 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Directories scanned relative to the scanned root.
 SCAN_DIRS=("crates" "fuzz")
@@ -13,196 +14,7 @@ SCAN_DIRS=("crates" "fuzz")
 # Directories (relative to the scanned root) exempt from the pedantic rule.
 PEDANTIC_EXEMPT_DIRS=("crates/eggfetch-ffi" "crates/eggfetch-node")
 
-# The scanner. It parses every Rust file as one string, so attributes whose
-# lint list spans several lines are seen exactly like single-line ones.
 # Findings are printed as: <relative path>:<line>:<column>: <kind> <lint>
-AWK_SCANNER='
-function trim(s) {
-    sub(/^[ \t\r\n]+/, "", s)
-    sub(/[ \t\r\n]+$/, "", s)
-    return s
-}
-
-# Extract the balanced group that starts at `start` (1-based, pointing at the
-# opening delimiter). Sets CONTENT and ENDPOS. Returns 1 on success.
-function balanced(text, start, opench, closech,    depth, out, ch, i, n, instr, esc) {
-    depth = 0
-    out = ""
-    instr = 0
-    esc = 0
-    n = length(text)
-    for (i = start; i <= n; i++) {
-        ch = substr(text, i, 1)
-        if (instr) {
-            if (esc) { esc = 0; out = out ch; continue }
-            if (ch == "\\") { esc = 1; out = out ch; continue }
-            if (ch == "\"") instr = 0
-            out = out ch
-            continue
-        }
-        if (ch == "\"") { instr = 1; out = out ch; continue }
-        if (ch == opench) {
-            depth++
-            if (depth == 1) continue
-            out = out ch
-            continue
-        }
-        if (ch == closech) {
-            depth--
-            if (depth == 0) { CONTENT = out; ENDPOS = i; return 1 }
-            out = out ch
-            continue
-        }
-        out = out ch
-    }
-    return 0
-}
-
-# Split a list on its top-level commas. Fills `arr` and returns the count.
-function split_top(s, arr,    i, n, ch, depth, instr, esc, cur, c) {
-    depth = 0
-    instr = 0
-    esc = 0
-    cur = ""
-    c = 0
-    n = length(s)
-    for (i = 1; i <= n; i++) {
-        ch = substr(s, i, 1)
-        if (instr) {
-            cur = cur ch
-            if (esc) { esc = 0; continue }
-            if (ch == "\\") { esc = 1; continue }
-            if (ch == "\"") instr = 0
-            continue
-        }
-        if (ch == "\"") { instr = 1; cur = cur ch; continue }
-        if (ch == "(" || ch == "[" || ch == "{") { depth++; cur = cur ch; continue }
-        if (ch == ")" || ch == "]" || ch == "}") { depth--; cur = cur ch; continue }
-        if (ch == "," && depth == 0) { arr[++c] = cur; cur = ""; continue }
-        cur = cur ch
-    }
-    arr[++c] = cur
-    return c
-}
-
-function relative_path(path,    rl) {
-    rl = length(ROOT)
-    if (substr(path, 1, rl) == ROOT) return substr(path, rl + 2)
-    return path
-}
-
-function line_of(text, pos,    prefix, count) {
-    prefix = substr(text, 1, pos - 1)
-    count = gsub(/\n/, "", prefix)
-    return count + 1
-}
-
-function column_of(text, pos,    prefix, j, last) {
-    prefix = substr(text, 1, pos - 1)
-    last = 0
-    for (j = length(prefix); j > 0; j--) {
-        if (substr(prefix, j, 1) == "\n") { last = j; break }
-    }
-    return pos - last
-}
-
-function is_pedantic_exempt(rel, kind, lint,    i, dir) {
-    if (lint != "clippy::pedantic") return 0
-    if (kind != "allow" && kind != "expect") return 0
-    for (i = 1; i <= length(EXEMPT_LIST); i++) {
-        dir = EXEMPT_LIST[i]
-        if (substr(rel, 1, length(dir) + 1) == dir "/") return 1
-    }
-    return 0
-}
-
-function report(kind, lint) {
-    if (is_pedantic_exempt(REL, kind, lint)) return
-    print REL ":" CUR_LINE ":" CUR_COL ": " kind " " lint
-}
-
-# Inspect one attribute body (the text between `[` and `]`).
-function scan_attribute(content,    name, rest, spec, item, i, n) {
-    while (1) {
-        content = trim(content)
-        if (match(content, /^[A-Za-z_][A-Za-z0-9_]*/) == 0) return
-        name = substr(content, 1, RLENGTH)
-        rest = trim(substr(content, RLENGTH + 1))
-        if (name == "cfg_attr") {
-            # cfg_attr(condition, attribute): peel the condition and rescan.
-            if (substr(rest, 1, 1) != "(") return
-            if (balanced(rest, 1, "(", ")") == 0) return
-            n = split_top(CONTENT, ITEMS)
-            if (n < 2) return
-            spec = trim(ITEMS[2])
-            content = spec
-            continue
-        }
-        if (name == "allow" || name == "deny" || name == "expect") {
-            if (substr(rest, 1, 1) != "(") return
-            if (balanced(rest, 1, "(", ")") == 0) return
-            n = split_top(CONTENT, ITEMS)
-            for (i = 1; i <= n; i++) {
-                item = trim(ITEMS[i])
-                if (item in BLANKET) {
-                    report(name, item)
-                    return
-                }
-            }
-            return
-        }
-        return
-    }
-}
-
-BEGIN {
-    RS = "\034"
-    BLANKET["warnings"] = 1
-    BLANKET["clippy::all"] = 1
-    BLANKET["clippy::pedantic"] = 1
-    BLANKET["clippy::nursery"] = 1
-    BLANKET["clippy::restriction"] = 1
-    split(EXEMPT_DIRS, EXEMPT_LIST, ",")
-}
-
-{
-    text = $0
-    n = length(text)
-    i = 1
-    instr = 0
-    esc = 0
-    while (i <= n) {
-        ch = substr(text, i, 1)
-        if (instr) {
-            if (esc) { esc = 0; i++; continue }
-            if (ch == "\\") { esc = 1; i++; continue }
-            if (ch == "\"" || ch == "\n") instr = 0
-            i++
-            continue
-        }
-        if (ch == "\"") { instr = 1; i++; continue }
-        if (ch == "#") {
-            j = i + 1
-            if (substr(text, j, 1) == "!") j++
-            if (substr(text, j, 1) == "[") {
-                if (balanced(text, j, "[", "]") == 1) {
-                    REL = relative_path(FILENAME)
-                    CUR_LINE = line_of(text, i)
-                    CUR_COL = column_of(text, i)
-                    # Save the attribute extent before the nested scan runs:
-                    # the nested scan reuses CONTENT and ENDPOS.
-                    attr_content = CONTENT
-                    attr_end = ENDPOS
-                    scan_attribute(attr_content)
-                    i = attr_end + 1
-                    continue
-                }
-            }
-        }
-        i++
-    }
-}
-'
 
 # Collect the Rust files to scan, relative to the given root.
 RUST_FILES=()
@@ -227,8 +39,143 @@ scan_root() {
     if [[ ${#RUST_FILES[@]} -eq 0 ]]; then
         return 0
     fi
-    awk -v ROOT="$root" -v EXEMPT_DIRS="$(IFS=,; echo "${PEDANTIC_EXEMPT_DIRS[*]}")" \
-        "$AWK_SCANNER" "${RUST_FILES[@]}"
+    PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" \
+        "${PYTHON:-python3}" - "$root" "$(IFS=,; echo "${PEDANTIC_EXEMPT_DIRS[*]}")" \
+        "${RUST_FILES[@]}" <<'PY_SCANNER'
+import os
+import sys
+
+from rust_lex import iter_attributes
+
+BLANKET = {
+    "warnings",
+    "clippy::all",
+    "clippy::pedantic",
+    "clippy::nursery",
+    "clippy::restriction",
+}
+
+root = sys.argv[1]
+exempt = [item for item in sys.argv[2].split(",") if item]
+
+
+def relative_path(path):
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def is_exempt(rel, kind, lint):
+    if lint != "clippy::pedantic" or kind not in ("allow", "expect"):
+        return False
+    return any(rel.startswith(directory + "/") for directory in exempt)
+
+
+def split_top(tokens):
+    groups = []
+    current = []
+    depth = 0
+    for token in tokens:
+        punct = token.text if token.kind == "punct" else ""
+        if punct in ("(", "[", "{"):
+            depth += 1
+        elif punct in (")", "]", "}"):
+            depth -= 1
+        if punct == "," and depth == 0:
+            groups.append(current)
+            current = []
+            continue
+        current.append(token)
+    if current:
+        groups.append(current)
+    return groups
+
+
+def group_after_paren(tokens, index):
+    if index >= len(tokens):
+        return None
+    if tokens[index].kind != "punct" or tokens[index].text != "(":
+        return None
+    depth = 0
+    body = []
+    for position in range(index, len(tokens)):
+        token = tokens[position]
+        if token.kind == "punct":
+            if token.text == "(":
+                depth += 1
+                if depth == 1:
+                    continue
+            elif token.text == ")":
+                depth -= 1
+                if depth == 0:
+                    return body
+        body.append(token)
+    return None
+
+
+def lint_names(tokens):
+    names = []
+    for group in split_top(tokens):
+        if not group:
+            continue
+        if any(token.kind == "punct" and token.text == "=" for token in group):
+            continue
+        valid = all(
+            token.kind == "ident" or (token.kind == "punct" and token.text == ":")
+            for token in group
+        )
+        if valid:
+            name = "".join(token.text for token in group)
+            if name:
+                names.append(name)
+    return names
+
+
+def scan_attribute(tokens):
+    if not tokens or tokens[0].kind != "ident":
+        return None
+    name = tokens[0].text
+    if name == "cfg_attr":
+        inner = group_after_paren(tokens, 1)
+        if inner is None:
+            return None
+        groups = split_top(inner)
+        if len(groups) < 2:
+            return None
+        for spec in groups[1:]:
+            result = scan_attribute(spec)
+            if result is not None:
+                return result
+        return None
+    if name not in ("allow", "deny", "expect"):
+        return None
+    inner = group_after_paren(tokens, 1)
+    if inner is None:
+        return None
+    for lint in lint_names(inner):
+        if lint in BLANKET:
+            return name, lint
+    return None
+
+
+for path in sys.argv[3:]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as error:
+        print(f"ERROR: cannot read {path}: {error}", file=sys.stderr)
+        sys.exit(1)
+    rel = relative_path(path)
+    for attribute in iter_attributes(text):
+        result = scan_attribute(list(attribute.tokens))
+        if result is None:
+            continue
+        kind, lint = result
+        if is_exempt(rel, kind, lint):
+            continue
+        line = text.count("\n", 0, attribute.start) + 1
+        last_newline = text.rfind("\n", 0, attribute.start)
+        column = attribute.start - last_newline
+        print(f"{rel}:{line}:{column}: {kind} {lint}")
+PY_SCANNER
 }
 
 explain_finding() {
@@ -280,7 +227,7 @@ run_self_test() (
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
 
-    # path|attribute|verdict  (verdict: reject | permit)
+    # path|fixture|verdict  (verdict: reject | permit)
     cases=(
         'crates/eggfetch-core/src/allow_pedantic.rs|#[allow(clippy::pedantic)]|reject'
         'crates/eggfetch-core/src/allow_pedantic_reason.rs|#[allow(clippy::pedantic, reason = "x")]|reject'
@@ -317,6 +264,16 @@ run_self_test() (
         'crates/eggfetch-ffi/src/allow_pedantic.rs|#[allow(clippy::pedantic)]|permit'
         'crates/eggfetch-node/src/allow_pedantic.rs|#[allow(clippy::pedantic)]|permit'
         'crates/eggfetch-ffi/src/expect_pedantic.rs|#[expect(clippy::pedantic)]|permit'
+        'crates/eggfetch-core/src/comment_line.rs|// #[allow(clippy::pedantic)]|permit'
+        'crates/eggfetch-core/src/comment_block.rs|/* #[allow(warnings)] */|permit'
+        'crates/eggfetch-core/src/comment_nested.rs|/* outer /* #[allow(clippy::pedantic)] */ still */|permit'
+        'crates/eggfetch-core/src/string_attr.rs|const S: &str = "#[allow(warnings)]";|permit'
+        'crates/eggfetch-core/src/raw_string_attr.rs|const R: &str = r#"quote " #[allow(clippy::pedantic)] "#;|permit'
+        'crates/eggfetch-core/src/byte_raw_attr.rs|const B: &[u8] = br##"#[allow(warnings)]"##;|permit'
+        'crates/eggfetch-core/src/raw_string_real_attr.rs|const R: &str = r#"quote " "#; #[allow(warnings)]|reject'
+        "crates/eggfetch-core/src/char_quote_real_attr.rs|let q = '\"'; // no attr\n#[allow(clippy::pedantic)]|reject"
+        "crates/eggfetch-core/src/lifetime_comment_attr.rs|fn f<'a>(x: &'a str) {} // #[expect(warnings)]|permit"
+        "crates/eggfetch-core/src/lifetime_real_attr.rs|fn f<'a>(x: &'a str) {} // #[allow(warnings)]\n#[allow(clippy::pedantic)]|reject"
     )
 
     for entry in "${cases[@]}"; do
@@ -325,7 +282,7 @@ run_self_test() (
         attribute="${rest%%|*}"
         verdict="${rest##*|}"
         mkdir -p "$tmp/$(dirname "$path")"
-        printf '%s\nfn fixture() {}\n' "$attribute" >"$tmp/$path"
+        printf '%b\nfn fixture() {}\n' "$attribute" >"$tmp/$path"
     done
 
     findings="$(scan_root "$tmp")"

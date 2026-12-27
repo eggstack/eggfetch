@@ -12,6 +12,8 @@ import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
+from rust_lex import iter_tokens
+
 ROOT = Path(__file__).resolve().parents[1]
 SCAN_DIRS = ("crates", "fuzz", "scripts", "qualification", "compat", "examples")
 SOURCE_SUFFIXES = {".rs", ".py", ".js", ".ts", ".sh"}
@@ -68,116 +70,54 @@ def _advance(text: str, start: int, end: int, line: int, line_start: int) -> tup
     return line, line_start
 
 
-def _raw_string_start(text: str, pos: int) -> tuple[int, int] | None:
-    if pos > 0 and (text[pos - 1].isalnum() or text[pos - 1] == "_"):
-        return None
-    cursor = pos
-    if text[cursor] in ("b", "c"):
-        cursor += 1
-    if cursor >= len(text) or text[cursor] != "r":
-        return None
-    cursor += 1
-    hashes = 0
-    while cursor < len(text) and text[cursor] == "#":
-        hashes += 1
-        cursor += 1
-    if cursor < len(text) and text[cursor] == '"':
-        return hashes, cursor + 1
-    return None
-
-
 def _rust_comments(text: str) -> list[CommentLine]:
     lines = text.splitlines()
     comments: list[CommentLine] = []
-    i = 0
-    line = 1
-    line_start = 0
-    size = len(text)
-    while i < size:
-        ch = text[i]
-        if ch == "\n":
-            line += 1
-            line_start = i + 1
-            i += 1
+    for token in iter_tokens(text):
+        if token.kind != "comment":
             continue
-        raw = _raw_string_start(text, i) if ch in ("b", "c", "r") else None
-        if raw is not None:
-            hashes, content_start = raw
-            close = '"' + "#" * hashes
-            end = text.find(close, content_start)
-            j = size if end == -1 else end + len(close)
-            line, line_start = _advance(text, i, j, line, line_start)
-            i = j
-            continue
-        if ch == '"':
-            j = i + 1
-            while j < size:
-                if text[j] == "\\":
-                    j += 2
-                    continue
-                if text[j] == '"':
-                    j += 1
-                    break
-                if text[j] == "\n":
-                    break
-                j += 1
-            line, line_start = _advance(text, i, j, line, line_start)
-            i = j
-            continue
-        if ch == "'":
-            limit = min(size, i + 12)
-            newline = text.find("\n", i + 1, limit)
-            if newline != -1:
-                limit = newline
-            close = text.find("'", i + 1, limit)
-            if close != -1:
-                i = close + 1
-                continue
-            i += 1
-            continue
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-            if end == -1:
-                end = size
-            raw_comment = text[i:end]
-            prefix = text[line_start:i]
-            doc = (raw_comment.startswith("///") and not raw_comment.startswith("////")) or raw_comment.startswith("//!")
+        raw_comment = token.text
+        start = token.start
+        end = token.end
+        line = text.count("\n", 0, start) + 1
+        line_start = text.rfind("\n", 0, start) + 1
+        if raw_comment.startswith("//"):
+            prefix = text[line_start:start]
+            doc = (
+                raw_comment.startswith("///")
+                and not raw_comment.startswith("////")
+            ) or raw_comment.startswith("//!")
             full_line = lines[line - 1] if line - 1 < len(lines) else raw_comment
-            comments.append(CommentLine(line, "doc" if doc else "plain", prefix.strip() == "", raw_comment, full_line))
-            i = end
+            comments.append(
+                CommentLine(
+                    line,
+                    "doc" if doc else "plain",
+                    prefix.strip() == "",
+                    raw_comment,
+                    full_line,
+                )
+            )
             continue
-        if text.startswith("/*", i):
-            j = i + 2
-            depth = 1
-            while j < size and depth:
-                if text.startswith("/*", j):
-                    depth += 1
-                    j += 2
-                elif text.startswith("*/", j):
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            segment = text[i:j]
-            doc = (segment.startswith("/**") and not segment.startswith("/**/")) or segment.startswith("/*!")
-            prefix = text[line_start:i]
-            after = text[j : text.find("\n", j) if text.find("\n", j) != -1 else size]
-            segment_lines = segment.split("\n")
-            for offset, part in enumerate(segment_lines):
-                current = line + offset
-                if offset == 0:
-                    only = prefix.strip() == ""
-                    if len(segment_lines) == 1:
-                        only = only and after.strip() == ""
-                elif offset == len(segment_lines) - 1:
-                    only = after.strip() == ""
-                else:
-                    only = True
-                comments.append(CommentLine(current, "doc" if doc else "plain", only, part, part))
-            line, line_start = _advance(text, i, j, line, line_start)
-            i = j
-            continue
-        i += 1
+        doc = (
+            raw_comment.startswith("/**") and not raw_comment.startswith("/**/")
+        ) or raw_comment.startswith("/*!")
+        prefix = text[line_start:start]
+        after_end = text.find("\n", end)
+        after = text[end : len(text) if after_end == -1 else after_end]
+        segment_lines = raw_comment.split("\n")
+        for offset, part in enumerate(segment_lines):
+            current = line + offset
+            if offset == 0:
+                only = prefix.strip() == ""
+                if len(segment_lines) == 1:
+                    only = only and after.strip() == ""
+            elif offset == len(segment_lines) - 1:
+                only = after.strip() == ""
+            else:
+                only = True
+            comments.append(
+                CommentLine(current, "doc" if doc else "plain", only, part, part)
+            )
     return comments
 
 
@@ -493,6 +433,39 @@ def _run_self_test() -> int:
         "crates/fixture/src/doc_block.rs": ("/// one\n" * 9, "reject", "max 8"),
         "crates/fixture/src/wide.rs": ("// " + "x" * 110 + "\n", "reject", "max 100"),
         "crates/fixture/src/ok_doc.rs": ("/// one\n" * 8, "permit", ""),
+        "crates/fixture/src/lifetime_comment.rs": (
+            "fn f(x: &'a // don't plans/foo\n    u8) {}\n",
+            "reject",
+            "planning",
+        ),
+        "crates/fixture/src/lifetime_ok.rs": (
+            "// Short note.\nfn f<'a>(x: &'a str) -> &'a str { x }\n",
+            "permit",
+            "",
+        ),
+        "crates/fixture/src/char_quote.rs": (
+            "const Q: char = '\"'; // plans/hidden\n// short\n",
+            "reject",
+            "planning",
+        ),
+        "crates/fixture/src/chars_allowed.rs": (
+            "// Short note.\nconst Q: char = '\"';\nconst S: char = '/';\n"
+            "const T: char = '\\'';\n",
+            "permit",
+            "",
+        ),
+        "crates/fixture/src/raw_strings.rs": (
+            'const A: &str = r#"// plans/hidden\n/* not comment */"#;\n'
+            'const B: &[u8] = br##"\\"// plans/hidden"##;\n'
+            "// Note.\n",
+            "permit",
+            "",
+        ),
+        "crates/fixture/src/nested_block.rs": (
+            "/* outer /* inner */ still outer */\n// Short note.\n",
+            "permit",
+            "",
+        ),
         "crates/fixture/allowed.py": (
             '"""Short module doc."""\n\n# One note.\nVALUE = "# plans/hidden"  # short trailing note\n',
             "permit",

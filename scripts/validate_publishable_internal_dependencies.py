@@ -3,6 +3,7 @@
 
 Uses `cargo metadata --format-version 1 --no-deps` and stdlib json.
 Expected publishable internal crate edges:
+  eggfetch-http-connect -> (none)
   eggfetch-core   -> eggfetch-http-connect
   eggfetch-cli    -> eggfetch-core
   eggfetch-ffi    -> eggfetch-core
@@ -10,11 +11,14 @@ Expected publishable internal crate edges:
   eggfetch-node   -> eggfetch-ffi
 """
 
+import argparse
+import copy
 import json
 import subprocess
 import sys
 
 EXPECTED_DEPENDENCIES: dict[str, set[str]] = {
+    "eggfetch-http-connect": set(),
     "eggfetch-core": {"eggfetch-http-connect"},
     "eggfetch-cli": {"eggfetch-core"},
     "eggfetch-ffi": {"eggfetch-core"},
@@ -45,60 +49,51 @@ def validate_version_req(dep_name: str, version_req: str | None) -> str | None:
     return None
 
 
-def main() -> int:
-    try:
-        metadata = cargo_metadata()
-    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
-        print(f"FAIL: cargo metadata failed: {exc}", file=sys.stderr)
-        return 1
-
+def validate_metadata(metadata: dict) -> tuple[list[str], list[str]]:
+    """Validate one cargo-metadata document, returning (errors, edges)."""
     packages = {p["name"]: p for p in metadata.get("packages", [])}
-
-    # Verify all expected dependent crates exist in the workspace.
-    missing = set(EXPECTED_DEPENDENCIES.keys()) - set(packages.keys())
-    if missing:
-        print(
-            f"FAIL: expected dependent crates not found in workspace: "
-            f"{', '.join(sorted(missing))}",
-            file=sys.stderr,
-        )
-        return 1
-
+    workspace_names = set(packages)
     errors: list[str] = []
     edges: list[str] = []
+
+    missing = set(EXPECTED_DEPENDENCIES) - workspace_names
+    if missing:
+        errors.append(
+            f"expected dependent crates not found in workspace: {', '.join(sorted(missing))}"
+        )
+        return errors, edges
 
     for crate_name in sorted(EXPECTED_DEPENDENCIES):
         expected = EXPECTED_DEPENDENCIES[crate_name]
         pkg = packages[crate_name]
         deps = pkg.get("dependencies", [])
 
-        # Build a map of actual package name -> dependency record.
-        # Handle renamed deps by using the actual package name.
-        actual_internal: dict[str, dict] = {}
+        internal: dict[str, dict] = {}
         for dep in deps:
-            # The "package" field is the real crate name for renamed deps.
             real_name = dep.get("package", dep["name"])
-            if real_name in expected or dep["name"] in expected:
-                actual_internal[real_name] = dep
+            if real_name not in workspace_names:
+                continue
+            if real_name in internal:
+                errors.append(
+                    f"{crate_name}: duplicate internal dependency {real_name!r}"
+                )
+                continue
+            internal[real_name] = dep
 
-        # Check every expected dependency is present.
         for exp_dep in sorted(expected):
-            if exp_dep not in actual_internal:
+            if exp_dep not in internal:
                 errors.append(
                     f"{crate_name}: expected internal dependency {exp_dep!r} not found"
                 )
                 continue
 
-            dep = actual_internal[exp_dep]
-
-            # Validate version requirement.
+            dep = internal[exp_dep]
             version_req = dep.get("req")
             err = validate_version_req(exp_dep, version_req)
             if err:
                 errors.append(f"{crate_name}: {err}")
                 continue
 
-            # Validate local path is present.
             path = dep.get("path")
             if not path:
                 errors.append(
@@ -107,7 +102,6 @@ def main() -> int:
                 )
                 continue
 
-            # Record the validated edge.
             alias = dep.get("name", exp_dep)
             alias_note = f" (aliased as {alias!r})" if alias != exp_dep else ""
             edges.append(
@@ -115,22 +109,114 @@ def main() -> int:
                 f"path={path}{alias_note}"
             )
 
-        # Check for unexpected internal dependencies.
-        for real_name, dep in actual_internal.items():
-            if real_name not in expected:
-                errors.append(
-                    f"{crate_name}: unexpected internal dependency {real_name!r}"
-                )
+        for real_name in sorted(internal):
+            if real_name in expected:
+                continue
+            dep = internal[real_name]
+            alias = dep.get("name", real_name)
+            alias_note = f" (aliased as {alias!r})" if alias != real_name else ""
+            errors.append(
+                f"{crate_name}: unexpected internal dependency {real_name!r}{alias_note}"
+            )
 
+    return errors, edges
+
+
+def _self_test_metadata() -> dict:
+    packages = []
+    for name in EXPECTED_DEPENDENCIES:
+        packages.append({"name": name, "dependencies": []})
+    by_name = {p["name"]: p for p in packages}
+    for crate_name, expected in EXPECTED_DEPENDENCIES.items():
+        for dep_name in sorted(expected):
+            by_name[crate_name]["dependencies"].append(
+                {
+                    "name": dep_name,
+                    "package": dep_name,
+                    "req": "0.4.1",
+                    "path": f"/workspace/crates/{dep_name}",
+                }
+            )
+    return {"packages": packages}
+
+
+def self_test() -> int:
+    failures: list[str] = []
+    base = _self_test_metadata()
+    errors, edges = validate_metadata(base)
     if errors:
-        for e in errors:
-            print(f"FAIL: {e}", file=sys.stderr)
+        failures.append(f"valid metadata rejected: {errors}")
+    if not edges:
+        failures.append("valid metadata produced no edges")
+
+    renamed = copy.deepcopy(base)
+    core = next(p for p in renamed["packages"] if p["name"] == "eggfetch-cli")
+    core["dependencies"][0]["name"] = "core_alias"
+    errors, edges = validate_metadata(renamed)
+    if errors:
+        failures.append(f"renamed dependency rejected: {errors}")
+    if not any("aliased as 'core_alias'" in edge for edge in edges):
+        failures.append(f"renamed dependency alias not reported: {edges}")
+
+    unexpected = copy.deepcopy(base)
+    cli = next(p for p in unexpected["packages"] if p["name"] == "eggfetch-cli")
+    cli["dependencies"].append(
+        {
+            "name": "ffi_alias",
+            "package": "eggfetch-ffi",
+            "req": "0.4.1",
+            "path": "/workspace/crates/eggfetch-ffi",
+        }
+    )
+    errors, _ = validate_metadata(unexpected)
+    if not any("unexpected internal dependency 'eggfetch-ffi'" in error for error in errors):
+        failures.append(f"unexpected workspace dependency hidden: {errors}")
+
+    wildcard = copy.deepcopy(base)
+    dep = next(p for p in wildcard["packages"] if p["name"] == "eggfetch-core")["dependencies"][0]
+    dep["req"] = "*"
+    errors, _ = validate_metadata(wildcard)
+    if not any("wildcard" in error for error in errors):
+        failures.append(f"wildcard requirement accepted: {errors}")
+
+    pathless = copy.deepcopy(base)
+    dep = next(p for p in pathless["packages"] if p["name"] == "eggfetch-core")["dependencies"][0]
+    dep.pop("path")
+    errors, _ = validate_metadata(pathless)
+    if not any("missing local path" in error for error in errors):
+        failures.append(f"version-only dependency accepted: {errors}")
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1
+    print("Publishable internal dependency validator self-test passed")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Validate publishable internal dependency topology"
+    )
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+
+    try:
+        metadata = cargo_metadata()
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        print(f"FAIL: cargo metadata failed: {exc}", file=sys.stderr)
         return 1
 
-    # Print validated edges.
+    errors, edges = validate_metadata(metadata)
+    if errors:
+        for error in errors:
+            print(f"FAIL: {error}", file=sys.stderr)
+        return 1
+
     for edge in edges:
         print(edge)
-
     return 0
 
 
