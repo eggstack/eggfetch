@@ -12,12 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: bba1046f6d6d362a8cb0f162798cc63a237f232c
+          ref: 8f46e65a89065eebe498374c646ad9e906f62781
           fetch-depth: 0
           persist-credentials: false
       - name: Confirm frozen executable and lock
         run: |
-          test "$(git rev-parse HEAD)" = bba1046f6d6d362a8cb0f162798cc63a237f232c
+          test "$(git rev-parse HEAD)" = 8f46e65a89065eebe498374c646ad9e906f62781
           test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
@@ -53,11 +53,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: bba1046f6d6d362a8cb0f162798cc63a237f232c
+          ref: 8f46e65a89065eebe498374c646ad9e906f62781
           persist-credentials: false
       - name: Confirm frozen executable and lock
         run: |
-          test "$(git rev-parse HEAD)" = bba1046f6d6d362a8cb0f162798cc63a237f232c
+          test "$(git rev-parse HEAD)" = 8f46e65a89065eebe498374c646ad9e906f62781
           test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
@@ -73,11 +73,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: bba1046f6d6d362a8cb0f162798cc63a237f232c
+          ref: 8f46e65a89065eebe498374c646ad9e906f62781
           persist-credentials: false
       - name: Confirm frozen executable and lock
         run: |
-          test "$(git rev-parse HEAD)" = bba1046f6d6d362a8cb0f162798cc63a237f232c
+          test "$(git rev-parse HEAD)" = 8f46e65a89065eebe498374c646ad9e906f62781
           test "$(git rev-parse HEAD:Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
