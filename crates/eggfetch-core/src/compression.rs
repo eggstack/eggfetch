@@ -585,19 +585,31 @@ fn make_deflate_decoder(stream: BoxBytesStream) -> BoxBytesStream {
             loop {
                 match state {
                     DeflateState::Sniffing(mut reader) => {
-                        let is_zlib = match reader.fill_buf().await {
-                            Ok(buf) => {
-                                if buf.is_empty() {
-                                    return None;
-                                }
-                                is_zlib_header(buf)
+                        let mut prefix = Vec::with_capacity(2);
+                        while prefix.len() < 2 {
+                            let buf = match reader.fill_buf().await {
+                                Ok(buf) => buf,
+                                Err(e) => return Some((Err(e), DeflateState::Done)),
+                            };
+                            if buf.is_empty() {
+                                break;
                             }
-                            Err(e) => return Some((Err(e), DeflateState::Done)),
-                        };
+                            let take = (2 - prefix.len()).min(buf.len());
+                            prefix.extend_from_slice(&buf[..take]);
+                            reader.consume(take);
+                        }
+                        if prefix.is_empty() {
+                            return None;
+                        }
+                        let is_zlib = is_zlib_header(&prefix);
+                        let replay = BufReader::new(tokio::io::AsyncReadExt::chain(
+                            std::io::Cursor::new(prefix),
+                            reader,
+                        ));
                         let decoder: std::pin::Pin<Box<dyn AsyncRead + Send>> = if is_zlib {
-                            Box::pin(ZlibDecoder::new(reader))
+                            Box::pin(ZlibDecoder::new(replay))
                         } else {
-                            Box::pin(DeflateDecoder::new(reader))
+                            Box::pin(DeflateDecoder::new(replay))
                         };
                         state = DeflateState::Decoding(ReaderStream::new(decoder));
                     }
@@ -1125,6 +1137,29 @@ mod tests {
         let raw = raw.finish().unwrap();
         let result = decompress_buffered(&raw, "deflate", DecompressionLimit::new()).unwrap();
         assert_eq!(&result[..], &plain[..]);
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn deflate_stream_sniffs_single_byte_chunks() {
+        use std::io::Write;
+        let plain = b"hello deflate world, hello again";
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        zlib.write_all(plain).unwrap();
+        let zlib = zlib.finish().unwrap();
+
+        let chunks: Vec<Result<bytes::Bytes>> = zlib
+            .into_iter()
+            .map(|byte| Ok(bytes::Bytes::copy_from_slice(&[byte])))
+            .collect();
+        let input: BoxBytesStream = Box::pin(futures_util::stream::iter(chunks));
+        let mut decoded =
+            decompress_stream(input, Some("deflate"), true, DecompressionLimit::new()).unwrap();
+        let mut output = Vec::new();
+        while let Some(chunk) = futures_util::StreamExt::next(&mut decoded).await {
+            output.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(&output[..], &plain[..]);
     }
 
     #[cfg(feature = "compression-deflate")]

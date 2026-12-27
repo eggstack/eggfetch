@@ -33,10 +33,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use eggfetch_core::{
-    Client, Error, Proxy, ProxyAuth, RequestBody, Timeout, TimeoutPhase, TlsConfig,
+    Client, Error, Headers, Proxy, ProxyAuth, RequestBody, Timeout, TimeoutPhase, TlsConfig,
 };
 use futures_util::StreamExt;
-use tls_fixtures::{CertAuthority, TlsTestServer};
+use tls_fixtures::{CertAuthority, TlsEchoServer, TlsTestServer};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -1367,6 +1367,224 @@ async fn proxy_auth_header_never_reaches_destination() {
 
     proxy.shutdown();
     echo.shutdown();
+}
+
+#[tokio::test]
+async fn hyper_connect_proxy_auth_reaches_proxy_and_origin_excludes_it() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig {
+        required_auth: Some(("user".into(), "pass".into())),
+        ..Default::default()
+    })
+    .await;
+    let client = Client::builder()
+        .proxy(
+            Proxy::all(&proxy.url())
+                .unwrap()
+                .auth(ProxyAuth::basic("user", "pass").unwrap()),
+        )
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let pinned = format!("127.0.0.1:{}", origin.port());
+    let mut response = client
+        .get(&format!("https://origin.invalid:{}/hyper", origin.port()))
+        .unwrap()
+        .header("x-origin-marker", "kept")
+        .proxy_target_addresses([pinned.parse().unwrap()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    let lowered = body.to_ascii_lowercase();
+    assert!(lowered.contains("get /hyper http/1.1"), "got: {body}");
+    assert!(lowered.contains("x-origin-marker: kept"), "got: {body}");
+    assert!(!lowered.contains("proxy-authorization"), "got: {body}");
+    let trailers = response.trailers().expect("chunked trailers preserved");
+    assert_eq!(trailers.get("x-origin-trailer").unwrap(), "seen");
+    assert_eq!(proxy.connect_targets(), vec![pinned]);
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[tokio::test]
+async fn hyper_connect_uses_proxy_headers_authorization() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig {
+        required_auth: Some(("user".into(), "pass".into())),
+        ..Default::default()
+    })
+    .await;
+    let mut proxy_headers = Headers::new();
+    proxy_headers
+        .insert("Proxy-Authorization", "Basic dXNlcjpwYXNz")
+        .unwrap();
+    let client = Client::builder()
+        .proxy(
+            Proxy::all(&proxy.url())
+                .unwrap()
+                .proxy_headers(proxy_headers),
+        )
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let mut response = client
+        .get(&format!(
+            "https://origin.invalid:{}/proxy-header",
+            origin.port()
+        ))
+        .unwrap()
+        .proxy_target_addresses([format!("127.0.0.1:{}", origin.port()).parse().unwrap()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    assert!(
+        !body.to_ascii_lowercase().contains("proxy-authorization"),
+        "proxy-only auth must not reach origin: {body}"
+    );
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[tokio::test]
+async fn manual_connect_request_auth_reaches_proxy_and_not_origin() {
+    use base64::Engine as _;
+
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig {
+        required_auth: Some(("user".into(), "pass".into())),
+        ..Default::default()
+    })
+    .await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&proxy.url()).unwrap())
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let creds = base64::engine::general_purpose::STANDARD.encode(b"user:pass");
+    let mut response = client
+        .get(&format!("https://origin.invalid:{}/manual", origin.port()))
+        .unwrap()
+        .header("proxy-authorization", &format!("Basic {creds}"))
+        .proxy_target_addresses([format!("127.0.0.1:{}", origin.port()).parse().unwrap()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    let lowered = body.to_ascii_lowercase();
+    assert!(lowered.contains("get /manual http/1.1"), "got: {body}");
+    assert!(!lowered.contains("proxy-authorization"), "got: {body}");
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[tokio::test]
+async fn manual_connect_decodes_chunked_body_and_trailers() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig::default()).await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&proxy.url()).unwrap())
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let pinned: std::net::SocketAddr = format!("127.0.0.1:{}", origin.port()).parse().unwrap();
+    let mut response = client
+        .get(&format!("https://origin.invalid:{}/chunked", origin.port()))
+        .unwrap()
+        .proxy_target_addresses([pinned, pinned])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("GET /chunked HTTP/1.1"), "got: {body}");
+    let trailers = response.trailers().expect("manual framer exposes trailers");
+    assert_eq!(trailers.get("x-origin-trailer").unwrap(), "seen");
+    assert_eq!(proxy.connect_targets(), vec![pinned.to_string()]);
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[cfg(feature = "transport-http2")]
+#[tokio::test]
+async fn manual_connect_rejects_http2_only_policy() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig::default()).await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&proxy.url()).unwrap())
+        .http_version_policy(eggfetch_core::HttpVersionPolicy::Http2Only)
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let pinned: std::net::SocketAddr = format!("127.0.0.1:{}", origin.port()).parse().unwrap();
+    let error = client
+        .get(&format!("https://origin.invalid:{}/h2", origin.port()))
+        .unwrap()
+        .proxy_target_addresses([pinned, pinned])
+        .send()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Unsupported(_)),
+        "expected unsupported error, got: {error:?}"
+    );
+    assert_eq!(proxy.connection_count(), 0);
+
+    proxy.shutdown();
+    origin.shutdown();
 }
 
 #[tokio::test]

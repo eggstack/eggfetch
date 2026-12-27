@@ -1880,17 +1880,23 @@ pub fn parse_proxy_response_bytes(
         let newline = data.iter().position(|&byte| byte == b'\n').ok_or_else(|| {
             Error::MalformedProxyResponse("proxy closed connection before end of line".into())
         })?;
-        let (line, remaining) = data.split_at(newline + 1);
-        let mut line = &line[..newline];
-        if line.last() == Some(&b'\r') {
-            line = &line[..line.len() - 1];
+        let line = &data[..newline];
+        let Some(line) = line.strip_suffix(b"\r") else {
+            return Err(Error::MalformedProxyResponse(
+                "proxy response line did not end with CRLF".into(),
+            ));
+        };
+        if line.contains(&b'\r') {
+            return Err(Error::MalformedProxyResponse(
+                "proxy response line contains an embedded CR".into(),
+            ));
         }
         if line.len() > max_len {
             return Err(Error::MalformedProxyResponse(format!(
                 "proxy response line exceeded maximum length of {max_len} bytes"
             )));
         }
-        Ok((line, remaining))
+        Ok((line, &data[newline + 1..]))
     }
 
     // Share production CONNECT bounds while preserving this adapter's result shape.
@@ -1905,14 +1911,27 @@ pub fn parse_proxy_response_bytes(
             "proxy closed connection before response".into(),
         ));
     }
-    let mut parts = status_line.splitn(3, ' ');
-    let _version = parts.next();
-    let status_code = parts
-        .next()
-        .and_then(|part| part.parse::<u16>().ok())
-        .ok_or_else(|| {
-            Error::MalformedProxyResponse(format!("invalid status line: {status_line}"))
-        })?;
+    let space = status_line.find(' ').ok_or_else(|| {
+        Error::MalformedProxyResponse(format!("invalid status line: {status_line}"))
+    })?;
+    let version = &status_line[..space];
+    if version != "HTTP/1.0" && version != "HTTP/1.1" {
+        return Err(Error::MalformedProxyResponse(format!(
+            "invalid status line: {status_line}"
+        )));
+    }
+    let rest = &status_line[space + 1..];
+    if rest.len() < 3
+        || !rest.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+        || (rest.len() > 3 && rest.as_bytes()[3] != b' ')
+    {
+        return Err(Error::MalformedProxyResponse(format!(
+            "invalid status line: {status_line}"
+        )));
+    }
+    let status_code = rest[..3].parse::<u16>().map_err(|_| {
+        Error::MalformedProxyResponse(format!("invalid status line: {status_line}"))
+    })?;
 
     let mut headers = Vec::new();
     let mut total_header_bytes = 0usize;

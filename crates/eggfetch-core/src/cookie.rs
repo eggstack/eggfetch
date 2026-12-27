@@ -231,6 +231,11 @@ impl std::fmt::Debug for CookieJar {
     }
 }
 
+enum UpdateOp {
+    Insert(Cookie),
+    Remove(CookieKey),
+}
+
 impl Default for CookieJar {
     fn default() -> Self {
         Self::new()
@@ -261,30 +266,37 @@ impl CookieJar {
     pub fn update_from_response(&self, response_url: &Url, set_cookie_headers: &[String]) {
         let response_host = response_url.host_str().unwrap_or("");
         let now = SystemTime::now();
-        let mut to_insert: Vec<Cookie> = Vec::new();
-        let mut to_remove: Vec<CookieKey> = Vec::new();
+        let mut ops: Vec<UpdateOp> = Vec::new();
         for header_value in set_cookie_headers {
             if let Some(cookie) = parse_set_cookie(header_value, response_url, response_host) {
                 if cookie.persistent && cookie.expires.is_some_and(|exp| now >= exp) {
-                    to_remove.push(CookieKey::new(&cookie.name, &cookie.domain, &cookie.path));
+                    ops.push(UpdateOp::Remove(CookieKey::new(
+                        &cookie.name,
+                        &cookie.domain,
+                        &cookie.path,
+                    )));
                 } else {
-                    to_insert.push(cookie);
+                    ops.push(UpdateOp::Insert(cookie));
                 }
             }
         }
-        if to_insert.is_empty() && to_remove.is_empty() {
+        if ops.is_empty() {
             return;
         }
         let mut jar = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for key in to_remove {
-            jar.cookies.remove(&key);
-        }
-        for cookie in to_insert {
-            let key = CookieKey::new(&cookie.name, &cookie.domain, &cookie.path);
-            jar.cookies.insert(key, cookie);
+        for op in ops {
+            match op {
+                UpdateOp::Remove(key) => {
+                    jar.cookies.remove(&key);
+                }
+                UpdateOp::Insert(cookie) => {
+                    let key = CookieKey::new(&cookie.name, &cookie.domain, &cookie.path);
+                    jar.cookies.insert(key, cookie);
+                }
+            }
         }
         jar.recompute_next_expiry();
     }
@@ -920,6 +932,31 @@ mod tests {
         let headers = vec!["key=anything; Max-Age=0".to_owned()];
         jar.update_from_response(&url, &headers);
         assert_eq!(jar.len(), 0);
+    }
+
+    #[test]
+    fn set_then_expire_in_same_response_removes_cookie() {
+        let url = make_url("http://example.com/");
+        let jar = CookieJar::new();
+        let headers = vec![
+            "key=value; Path=/".to_owned(),
+            "key=gone; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT".to_owned(),
+        ];
+        jar.update_from_response(&url, &headers);
+        assert_eq!(jar.len(), 0);
+    }
+
+    #[test]
+    fn expire_then_set_in_same_response_keeps_cookie() {
+        let url = make_url("http://example.com/");
+        let jar = CookieJar::new();
+        let headers = vec![
+            "key=gone; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT".to_owned(),
+            "key=fresh; Path=/".to_owned(),
+        ];
+        jar.update_from_response(&url, &headers);
+        assert_eq!(jar.len(), 1);
+        assert_eq!(jar.cookies_for_url(&url).unwrap(), "key=fresh");
     }
 
     #[test]

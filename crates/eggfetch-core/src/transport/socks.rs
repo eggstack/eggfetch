@@ -111,28 +111,25 @@ pub(crate) async fn socks5_handshake(
         return Err(last_err.unwrap_or_else(|| Error::Connect("empty SOCKS target set".into())));
     }
 
-    // Retry destination-specific CONNECT failures on fresh proxy connections.
-    // Proxy-leg failures stop the address sequence.
+    // Local DNS resolves once; destination-specific CONNECT failures retry
+    // each address on a fresh proxy connection. Proxy-leg failures stop.
     if !remote_dns && dest_host.parse::<std::net::IpAddr>().is_err() {
-        if let Ok(addrs) = resolve_dest_ips(dest_host, deadline).await {
-            if addrs.len() > 1 {
-                let mut last_err: Option<Error> = None;
-                for (index, ip) in addrs.iter().copied().enumerate() {
-                    match handshake_with_ip(proxy_config, ip, dest_port, deadline).await {
-                        Ok(stream) => return Ok(stream),
-                        Err(TargetAttemptError::Retryable(error)) if index + 1 < addrs.len() => {
-                            last_err = Some(error);
-                        }
-                        Err(error) => return Err(error.into_error()),
-                    }
+        let addrs = resolve_dest_ips(dest_host, deadline).await?;
+        let mut last_err: Option<Error> = None;
+        for (index, ip) in addrs.iter().copied().enumerate() {
+            match handshake_with_ip(proxy_config, ip, dest_port, deadline).await {
+                Ok(stream) => return Ok(stream),
+                Err(TargetAttemptError::Retryable(error)) if index + 1 < addrs.len() => {
+                    last_err = Some(error);
                 }
-                return Err(last_err.unwrap_or_else(|| {
-                    Error::Connect(format!(
-                        "DNS resolution failed for SOCKS destination {dest_host}"
-                    ))
-                }));
+                Err(error) => return Err(error.into_error()),
             }
         }
+        return Err(last_err.unwrap_or_else(|| {
+            Error::Connect(format!(
+                "DNS resolution failed for SOCKS destination {dest_host}"
+            ))
+        }));
     }
 
     let mut stream = establish_socks_proxy_connection(proxy_config, deadline).await?;

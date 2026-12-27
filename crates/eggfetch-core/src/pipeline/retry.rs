@@ -101,7 +101,10 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
 
     // Rebuild every attempt from the saved request state via the typed transformation.
     let saved = request.into_parts();
-    let saved_timeout = saved.timeout;
+    let saved_timeout = match client.config().timeout {
+        Some(client_timeout) => Some(client_timeout.merge(saved.timeout)),
+        None => saved.timeout,
+    };
     let start_time = std::time::Instant::now();
     let mut attempt = 0usize;
 

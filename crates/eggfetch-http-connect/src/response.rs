@@ -97,6 +97,7 @@ where
             ConnectError::HeaderLineTooLarge { .. } => ConnectError::StatusLineTooLarge {
                 max: limits.max_status_line,
             },
+            ConnectError::MalformedHeader => ConnectError::MalformedStatus,
             other => other,
         })?;
 
@@ -104,18 +105,30 @@ where
         return Err(ConnectError::MalformedStatus);
     }
 
-    let mut parts = status_line.splitn(3, |byte| *byte == b' ');
-    let _version = parts.next();
-    let status = parts
-        .next()
-        .and_then(|token| std::str::from_utf8(token).ok())
+    let space = status_line
+        .iter()
+        .position(|byte| *byte == b' ')
+        .ok_or(ConnectError::MalformedStatus)?;
+    let version = &status_line[..space];
+    if version != b"HTTP/1.0" && version != b"HTTP/1.1" {
+        return Err(ConnectError::MalformedStatus);
+    }
+    let rest = &status_line[space + 1..];
+    if rest.len() < 3 || !rest[..3].iter().all(u8::is_ascii_digit) {
+        return Err(ConnectError::MalformedStatus);
+    }
+    if rest.len() > 3 && rest[3] != b' ' {
+        return Err(ConnectError::MalformedStatus);
+    }
+    let status = std::str::from_utf8(&rest[..3])
+        .ok()
         .and_then(|text| text.parse::<u16>().ok())
         .ok_or(ConnectError::MalformedStatus)?;
-    let reason_phrase = parts.next().map(<[u8]>::to_vec);
-    // Reject empty reason marker? `splitn` yields an empty third part for a
-    // trailing space (e.g. "HTTP/1.1 200 "); normalize it to `None` so
-    // callers see absence rather than an empty phrase.
-    let reason_phrase = reason_phrase.filter(|phrase| !phrase.is_empty());
+    let reason_phrase = if rest.len() > 4 {
+        Some(rest[4..].to_vec())
+    } else {
+        None
+    };
 
     let mut headers = Vec::new();
     let mut total_header_bytes: usize = 0;
@@ -157,11 +170,13 @@ where
     })
 }
 
-/// Read one CRLF-terminated line without the terminator.
+/// Read one strict CRLF-terminated line without the terminator.
 ///
-/// Returns [`ConnectError::UnexpectedEof`] on EOF before `\n`, and
+/// Returns [`ConnectError::UnexpectedEof`] on EOF before `\r\n`,
+/// [`ConnectError::MalformedHeader`] for a bare LF or embedded CR, and
 /// [`ConnectError::HeaderLineTooLarge`] when `max_len` is exceeded. The
-/// caller maps the status-line case to `StatusLineTooLarge`.
+/// caller maps the status-line case to `StatusLineTooLarge` or
+/// `MalformedStatus`.
 async fn read_bounded_line<S>(
     stream: &mut BufReader<S>,
     max_len: usize,
@@ -176,18 +191,26 @@ where
         if n == 0 {
             return Err(ConnectError::UnexpectedEof);
         }
-        if byte[0] == b'\n' {
-            break;
-        }
-        buf.push(byte[0]);
-        if buf.len() > max_len {
-            return Err(ConnectError::HeaderLineTooLarge { max: max_len });
+        match byte[0] {
+            b'\r' => {
+                let n = stream.read(&mut byte).await?;
+                if n == 0 {
+                    return Err(ConnectError::UnexpectedEof);
+                }
+                if byte[0] != b'\n' {
+                    return Err(ConnectError::MalformedHeader);
+                }
+                return Ok(buf);
+            }
+            b'\n' => return Err(ConnectError::MalformedHeader),
+            other => {
+                buf.push(other);
+                if buf.len() > max_len {
+                    return Err(ConnectError::HeaderLineTooLarge { max: max_len });
+                }
+            }
         }
     }
-    if buf.last() == Some(&b'\r') {
-        buf.pop();
-    }
-    Ok(buf)
 }
 
 /// Strip optional whitespace (`SP`/`HTAB`) around a header field.

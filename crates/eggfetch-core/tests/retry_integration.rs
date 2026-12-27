@@ -403,6 +403,62 @@ async fn retry_total_deadline_caps_across_attempts() {
 }
 
 #[tokio::test]
+async fn retry_client_total_deadline_caps_across_attempts() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf_reader = BufReader::new(&mut stream);
+                let mut request_line = String::new();
+                buf_reader.read_line(&mut request_line).await.ok();
+                loop {
+                    let mut line = String::new();
+                    buf_reader.read_line(&mut line).await.ok();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let body = b"unavailable".as_slice();
+                let response = format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.ok();
+                stream.write_all(body).await.ok();
+            });
+        }
+    });
+
+    let policy = RetryPolicy::builder()
+        .max_attempts(10)
+        .backoff_factor(0.0)
+        .initial_delay(Duration::from_millis(1))
+        .max_delay(Duration::from_millis(1))
+        .build();
+    let timeout = Timeout::builder().total(Duration::from_millis(250)).build();
+
+    let client = Client::builder().retry(policy).timeout(timeout).build();
+    let url = format!("http://127.0.0.1:{port}/");
+    let start = std::time::Instant::now();
+    let result = client.get(&url).unwrap().send().await;
+    let elapsed = start.elapsed();
+
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "client total deadline should cap retries across attempts, took {elapsed:?}"
+    );
+    match result {
+        Err(Error::Timeout { phase, .. }) => assert_eq!(phase, TimeoutPhase::Total),
+        other => panic!("expected total-deadline timeout error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn retry_stream_body_sends_once() {
     let server = MockServer::start(10).await;
     let policy = RetryPolicy::builder().max_attempts(3).build();

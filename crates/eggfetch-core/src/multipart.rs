@@ -399,9 +399,12 @@ impl Multipart {
     ///
     /// # Errors
     ///
-    /// Returns an error if the part's name contains invalid characters.
+    /// Returns an error if the part's name or filename contains invalid characters.
     pub fn part(mut self, part: Part) -> Result<Self> {
         validate_field_name(&part.name)?;
+        if let Some(filename) = part.filename.as_deref() {
+            validate_filename(filename)?;
+        }
         self.parts.push(part);
         Ok(self)
     }
@@ -926,6 +929,12 @@ mod tests {
         assert!(Multipart::new().text("bad\nname", "value").is_err());
         assert!(Multipart::new().text("bad\rname", "value").is_err());
         assert!(Multipart::new().text("bad\"name", "value").is_err());
+    }
+
+    #[test]
+    fn part_validates_filename_control_characters() {
+        let part = Part::new("f", PartBody::Bytes(Bytes::new())).filename("bad\r\nname");
+        assert!(Multipart::new().part(part).is_err());
     }
 
     #[test]

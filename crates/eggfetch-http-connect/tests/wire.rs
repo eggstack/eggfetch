@@ -231,6 +231,57 @@ async fn response_malformed_status_rejected() {
 }
 
 #[tokio::test]
+async fn response_status_requires_three_digits() {
+    for raw in [
+        b"HTTP/1.1 +200 OK\r\n\r\n".as_slice(),
+        b"HTTP/1.1 20 OK\r\n\r\n",
+        b"HTTP/1.1 2000 OK\r\n\r\n",
+        b"HTTP/1.1 2x0 OK\r\n\r\n",
+        b"HTTP/1.1  200 OK\r\n\r\n",
+    ] {
+        assert!(
+            parse(raw, &ConnectResponseLimits::default()).await.is_err(),
+            "expected malformed status for {raw:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn response_status_requires_http11_or_http10() {
+    for raw in [
+        b"HTTP/2.0 200 OK\r\n\r\n".as_slice(),
+        b"HTTP/1.2 200 OK\r\n\r\n",
+        b"HTTX/1.1 200 OK\r\n\r\n",
+    ] {
+        assert!(
+            parse(raw, &ConnectResponseLimits::default()).await.is_err(),
+            "expected invalid version for {raw:?}"
+        );
+    }
+    let head = parse(
+        b"HTTP/1.0 200 Connection Established\r\n\r\n",
+        &ConnectResponseLimits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(head.status, 200);
+}
+
+#[tokio::test]
+async fn response_requires_strict_crlf() {
+    for raw in [
+        b"HTTP/1.1 200 OK\n\r\n".as_slice(),
+        b"HTTP/1.1 200 OK\r\nX-A: value\n\r\n",
+        b"HTTP/1.1 200 OK\r\nX-A: va\rlue\r\n\r\n",
+    ] {
+        assert!(
+            parse(raw, &ConnectResponseLimits::default()).await.is_err(),
+            "expected strict CRLF failure for {raw:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn response_truncated_rejected() {
     assert!(parse(b"HTTP/1.1 200", &ConnectResponseLimits::default())
         .await

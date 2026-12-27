@@ -33,6 +33,28 @@ pub(super) fn apply_timeouts_and_lease(
     response.set_body(new_body);
 }
 
+/// Joins every `Content-Encoding` field in wire order.
+fn joined_content_encoding(headers: &http::HeaderMap) -> Result<Option<String>> {
+    let mut joined: Option<String> = None;
+    for value in headers.get_all("content-encoding") {
+        let text = value.to_str().map_err(|_| {
+            crate::error::Error::Decompression("non-UTF-8 content-encoding header".into())
+        })?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match &mut joined {
+            Some(existing) => {
+                existing.push_str(", ");
+                existing.push_str(trimmed);
+            }
+            None => joined = Some(trimmed.to_owned()),
+        }
+    }
+    Ok(joined)
+}
+
 /// Apply common metadata, decoding, size, timeout, and lease policy.
 #[allow(
     clippy::too_many_arguments,
@@ -80,11 +102,7 @@ pub(super) fn finalize_response(
     }
 
     if decompression_enabled {
-        let content_encoding = response
-            .headers()
-            .get("content-encoding")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let content_encoding = joined_content_encoding(response.headers())?;
 
         let limit = crate::compression::DecompressionLimit {
             max_decoded_body_size,
@@ -107,4 +125,40 @@ pub(super) fn finalize_response(
     apply_timeouts_and_lease(&mut response, guard, read_timeout, total_deadline);
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn joined_content_encoding_preserves_all_fields_in_order() {
+        let mut headers = HeaderMap::new();
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        headers.append("content-encoding", HeaderValue::from_static(" br "));
+        assert_eq!(
+            joined_content_encoding(&headers).unwrap().as_deref(),
+            Some("gzip, br")
+        );
+    }
+
+    #[test]
+    fn joined_content_encoding_skips_empty_and_rejects_non_utf8() {
+        let mut headers = HeaderMap::new();
+        headers.append("content-encoding", HeaderValue::from_static(" "));
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        assert_eq!(
+            joined_content_encoding(&headers).unwrap().as_deref(),
+            Some("gzip")
+        );
+
+        let mut invalid = HeaderMap::new();
+        invalid.append(
+            "content-encoding",
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        let err = joined_content_encoding(&invalid).unwrap_err();
+        assert_eq!(err.kind(), "decompression");
+    }
 }

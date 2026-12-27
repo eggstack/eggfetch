@@ -156,9 +156,6 @@ pub(crate) async fn send_with_redirects(client: &Client, request: Request) -> Re
     let mut cur_url = params.url;
     let mut cur_headers = params.headers;
     let mut cur_version = params.version;
-    #[cfg(feature = "cookies")]
-    let mut cookie_header_allowed = true;
-
     let mut prev_url: Option<url::Url> = None;
     let mut credentials_allowed = true;
 
@@ -185,10 +182,6 @@ pub(crate) async fn send_with_redirects(client: &Client, request: Request) -> Re
             .is_some_and(|prev| prev.origin() != cur_url.origin());
         if is_cross_origin_redirect {
             credentials_allowed = false;
-            #[cfg(feature = "cookies")]
-            {
-                cookie_header_allowed = false;
-            }
             if params.transport_hints.resolved_target.is_some() || params.proxied_target.is_some() {
                 return Err(Error::ResolvedTargetRedirect);
             }
@@ -215,9 +208,6 @@ pub(crate) async fn send_with_redirects(client: &Client, request: Request) -> Re
                 is_first_hop,
                 preserve_resolved_target: !is_cross_origin_redirect,
                 credentials_allowed,
-                #[cfg(feature = "cookies")]
-                cookie_allowed: cookie_header_allowed,
-                #[cfg(not(feature = "cookies"))]
                 cookie_allowed: true,
                 failure_context: params.failure_context.clone(),
             },

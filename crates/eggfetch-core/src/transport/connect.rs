@@ -1,9 +1,8 @@
 //! HTTPS CONNECT tunnel support for proxy connections.
 
-use bytes::{Bytes, BytesMut};
 use std::net::SocketAddr;
 
-use crate::body::{BoxBytesStream, RequestBody, ResponseBody};
+use crate::body::{RequestBody, ResponseBody};
 use crate::error::{Error, Result};
 use crate::headers::Headers;
 use crate::http_origin::url_origin_string;
@@ -12,7 +11,8 @@ use crate::response::Response;
 use crate::timeout::TimeoutPhase;
 
 use super::proxy::{
-    connect_to_proxy, effective_timeout, read_proxy_response, write_proxy_request,
+    build_response_header_map, connect_to_proxy, effective_timeout, host_header_for_url,
+    manual_response_body, read_proxy_response, resolve_proxy_authorization, write_proxy_request,
     ProxyRequestContext,
 };
 use eggfetch_http_connect::{ConnectRequest, ConnectResponseLimits, ConnectTarget};
@@ -219,10 +219,17 @@ impl tower_service::Service<http::Uri> for ConnectProxyConnector {
                 failure_context: None,
                 transport_metrics: Some(metrics),
             };
-            let stream =
-                establish_https_tunnel(&dest_url, &proxy, &transport_hints, &ctx, proxied_target)
-                    .await
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            let stream = establish_https_tunnel(
+                &dest_url,
+                &proxy,
+                &transport_hints,
+                &ctx,
+                proxied_target,
+                None,
+                http_version_policy,
+            )
+            .await
+            .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
             Ok(hyper_util::rt::TokioIo::new(ConnectProxyStream {
                 inner: stream,
             }))
@@ -251,19 +258,31 @@ pub(crate) async fn send_https_connect_request(
 ) -> Result<Response> {
     #[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
     if let Some(client) = ctx.connect_client.as_ref() {
-        return send_https_connect_request_hyper(
-            dest_url,
-            method,
-            headers,
-            body,
-            version,
-            transport_hints,
-            client,
-            ctx.failure_context,
-            ctx.read_timeout,
-            ctx.remaining_total,
-        )
-        .await;
+        let needs_manual_auth =
+            headers.contains("proxy-authorization") && proxy_config.auth().is_none();
+        if !needs_manual_auth {
+            return send_https_connect_request_hyper(
+                dest_url,
+                method,
+                headers,
+                body,
+                version,
+                transport_hints,
+                client,
+                ctx.failure_context,
+                ctx.read_timeout,
+                ctx.remaining_total,
+            )
+            .await;
+        }
+    }
+    if matches!(
+        ctx.http_version_policy,
+        crate::http_version::HttpVersionPolicy::Http2Only
+    ) {
+        return Err(Error::Unsupported(
+            "HTTP/2-only policy is not supported through a manual CONNECT tunnel".into(),
+        ));
     }
     let targets: Vec<Option<SocketAddr>> = match ctx.proxied_target {
         Some(target) => target.addresses().iter().copied().map(Some).collect(),
@@ -358,6 +377,9 @@ async fn send_https_connect_request_hyper(
         .uri(uri)
         .version(version);
     for (name, value) in headers.iter() {
+        if name.as_str().eq_ignore_ascii_case("proxy-authorization") {
+            continue;
+        }
         request = request.header(name, value);
     }
     let request = request
@@ -403,6 +425,8 @@ pub(crate) async fn establish_https_tunnel(
     transport_hints: &crate::transport_hints::TransportHints,
     ctx: &ProxyRequestContext<'_>,
     proxied_target: Option<SocketAddr>,
+    request_headers: Option<&Headers>,
+    origin_alpn_policy: crate::http_version::HttpVersionPolicy,
 ) -> Result<tokio_rustls::client::TlsStream<ProxyTunnel<super::proxy::ProxyIo>>> {
     use tokio::io::AsyncWriteExt;
     let mut stream = connect_to_proxy(
@@ -430,18 +454,19 @@ pub(crate) async fn establish_https_tunnel(
         ConnectTarget::new(dest_host, dest_port)
     }
     .map_err(|_| Error::RequestBuild("invalid CONNECT target".into()))?;
-    let auth_value = proxy_config
-        .auth()
-        .map(crate::proxy::ProxyAuth::header_value);
-    let extra_headers: Vec<(String, Vec<u8>)> = proxy_config
+    let auth_value = resolve_proxy_authorization(request_headers, proxy_config);
+    let mut extra_headers: Vec<(String, Vec<u8>)> = proxy_config
         .proxy_headers()
         .iter()
         .filter(|(name, _)| !name.as_str().eq_ignore_ascii_case("proxy-authorization"))
         .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
         .collect();
+    if let Some(value) = auth_value.as_deref() {
+        extra_headers.push(("Proxy-Authorization".to_owned(), value.to_vec()));
+    }
     let connect_request = ConnectRequest {
         target: &target,
-        proxy_authorization: auth_value.as_deref(),
+        proxy_authorization: None,
         extra_headers: &extra_headers,
         max_head_bytes: crate::headers::MAX_REQUEST_HEADER_BYTES,
     };
@@ -461,17 +486,28 @@ pub(crate) async fn establish_https_tunnel(
             .map_err(|e| Error::ProxyConnect(format!("failed to send CONNECT: {e}")))?,
     }
     let connect_limits = ConnectResponseLimits::default();
-    let read = eggfetch_http_connect::read_connect_response_head(&mut stream, &connect_limits);
-    let head = match effective_timeout(ctx.deadline, ctx.read_timeout)? {
-        Some(duration) => tokio::time::timeout(duration, read)
-            .await
-            .map_err(|_| Error::Timeout {
-                phase: TimeoutPhase::Read,
-                elapsed: duration,
-            })?
-            .map_err(map_connect_response_error)?,
-        None => read.await.map_err(map_connect_response_error)?,
-    };
+    let mut final_head = None;
+    for _ in 0..=8 {
+        let read = eggfetch_http_connect::read_connect_response_head(&mut stream, &connect_limits);
+        let candidate = match effective_timeout(ctx.deadline, ctx.read_timeout)? {
+            Some(duration) => tokio::time::timeout(duration, read)
+                .await
+                .map_err(|_| Error::Timeout {
+                    phase: TimeoutPhase::Read,
+                    elapsed: duration,
+                })?
+                .map_err(map_connect_response_error)?,
+            None => read.await.map_err(map_connect_response_error)?,
+        };
+        if (100..=199).contains(&candidate.status) && candidate.status != 101 {
+            continue;
+        }
+        final_head = Some(candidate);
+        break;
+    }
+    let head = final_head.ok_or_else(|| {
+        Error::MalformedProxyResponse("proxy sent too many interim responses".into())
+    })?;
     let status = head.status;
     let resp_headers = head.headers;
     // Preserve parser read-ahead for the `ProxyTunnel` adapter.
@@ -491,7 +527,7 @@ pub(crate) async fn establish_https_tunnel(
     let tunnel = ProxyTunnel::new(initial_buf, stream.into_inner());
     let rustls_config = crate::tls::rustls_config_with_alpn(
         ctx.origin_tls_config,
-        crate::http_version::HttpVersionPolicyEnabler::from_policy(ctx.http_version_policy),
+        crate::http_version::HttpVersionPolicyEnabler::from_policy(origin_alpn_policy),
         "failed to build TLS config for tunnel",
     )?;
     let tls_connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(rustls_config));
@@ -535,9 +571,16 @@ async fn send_https_connect_request_once(
     ctx: &ProxyRequestContext<'_>,
     proxied_target: Option<SocketAddr>,
 ) -> Result<Response> {
-    let tls_stream =
-        establish_https_tunnel(dest_url, proxy_config, transport_hints, ctx, proxied_target)
-            .await?;
+    let tls_stream = establish_https_tunnel(
+        dest_url,
+        proxy_config,
+        transport_hints,
+        ctx,
+        proxied_target,
+        Some(headers),
+        crate::http_version::HttpVersionPolicy::Http1Only,
+    )
+    .await?;
 
     // CONNECT targets the origin, so use origin-form rather than the
     // absolute-form used by forward proxies. Apply any target override.
@@ -553,6 +596,7 @@ async fn send_https_connect_request_once(
     let mut tls_buf = tokio::io::BufReader::new(tls_stream);
 
     let empty_proxy_headers = crate::headers::Headers::new();
+    let host_header = host_header_for_url(dest_url);
     let write = write_proxy_request(
         &mut tls_buf,
         method,
@@ -562,6 +606,7 @@ async fn send_https_connect_request_once(
         None, // No proxy auth for the destination request.
         &empty_proxy_headers,
         body,
+        Some(&host_header),
     );
     match effective_timeout(ctx.deadline, ctx.write_timeout)? {
         Some(duration) => {
@@ -576,42 +621,38 @@ async fn send_https_connect_request_once(
     }
 
     let read = read_proxy_response(&mut tls_buf);
-    let (status, resp_headers, initial_buf, reason_phrase) =
-        match effective_timeout(ctx.deadline, ctx.read_timeout)? {
-            Some(duration) => {
-                tokio::time::timeout(duration, read)
-                    .await
-                    .map_err(|_| Error::Timeout {
-                        phase: TimeoutPhase::Read,
-                        elapsed: duration,
-                    })??
-            }
-            None => read.await?,
-        };
+    let head = match effective_timeout(ctx.deadline, ctx.read_timeout)? {
+        Some(duration) => {
+            tokio::time::timeout(duration, read)
+                .await
+                .map_err(|_| Error::Timeout {
+                    phase: TimeoutPhase::Read,
+                    elapsed: duration,
+                })??
+        }
+        None => read.await?,
+    };
 
     let url = dest_url.clone();
-    let status = http::StatusCode::from_u16(status)
+    let status = http::StatusCode::from_u16(head.status)
         .map_err(|e| Error::MalformedProxyResponse(format!("invalid status code: {e}")))?;
-
-    let mut resp_headers_map = http::HeaderMap::new();
-    for (name, value) in &resp_headers {
-        let name = http::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|e| Error::MalformedProxyResponse(format!("invalid header name: {e}")))?;
-        let value = http::HeaderValue::from_bytes(value)
-            .map_err(|e| Error::MalformedProxyResponse(format!("invalid header value: {e}")))?;
-        resp_headers_map.append(name, value);
-    }
+    let resp_headers_map = build_response_header_map(&head.headers)?;
 
     let stream_reader = tls_buf.into_inner();
-    // Preserve read-ahead and use Content-Length to distinguish truncation
-    // from complete bodies followed by an abrupt TLS close.
-    let expected_len = super::proxy::response_content_length(&resp_headers);
-    let body_stream = TlsProxyResponseStream::new(initial_buf, stream_reader, expected_len);
-    let body_stream = Box::pin(body_stream) as BoxBytesStream;
+    let trailers = crate::body::SharedTrailers::new();
+    let body_stream = manual_response_body(
+        head.initial_buf,
+        stream_reader,
+        method,
+        status,
+        &head.headers,
+        &trailers,
+    )?;
     let body = ResponseBody::streaming(body_stream);
 
-    let mut response = Response::new(status, version, resp_headers_map, url, body);
-    response.set_wire_reason_phrase(reason_phrase);
+    let mut response = Response::new(status, head.version, resp_headers_map, url, body);
+    response.set_wire_reason_phrase(head.reason_phrase);
+    response.set_trailers(trailers);
     Ok(response)
 }
 
@@ -712,98 +753,6 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
         .any(|(i, w)| w == ndl && (i == 0 || !hay[i - 1].is_ascii_alphanumeric()))
 }
 
-/// Streaming response body that yields buffered bytes before reading TLS.
-pub(crate) struct TlsProxyResponseStream<S> {
-    initial_buf: std::io::Cursor<Vec<u8>>,
-    inner: S,
-    chunk: BytesMut,
-    /// Declared non-chunked length, used to detect truncated bodies.
-    expected_len: Option<u64>,
-    /// Body bytes yielded so far.
-    delivered: u64,
-}
-
-impl<S> TlsProxyResponseStream<S> {
-    pub(crate) fn new(initial_buf: Vec<u8>, inner: S, expected_len: Option<u64>) -> Self {
-        Self {
-            initial_buf: std::io::Cursor::new(initial_buf),
-            inner,
-            chunk: BytesMut::with_capacity(8192),
-            expected_len,
-            delivered: 0,
-        }
-    }
-
-    /// Returns `true` once every declared body byte has been delivered.
-    fn body_is_complete(&self) -> bool {
-        self.expected_len.is_some_and(|n| self.delivered >= n)
-    }
-}
-
-impl<S: tokio::io::AsyncRead + Unpin> futures_core::Stream for TlsProxyResponseStream<S> {
-    type Item = Result<Bytes>;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        use std::io::Read as _;
-        let this = self.as_mut().get_mut();
-
-        if this.initial_buf.position() < this.initial_buf.get_ref().len() as u64 {
-            this.chunk.clear();
-            this.chunk.resize(8192, 0);
-            let n = match this.initial_buf.read(&mut this.chunk) {
-                Ok(n) => n,
-                Err(e) => {
-                    return std::task::Poll::Ready(Some(Err(Error::Body(format!(
-                        "failed to read initial buffer: {e}"
-                    )))));
-                }
-            };
-            if n > 0 {
-                this.delivered = this.delivered.saturating_add(n as u64);
-                return std::task::Poll::Ready(Some(Ok(this.chunk.split_to(n).freeze())));
-            }
-        }
-
-        this.chunk.clear();
-        this.chunk.resize(8192, 0);
-        let mut read_buf = tokio::io::ReadBuf::new(&mut this.chunk);
-        match tokio::io::AsyncRead::poll_read(
-            std::pin::Pin::new(&mut this.inner),
-            cx,
-            &mut read_buf,
-        ) {
-            std::task::Poll::Ready(Ok(())) => {
-                let n = read_buf.filled().len();
-                if n > 0 {
-                    this.delivered = this.delivered.saturating_add(n as u64);
-                    std::task::Poll::Ready(Some(Ok(this.chunk.split_to(n).freeze())))
-                } else {
-                    std::task::Poll::Ready(None)
-                }
-            }
-            std::task::Poll::Ready(Err(e)) => {
-                if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                    // EOF before Content-Length is truncation; otherwise it
-                    // completes a length-delimited or close-delimited body.
-                    if this.expected_len.is_some() && !this.body_is_complete() {
-                        return std::task::Poll::Ready(Some(Err(Error::Body(format!(
-                            "proxy closed connection unexpectedly: {e}"
-                        )))));
-                    }
-                    return std::task::Poll::Ready(None);
-                }
-                std::task::Poll::Ready(Some(Err(Error::Body(format!(
-                    "proxy stream read error: {e}"
-                )))))
-            }
-            std::task::Poll::Pending => std::task::Poll::Pending,
-        }
-    }
-}
-
 /// Preserves proxy read-ahead bytes for the tunneled TLS stream.
 pub(crate) struct ProxyTunnel<S> {
     initial_buf: std::io::Cursor<Vec<u8>>,
@@ -873,7 +822,7 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for ProxyTunnel<S> 
 
 #[cfg(test)]
 mod tests {
-    use super::{proxy_rejection_body, TlsProxyResponseStream};
+    use super::proxy_rejection_body;
     use futures_util::StreamExt as _;
 
     /// Simulates a tunneled peer that sends `data` then closes abruptly
@@ -912,11 +861,24 @@ mod tests {
         }
     }
 
+    fn length_headers(value: &[u8]) -> Vec<(String, Vec<u8>)> {
+        vec![("Content-Length".to_owned(), value.to_vec())]
+    }
+
     #[tokio::test]
     async fn tls_tunnel_complete_body_survives_abrupt_close() {
         // A complete declared body remains valid after abrupt TLS close.
-        let mut stream =
-            TlsProxyResponseStream::new(b"ok".to_vec(), AbruptReader::new(b""), Some(2));
+        let headers = length_headers(b"2");
+        let trailers = crate::body::SharedTrailers::new();
+        let mut stream = crate::transport::proxy::manual_response_body(
+            b"ok".to_vec(),
+            AbruptReader::new(b""),
+            &http::Method::GET,
+            http::StatusCode::OK,
+            &headers,
+            &trailers,
+        )
+        .unwrap();
         let first = stream.next().await.expect("body chunk").expect("no error");
         assert_eq!(first.as_ref(), b"ok");
         assert!(stream.next().await.is_none());
@@ -925,7 +887,17 @@ mod tests {
     #[tokio::test]
     async fn tls_tunnel_truncated_body_still_errors() {
         // EOF before the declared length must remain an error.
-        let mut stream = TlsProxyResponseStream::new(Vec::new(), AbruptReader::new(b"o"), Some(2));
+        let headers = length_headers(b"2");
+        let trailers = crate::body::SharedTrailers::new();
+        let mut stream = crate::transport::proxy::manual_response_body(
+            Vec::new(),
+            AbruptReader::new(b"o"),
+            &http::Method::GET,
+            http::StatusCode::OK,
+            &headers,
+            &trailers,
+        )
+        .unwrap();
         let first = stream.next().await.expect("body chunk").expect("no error");
         assert_eq!(first.as_ref(), b"o");
         assert!(stream.next().await.expect("stream item").is_err());
