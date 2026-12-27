@@ -256,6 +256,7 @@ pub(crate) async fn send_single_request(
         has_proxy,
         has_sni,
         has_custom,
+        has_direct_no_proxy,
     );
     #[cfg(not(feature = "http3"))]
     let use_h3 = false;

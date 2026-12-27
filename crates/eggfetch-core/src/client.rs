@@ -474,6 +474,7 @@ pub struct ClientBuilder {
     physical_connection_policy: PhysicalConnectionPolicy,
     transport_io_timeout: TransportIoTimeout,
     http_version_policy: HttpVersionPolicy,
+    http3_discovery: bool,
     /// Advanced direct-connector config for socket options / local address.
     #[cfg(feature = "advanced-routing")]
     direct_connector_config: Option<crate::transport::direct_connector::DirectConnectorConfig>,
@@ -523,6 +524,7 @@ impl ClientBuilder {
             physical_connection_policy: PhysicalConnectionPolicy::default(),
             transport_io_timeout: TransportIoTimeout::default(),
             http_version_policy: HttpVersionPolicy::default(),
+            http3_discovery: false,
             #[cfg(feature = "advanced-routing")]
             direct_connector_config: None,
             #[cfg(feature = "advanced-routing")]
@@ -850,6 +852,15 @@ impl ClientBuilder {
         self
     }
 
+    /// Allow learned HTTPS Alt-Svc HTTP/3 discovery independently of TCP ALPN.
+    ///
+    /// Disabled by default; strict H2/H3 policies are unchanged.
+    #[must_use]
+    pub fn http3_discovery(mut self, enabled: bool) -> Self {
+        self.http3_discovery = enabled;
+        self
+    }
+
     /// Bind direct outbound sockets to a local address before connecting.
     #[cfg(feature = "advanced-routing")]
     #[must_use]
@@ -970,6 +981,7 @@ impl ClientBuilder {
             Some(transport_metrics.clone()),
             self.datagram_dialer.clone(),
             enabler,
+            self.h3_discovery_enabled(),
         );
 
         #[cfg(feature = "advanced-routing")]
@@ -1067,7 +1079,23 @@ impl ClientBuilder {
         }
     }
 
+    #[cfg(feature = "http3")]
+    fn h3_discovery_enabled(&self) -> bool {
+        matches!(
+            self.http_version_policy,
+            HttpVersionPolicy::Auto { allow_http3: true }
+        ) || (self.http3_discovery
+            && matches!(
+                self.http_version_policy,
+                HttpVersionPolicy::Http1Only | HttpVersionPolicy::Auto { .. }
+            ))
+    }
+
     fn into_config(self, automatic_decompression: bool) -> ClientConfig {
+        #[cfg(feature = "http3")]
+        let h3_discovery_enabled = self.h3_discovery_enabled();
+        #[cfg(not(feature = "http3"))]
+        let _ = self.http3_discovery;
         ClientConfig {
             default_headers: self.default_headers,
             user_agent: self.user_agent,
@@ -1094,6 +1122,12 @@ impl ClientBuilder {
             #[cfg(feature = "advanced-routing")]
             uds_configured: self.uds_path.is_some(),
             http_version_policy: self.http_version_policy,
+            #[cfg(feature = "http3")]
+            h3_discovery_enabled: if h3_discovery_enabled {
+                config::H3Discovery::Enabled
+            } else {
+                config::H3Discovery::Disabled
+            },
         }
     }
 }
@@ -1151,17 +1185,17 @@ fn build_h3_connector(
     metrics: Option<Arc<crate::transport::metrics::TransportMetrics>>,
     datagram_dialer: Option<Arc<dyn crate::transport::datagram::DatagramDialer>>,
     enabler: crate::http_version::HttpVersionPolicyEnabler,
+    discovery_enabled: bool,
 ) -> Option<crate::transport::http3::H3Connector> {
-    if !enabler.use_http3() {
+    if !enabler.use_http3() && !discovery_enabled {
         return None;
     }
-    crate::transport::http3::H3Connector::with_datagram_route(
+    Some(crate::transport::http3::H3Connector::with_datagram_route(
         tls_config,
         pool_config,
         metrics,
         datagram_dialer,
-    )
-    .ok()
+    ))
 }
 
 #[cfg(feature = "advanced-routing")]
@@ -1553,6 +1587,33 @@ mod tests {
                     .expect("default TLS policy builds");
                 #[cfg(feature = "tls-rustls")]
                 let _ = build_standard_connector(config, enabler);
+            }
+        }
+    }
+
+    #[cfg(feature = "http3")]
+    #[test]
+    fn independent_discovery_preserves_strict_policies_and_tcp_alpn() {
+        use crate::http_version::HttpVersionPolicyEnabler;
+        for (policy, discover, has_h3) in [
+            (HttpVersionPolicy::Http1Only, false, false),
+            (HttpVersionPolicy::Http1Only, true, true),
+            (HttpVersionPolicy::Http2Only, true, false),
+            (HttpVersionPolicy::Http3Only, false, true),
+            (HttpVersionPolicy::Http3Only, true, true),
+            (HttpVersionPolicy::Auto { allow_http3: true }, false, true),
+        ] {
+            let client = Client::builder()
+                .http_version_policy(policy)
+                .http3_discovery(discover)
+                .build();
+            assert_eq!(client.inner.config.http_version_policy, policy);
+            assert_eq!(client.inner.h3_connector.is_some(), has_h3);
+            if policy == HttpVersionPolicy::Http1Only {
+                let enabler =
+                    HttpVersionPolicyEnabler::from_policy(client.inner.config.http_version_policy);
+                assert!(enabler.enable_http1());
+                assert!(!enabler.enable_http2());
             }
         }
     }

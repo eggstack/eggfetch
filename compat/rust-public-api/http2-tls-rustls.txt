@@ -139,6 +139,7 @@ pub fn eggfetch_core::client::ClientBuilder::default_header(self, &str, &str) ->
 pub fn eggfetch_core::client::ClientBuilder::default_headers(self, eggfetch_core::headers::Headers) -> Self
 pub fn eggfetch_core::client::ClientBuilder::dialer<D>(self, D) -> Self where D: eggfetch_core::transport::dialer::Dialer
 pub fn eggfetch_core::client::ClientBuilder::follow_redirects(self, bool) -> Self
+pub fn eggfetch_core::client::ClientBuilder::http3_discovery(self, bool) -> Self
 pub fn eggfetch_core::client::ClientBuilder::http_version_policy(self, eggfetch_core::http_version::HttpVersionPolicy) -> Self
 pub fn eggfetch_core::client::ClientBuilder::idle_timeout(self, core::time::Duration) -> Self
 pub fn eggfetch_core::client::ClientBuilder::limits(self, eggfetch_core::limits::Limits) -> Self
@@ -1361,6 +1362,7 @@ pub fn eggfetch_core::client::ClientBuilder::default_header(self, &str, &str) ->
 pub fn eggfetch_core::client::ClientBuilder::default_headers(self, eggfetch_core::headers::Headers) -> Self
 pub fn eggfetch_core::client::ClientBuilder::dialer<D>(self, D) -> Self where D: eggfetch_core::transport::dialer::Dialer
 pub fn eggfetch_core::client::ClientBuilder::follow_redirects(self, bool) -> Self
+pub fn eggfetch_core::client::ClientBuilder::http3_discovery(self, bool) -> Self
 pub fn eggfetch_core::client::ClientBuilder::http_version_policy(self, eggfetch_core::http_version::HttpVersionPolicy) -> Self
 pub fn eggfetch_core::client::ClientBuilder::idle_timeout(self, core::time::Duration) -> Self
 pub fn eggfetch_core::client::ClientBuilder::limits(self, eggfetch_core::limits::Limits) -> Self

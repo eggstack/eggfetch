@@ -1203,8 +1203,8 @@ class Client:
                     kwargs["proxy"] = _convert_proxy(self._proxy)
             kwargs["http1"] = self._http1
             kwargs["http2"] = self._http2
-            # The facade opts into HTTPX-shaped proxy env semantics:
-            # HTTPX 0.28.1 `NO_PROXY` rules and `socks5://` -> `socks5h://`.
+            kwargs["http3"] = False
+            # Preserve the frozen facade TCP policy and HTTPX proxy semantics.
             kwargs["proxy_env"] = "httpx"
             try:
                 self._native_client = eggfetch.Client(**kwargs)
@@ -1923,8 +1923,8 @@ class AsyncClient:
                     kwargs["proxy"] = _convert_proxy(self._proxy)
             kwargs["http1"] = self._http1
             kwargs["http2"] = self._http2
-            # The facade opts into HTTPX-shaped proxy env semantics:
-            # HTTPX 0.28.1 `NO_PROXY` rules and `socks5://` -> `socks5h://`.
+            kwargs["http3"] = False
+            # Preserve the frozen facade TCP policy and HTTPX proxy semantics.
             kwargs["proxy_env"] = "httpx"
             try:
                 self._native_client = eggfetch.AsyncClient(**kwargs)

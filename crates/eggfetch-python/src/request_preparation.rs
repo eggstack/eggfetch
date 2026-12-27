@@ -22,6 +22,7 @@ use crate::retry;
 pub(crate) struct PreparedClientConfig {
     pub tls_config: eggfetch_core::TlsConfig,
     pub http_version_policy: eggfetch_core::HttpVersionPolicy,
+    pub http3_discovery: bool,
     pub limits: Option<eggfetch_core::Limits>,
     pub default_headers: eggfetch_core::Headers,
     pub timeout: Option<eggfetch_core::Timeout>,
@@ -85,6 +86,10 @@ pub(crate) fn prepare_client_config(
             "http3=True is exclusive: pass http1=False and http2=False to select HTTP/3, or omit http3",
         ));
     }
+    // Omitted protocol flags select native learned discovery without changing
+    // the existing TCP policy. Any explicit protocol selection retains its
+    // prior behavior; http3=False remains an explicit opt-out.
+    let http3_discovery = http1.is_none() && http2.is_none() && http3.is_none();
     let http1_enabled = http1.unwrap_or(true);
     let http2_enabled = http2.unwrap_or(false);
     let http_version_policy = if http3 == Some(true) {
@@ -205,6 +210,7 @@ pub(crate) fn prepare_client_config(
     Ok(PreparedClientConfig {
         tls_config,
         http_version_policy,
+        http3_discovery,
         limits: match limits {
             Some(value) => Some(value.extract::<crate::limits::PyLimits>()?.inner),
             None => None,
@@ -233,6 +239,7 @@ pub(crate) fn apply_client_config(config: PreparedClientConfig) -> PyResult<eggf
     let PreparedClientConfig {
         tls_config,
         http_version_policy,
+        http3_discovery,
         limits,
         default_headers,
         timeout,
@@ -254,6 +261,7 @@ pub(crate) fn apply_client_config(config: PreparedClientConfig) -> PyResult<eggf
     let mut builder = eggfetch_core::Client::builder()
         .tls_config(tls_config)
         .http_version_policy(http_version_policy)
+        .http3_discovery(http3_discovery)
         .default_headers(default_headers)
         .redirect_policy(redirect_policy)
         .cookie_jar(cookie_jar);

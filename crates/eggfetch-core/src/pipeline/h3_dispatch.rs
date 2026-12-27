@@ -119,12 +119,13 @@ pub(super) fn decide_h3_use(
     has_proxy: bool,
     has_sni: bool,
     has_custom: bool,
+    has_direct_no_proxy: bool,
 ) -> (bool, Option<H3AltTarget>) {
     use crate::HttpVersionPolicy;
     match inner.config.http_version_policy {
         HttpVersionPolicy::Http3Only => (true, None),
-        HttpVersionPolicy::Auto { allow_http3: true } => {
-            if has_uds || has_proxy || has_sni || has_custom {
+        _ if inner.config.h3_discovery_enabled.is_enabled() => {
+            if has_uds || has_proxy || has_sni || has_custom || has_direct_no_proxy {
                 (false, None)
             } else if let Some(target) = h3_discovered_target(inner, url) {
                 (true, Some(target))
