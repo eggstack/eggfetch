@@ -10,6 +10,10 @@ def _is_http_url(url: str) -> bool:
     return url.startswith("http://") or url.startswith("https://")
 
 
+def _param_value_to_str(value) -> str:
+    return "" if value is None else str(value)
+
+
 def _urlsplit(url: str) -> urllib.parse.SplitResult:
     return urllib.parse.urlsplit(url)
 
@@ -89,18 +93,20 @@ class QueryParams(Mapping):
                 result.append((k, v))
         return result
 
-    def add(self, key: str, value) -> None:
-        self._items.append((key, str(value)))
+    def add(self, key: str, value=None) -> None:
+        self._items.append((key, _param_value_to_str(value)))
 
-    def set(self, key: str, value) -> None:
+    def set(self, key: str, value=None) -> None:
         new_items = [(k, v) for k, v in self._items if k != key]
-        new_items.append((key, str(value)))
+        new_items.append((key, _param_value_to_str(value)))
         self._items = new_items
 
     def remove(self, key: str) -> None:
         self._items = [(k, v) for k, v in self._items if k != key]
 
-    def update(self, params) -> None:
+    def update(self, params=None) -> None:
+        if params is None:
+            return
         if isinstance(params, QueryParams):
             new_items = [(k, v) for k, v in self._items if k not in dict(params._items)]
             new_items.extend(params._items)
@@ -110,14 +116,16 @@ class QueryParams(Mapping):
                 self.set(k, v)
         elif isinstance(params, (list, tuple)):
             for k, v in params:
-                self.set(k, str(v))
+                self.set(k, v)
         else:
             raise TypeError(
                 f"update() argument must be QueryParams, dict, or list of tuples, "
                 f"not {type(params).__name__}"
             )
 
-    def merge(self, params) -> None:
+    def merge(self, params=None) -> None:
+        if params is None:
+            return
         if isinstance(params, QueryParams):
             self._items.extend(params._items)
         elif isinstance(params, dict):
@@ -125,7 +133,7 @@ class QueryParams(Mapping):
                 self.add(k, v)
         elif isinstance(params, (list, tuple)):
             for k, v in params:
-                self.add(k, str(v))
+                self.add(k, v)
         else:
             raise TypeError(
                 f"merge() argument must be QueryParams, dict, or list of tuples, "
@@ -385,7 +393,7 @@ class URL:
         result._raw = urllib.parse.urlunsplit(parts)
         return result
 
-    def copy_set_param(self, key: str, value) -> "URL":
+    def copy_set_param(self, key: str, value=None) -> "URL":
         params = self.params
         params.set(key, value)
         return self.copy_with(params=params)
@@ -400,7 +408,7 @@ class URL:
         existing.merge(params)
         return self.copy_with(params=existing)
 
-    def copy_add_param(self, key: str, value) -> "URL":
+    def copy_add_param(self, key: str, value=None) -> "URL":
         params = self.params
         params.add(key, value)
         return self.copy_with(params=params)

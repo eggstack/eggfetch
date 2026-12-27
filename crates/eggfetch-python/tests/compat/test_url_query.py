@@ -174,6 +174,11 @@ class TestURLCopyWith:
         assert "a=1" in str(new)
         assert "b=2" in str(new)
 
+    def test_copy_param_defaults_value_to_empty(self):
+        url = URL("https://example.com?a=1")
+        assert "b=" in str(url.copy_add_param("b"))
+        assert "a=" in str(url.copy_set_param("a"))
+
 
 
 class TestURLJoin:
@@ -347,6 +352,16 @@ class TestQueryParamsMutation:
         qp = QueryParams({"a": "1"})
         qp.merge({"a": "9"})
         assert qp.get_list("a") == ["1", "9"]
+
+    def test_none_defaults_and_values(self):
+        qp = QueryParams({"a": "1"})
+        qp.add("b")
+        qp.set("c", None)
+        qp.update([("d", None)])
+        qp.merge([("e", None)])
+        qp.update()
+        qp.merge()
+        assert qp.multi_items() == [("a", "1"), ("b", ""), ("c", ""), ("d", ""), ("e", "")]
 
 
 

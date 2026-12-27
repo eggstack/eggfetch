@@ -107,6 +107,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
 
+        elif path == "/non-utf8-header":
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("X-Lossy", "caf\u00e9")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         elif path == "/404":
             body = b"Not Found"
             self.send_response(404)
@@ -549,6 +558,17 @@ class TestHeadersGetList:
         r = eggfetch.get(f"{server}/text")
         with pytest.raises(ValueError, match="Invalid header name"):
             r.headers.get_list("invalid header name!")
+
+
+class TestHeadersLossyUtf8:
+    def test_non_utf8_header_value_is_decoded_lossily_everywhere(self, server):
+        r = eggfetch.get(f"{server}/non-utf8-header")
+        expected = "caf\ufffd"
+        assert r.headers.get("x-lossy") == expected
+        assert r.headers["x-lossy"] == expected
+        assert r.headers.get_list("x-lossy") == [expected]
+        assert expected in r.headers.values()
+        assert ("x-lossy", expected) in r.headers.items()
 
 
 

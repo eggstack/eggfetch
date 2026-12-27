@@ -71,13 +71,13 @@ class TestHeadersMultiValue:
         h = Headers([("x-a", "1"), ("x-a", "2")])
         assert h.keys() == ["x-a"]
 
-    def test_values_first_per_key(self):
+    def test_values_join_duplicates(self):
         h = Headers([("x-a", "1"), ("x-a", "2"), ("x-b", "3")])
-        assert h.values() == ["1", "3"]
+        assert h.values() == ["1, 2", "3"]
 
-    def test_items_first_per_key(self):
+    def test_items_join_duplicates(self):
         h = Headers([("x-a", "1"), ("x-a", "2")])
-        assert h.items() == [("x-a", "1")]
+        assert h.items() == [("x-a", "1, 2")]
 
 
 class TestHeadersRaw:
@@ -86,6 +86,19 @@ class TestHeadersRaw:
         raw = h.raw
         assert len(raw) == 1
         assert raw[0] == (b"content-type", b"text/plain")
+
+    def test_raw_preserves_case_while_multi_items_lowercases(self):
+        h = Headers({"Content-Type": "text/plain"})
+        assert h.raw == [(b"Content-Type", b"text/plain")]
+        assert h.multi_items() == [("content-type", "text/plain")]
+
+    def test_encoding_auto_detects_utf8_and_latin1(self):
+        utf8 = Headers([(b"x-value", b"caf\xc3\xa9")])
+        assert utf8.encoding == "utf-8"
+        assert utf8["x-value"] == "café"
+        latin = Headers([(b"x-value", b"caf\xe9")])
+        assert latin.encoding == "iso-8859-1"
+        assert latin["x-value"] == "café"
 
 
 class TestHeadersMutation:
@@ -108,6 +121,13 @@ class TestHeadersMutation:
         h = Headers({"x-a": "1"})
         h.update(Headers({"x-b": "2"}))
         assert h["x-b"] == "2"
+
+    def test_update_none_is_noop_and_preserves_duplicates(self):
+        h = Headers([("x-a", "1"), ("x-a", "2")])
+        h.update(None)
+        assert h.multi_items() == [("x-a", "1"), ("x-a", "2")]
+        h.update([("x-a", "3"), ("x-a", "4")])
+        assert h.multi_items() == [("x-a", "3"), ("x-a", "4")]
 
     def test_pop(self):
         h = Headers({"x-a": "1", "x-b": "2"})
@@ -169,6 +189,16 @@ class TestHeadersEq:
 
     def test_not_equal_to_non_headers(self):
         assert Headers({"a": "1"}) != "not headers"
+
+    def test_equality_is_case_insensitive_and_order_insensitive(self):
+        assert Headers({"X-A": "1", "b": "2"}) == Headers({"b": "2", "x-a": "1"})
+        assert Headers({"a": "1"}) == {"a": "1"}
+        assert Headers({"a": "1"}) != {"a": "2"}
+
+    def test_get_list_split_commas(self):
+        h = Headers([("x-values", "a, b"), ("x-values", "c")])
+        assert h.get_list("x-values") == ["a, b", "c"]
+        assert h.get_list("x-values", split_commas=True) == ["a", "b", "c"]
 
 
 class TestHeadersReprRedaction:

@@ -35,6 +35,10 @@ impl std::fmt::Debug for PyHeaders {
     }
 }
 
+fn value_to_string(value: &http::HeaderValue) -> String {
+    String::from_utf8_lossy(value.as_bytes()).into_owned()
+}
+
 impl PyHeaders {
     /// Create a `PyHeaders` from an `http::HeaderMap`.
     pub fn from_header_map(inner: http::HeaderMap) -> Self {
@@ -59,8 +63,8 @@ impl PyHeaders {
         name: &str,
         default: Option<&Bound<'py, PyAny>>,
     ) -> Bound<'py, PyAny> {
-        match self.inner.get(name).and_then(|v| v.to_str().ok()) {
-            Some(s) => PyString::new(py, s).into_any(),
+        match self.inner.get(name).map(value_to_string) {
+            Some(s) => PyString::new(py, &s).into_any(),
             None => match default {
                 Some(d) => d.clone(),
                 None => py.None().into_bound(py),
@@ -75,13 +79,9 @@ impl PyHeaders {
 
     /// Get a header value by name (case-insensitive), raising `KeyError` if absent.
     fn __getitem__(&self, name: &str) -> PyResult<String> {
-        self.inner
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-            .ok_or_else(|| {
-                PyErr::new::<pyo3::exceptions::PyKeyError, _>(format!("header '{name}' not found"))
-            })
+        self.inner.get(name).map(value_to_string).ok_or_else(|| {
+            PyErr::new::<pyo3::exceptions::PyKeyError, _>(format!("header '{name}' not found"))
+        })
     }
 
     /// Returns the number of headers.
@@ -113,12 +113,7 @@ impl PyHeaders {
 
     /// Returns a list of header values.
     fn values(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
-        let vals: Vec<String> = self
-            .inner
-            .values()
-            .filter_map(|v| v.to_str().ok())
-            .map(str::to_string)
-            .collect();
+        let vals: Vec<String> = self.inner.values().map(value_to_string).collect();
         Ok(PyList::new(py, vals)?.into())
     }
 
@@ -127,9 +122,8 @@ impl PyHeaders {
         let mut result: Vec<Bound<'_, PyTuple>> = Vec::new();
         for (k, v) in &self.inner {
             let name = k.as_str();
-            if let Ok(val) = v.to_str() {
-                result.push(PyTuple::new(py, [name, val])?);
-            }
+            let val = value_to_string(v);
+            result.push(PyTuple::new(py, [name, &val])?);
         }
         Ok(PyList::new(py, result)?.into())
     }
@@ -146,7 +140,7 @@ impl PyHeaders {
             .inner
             .get_all(&header_name)
             .iter()
-            .map(|v| String::from_utf8_lossy(v.as_bytes()).to_string())
+            .map(value_to_string)
             .collect();
         Ok(values)
     }

@@ -44,6 +44,16 @@ pub(crate) use sync_iterators::{
     PyBytesChunkIterator, PyLinesChunkIterator, PyRawBytesChunkIterator, PyTextChunkIterator,
 };
 
+/// Rejects a zero chunk size before an iterator consumes the response stream.
+pub(super) fn validate_chunk_size(chunk_size: usize) -> PyResult<()> {
+    if chunk_size == 0 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "chunk_size must be greater than zero",
+        ));
+    }
+    Ok(())
+}
+
 /// A streaming HTTP response exposed to Python.
 #[pyclass(name = "StreamingResponse")]
 pub(crate) struct PyStreamingResponse {

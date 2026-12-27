@@ -12,6 +12,7 @@ from __future__ import annotations
 import email.message
 import typing
 import urllib.request
+from collections.abc import Mapping
 from http.cookiejar import Cookie, CookieJar
 
 from eggfetch.compat.httpx._exceptions import CookieConflict
@@ -31,24 +32,25 @@ class Cookies(typing.MutableMapping[str, str]):
     __slots__ = ("jar",)
 
     def __init__(self, cookies: typing.Any = None) -> None:
-        if cookies is None or isinstance(cookies, dict):
+        if cookies is None:
             self.jar: CookieJar = CookieJar()
-            if isinstance(cookies, dict):
-                for key, value in cookies.items():
-                    self.set(key, str(value))
-        elif isinstance(cookies, (list, tuple)):
-            self.jar = CookieJar()
-            for key, value in cookies:
-                self.set(str(key), str(value))
         elif isinstance(cookies, Cookies):
             self.jar = CookieJar()
             for cookie in cookies.jar:
                 self.jar.set_cookie(cookie)
+        elif isinstance(cookies, Mapping):
+            self.jar = CookieJar()
+            for key, value in cookies.items():
+                self.set(str(key), str(value))
+        elif isinstance(cookies, (list, tuple)):
+            self.jar = CookieJar()
+            for key, value in cookies:
+                self.set(str(key), str(value))
         elif isinstance(cookies, CookieJar):
             self.jar = cookies
         else:
             raise TypeError(
-                f"Cookies() argument must be dict, list, Cookies, or CookieJar, "
+                f"Cookies() argument must be mapping, list, Cookies, or CookieJar, "
                 f"not {type(cookies).__name__}"
             )
 

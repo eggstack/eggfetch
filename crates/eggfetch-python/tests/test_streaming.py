@@ -215,6 +215,20 @@ class TestSyncIterBytes:
             for chunk in resp.iter_bytes():
                 assert isinstance(chunk, bytes)
 
+    def test_iter_bytes_rejects_zero_chunk_size_without_consuming(self, server):
+        with eggfetch.Client() as client:
+            resp = client.stream("GET", f"{server}/stream-bytes")
+            with pytest.raises(ValueError):
+                resp.iter_bytes(chunk_size=0)
+            assert b"".join(resp.iter_bytes(chunk_size=4)) == b"hello world"
+
+    def test_iter_raw_rejects_zero_chunk_size_without_consuming(self, server):
+        with eggfetch.Client() as client:
+            resp = client.stream("GET", f"{server}/stream-bytes")
+            with pytest.raises(ValueError):
+                resp.iter_raw(chunk_size=0)
+            assert b"".join(resp.iter_raw(chunk_size=4)) == b"hello world"
+
 
 class TestSyncIterText:
     def test_iter_text_yields_strings(self, server):
@@ -699,3 +713,19 @@ class TestAsyncRequiredStreamingBehaviors:
         client.close()
         assert await resp.aread() == b"hello world"
         await resp.aclose()
+
+    async def test_aiter_bytes_rejects_zero_chunk_size_without_consuming(self, server):
+        async with eggfetch.AsyncClient() as client:
+            resp = await client.stream("GET", f"{server}/stream-bytes")
+            with pytest.raises(ValueError):
+                resp.aiter_bytes(chunk_size=0)
+            chunks = [c async for c in resp.aiter_bytes(chunk_size=4)]
+            assert b"".join(chunks) == b"hello world"
+
+    async def test_aiter_raw_rejects_zero_chunk_size_without_consuming(self, server):
+        async with eggfetch.AsyncClient() as client:
+            resp = await client.stream("GET", f"{server}/stream-bytes")
+            with pytest.raises(ValueError):
+                resp.aiter_raw(chunk_size=0)
+            chunks = [c async for c in resp.aiter_raw(chunk_size=4)]
+            assert b"".join(chunks) == b"hello world"

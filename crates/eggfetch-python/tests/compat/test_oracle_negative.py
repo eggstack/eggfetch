@@ -95,6 +95,61 @@ class TestNegativeOracle:
         rc, stdout, stderr = _run_comparator(ref, cand)
         assert rc != 0, f"Expected nonzero exit for changed default, got 0.\nstdout: {stdout}\nstderr: {stderr}"
 
+    def test_required_parameter_made_optional_fails(self):
+        """A required parameter given an explicit None default must fail."""
+        ref_sym = {"name": "Client", "kind": "CLASS", "bases": [], "properties": [], "methods": [],
+                   "signature": {"parameters": [
+                       {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": None},
+                       {"name": "timeout", "kind": "POSITIONAL_OR_KEYWORD"},
+                   ], "return_annotation": None}}
+        cand_sym = {"name": "Client", "kind": "CLASS", "bases": [], "properties": [], "methods": [],
+                    "signature": {"parameters": [
+                        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": None},
+                        {"name": "timeout", "kind": "POSITIONAL_OR_KEYWORD", "default": "None"},
+                    ], "return_annotation": None}}
+        ref, cand = _make_ref_and_cand([ref_sym], [cand_sym])
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for required->optional.\nstdout: {stdout}"
+        assert "parameter-requiredness" in stdout
+
+    def test_optional_parameter_made_required_fails(self):
+        """An optional parameter with no default in candidate must fail."""
+        ref_sym = {"name": "Client", "kind": "CLASS", "bases": [], "properties": [], "methods": [],
+                   "signature": {"parameters": [
+                       {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": None},
+                       {"name": "timeout", "kind": "POSITIONAL_OR_KEYWORD", "default": "None"},
+                   ], "return_annotation": None}}
+        cand_sym = {"name": "Client", "kind": "CLASS", "bases": [], "properties": [], "methods": [],
+                    "signature": {"parameters": [
+                        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD", "default": None},
+                        {"name": "timeout", "kind": "POSITIONAL_OR_KEYWORD"},
+                    ], "return_annotation": None}}
+        ref, cand = _make_ref_and_cand([ref_sym], [cand_sym])
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for optional->required.\nstdout: {stdout}"
+        assert "parameter-requiredness" in stdout
+
+    def test_method_parameter_requiredness_mismatch_fails(self):
+        """Shared method parameters must compare requiredness by name."""
+        def method_sig(value_default):
+            param = {"name": "value", "kind": "POSITIONAL_OR_KEYWORD"}
+            if value_default is not None:
+                param["default"] = value_default
+            return {"parameters": [
+                {"name": "self", "kind": "POSITIONAL_OR_KEYWORD"},
+                param,
+            ], "return_annotation": None}
+
+        ref_sym = {"name": "QueryParams", "kind": "CLASS", "bases": [], "properties": [],
+                   "methods": [{"name": "add", "signature": method_sig("None")}]}
+        cand_sym = {"name": "QueryParams", "kind": "CLASS", "bases": [], "properties": [],
+                    "methods": [{"name": "add", "signature": method_sig(None)}]}
+        ref, cand = _make_ref_and_cand([ref_sym], [cand_sym])
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for method requiredness.\nstdout: {stdout}"
+        assert "parameter-requiredness" in stdout
+        assert "add.value" in stdout
+
     def test_kind_mismatch_fails(self):
         """Changing a CLASS to a FUNCTION should cause nonzero exit."""
         ref_sym = {"name": "Client", "kind": "CLASS", "bases": [], "signature": None, "properties": [], "methods": []}

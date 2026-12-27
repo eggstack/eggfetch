@@ -128,30 +128,26 @@ pub unsafe extern "C" fn eggfetch_string_free(s: *mut c_char) {
 pub(crate) const MAX_CSTR_LEN: usize = 1024 * 1024;
 
 /// Read a C string from a pointer, returning an owned copy (`None` if null,
-/// unterminated past `MAX_CSTR_LEN`, or not UTF-8).
+/// longer than `MAX_CSTR_LEN`, or not UTF-8).
 ///
 /// # Safety
 /// `ptr` must be null or point to a valid null-terminated C string.
 pub(crate) unsafe fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
-        None
-    } else {
-        let mut len = 0usize;
-        while len < MAX_CSTR_LEN {
-            // `c_char` is `i8` on most targets but `u8` on aarch64 Linux, so compare
-            // the byte against 0 directly rather than via a signed conversion.
-            let byte = unsafe { *ptr.add(len) };
-            if byte == 0 {
-                break;
-            }
-            len += 1;
-        }
-        if len >= MAX_CSTR_LEN {
-            return None;
-        }
-        let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
-        String::from_utf8(slice.to_vec()).ok()
+        return None;
     }
+    let mut len = 0usize;
+    while len <= MAX_CSTR_LEN {
+        // `c_char` is `i8` on most targets but `u8` on aarch64 Linux, so compare
+        // the byte against 0 directly rather than via a signed conversion.
+        let byte = unsafe { *ptr.add(len) };
+        if byte == 0 {
+            let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+            return String::from_utf8(slice.to_vec()).ok();
+        }
+        len += 1;
+    }
+    None
 }
 
 /// Convert an eggfetch error into an owned error handle.
@@ -266,6 +262,15 @@ mod tests {
         // SAFETY: `ptr` points at `buf`, which is NUL-terminated.
         let decoded = unsafe { cstr_to_string(ptr) };
         assert_eq!(decoded.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn cstr_scan_accepts_exact_max_length_input() {
+        let buf = c_buffer(&vec![b'a'; MAX_CSTR_LEN]);
+        let ptr = buf.as_ptr().cast::<std::os::raw::c_char>();
+        // SAFETY: `ptr` points at `buf`, which is NUL-terminated.
+        let decoded = unsafe { cstr_to_string(ptr) };
+        assert_eq!(decoded.as_deref().map(str::len), Some(MAX_CSTR_LEN));
     }
 
     #[test]

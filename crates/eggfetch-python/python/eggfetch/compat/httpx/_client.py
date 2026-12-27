@@ -1792,10 +1792,7 @@ class Client:
     def _merge_headers(self, request_headers):
         merged = self._headers.copy()
         if request_headers is not None:
-            if isinstance(request_headers, Headers):
-                merged.update(request_headers)
-            elif isinstance(request_headers, dict):
-                merged.update(request_headers)
+            merged.update(request_headers)
         return merged
 
     def _merge_cookies(self, request_cookies):
@@ -1804,10 +1801,7 @@ class Client:
             # and lets per-request mutation leak across requests.
             return Cookies(self._cookies)
         merged = Cookies(self._cookies)
-        if isinstance(request_cookies, Cookies):
-            merged.update(request_cookies)
-        elif isinstance(request_cookies, dict):
-            merged.update(request_cookies)
+        merged.update(request_cookies)
         return merged
 
     def _merge_extensions(self, request_extensions):
@@ -2559,10 +2553,7 @@ class AsyncClient:
     def _merge_headers(self, request_headers):
         merged = self._headers.copy()
         if request_headers is not None:
-            if isinstance(request_headers, Headers):
-                merged.update(request_headers)
-            elif isinstance(request_headers, dict):
-                merged.update(request_headers)
+            merged.update(request_headers)
         return merged
 
     def _merge_cookies(self, request_cookies):
@@ -2571,10 +2562,7 @@ class AsyncClient:
             # and lets per-request mutation leak across requests.
             return Cookies(self._cookies)
         merged = Cookies(self._cookies)
-        if isinstance(request_cookies, Cookies):
-            merged.update(request_cookies)
-        elif isinstance(request_cookies, dict):
-            merged.update(request_cookies)
+        merged.update(request_cookies)
         return merged
 
     def _merge_extensions(self, request_extensions):

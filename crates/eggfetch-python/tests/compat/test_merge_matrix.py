@@ -66,6 +66,27 @@ class TestHeadersMerging:
         )
         assert req.headers["x-req"] == "val"
 
+    def test_request_headers_accept_pair_list(self):
+        client = Client(headers={"x-client": "val"})
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            headers=[("x-req", "one"), ("x-req", "two")],
+        )
+        assert req.headers["x-client"] == "val"
+        assert req.headers.get_list("x-req") == ["one", "two"]
+
+    def test_request_headers_accept_mapping_subclass(self):
+        from types import MappingProxyType
+
+        client = Client()
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            headers=MappingProxyType({"x-req": "val"}),
+        )
+        assert req.headers["x-req"] == "val"
+
 
 
 class TestCookiesMerging:
@@ -95,6 +116,43 @@ class TestCookiesMerging:
             "GET", "https://example.com", cookies={"a": "1"}
         )
         assert req.cookies["a"] == "1"
+
+    def test_request_cookies_accept_pair_list(self):
+        client = Client(cookies={"a": "1"})
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            cookies=[("b", "2"), ("c", "3")],
+        )
+        assert req.cookies["a"] == "1"
+        assert req.cookies["b"] == "2"
+        assert req.cookies["c"] == "3"
+
+    def test_request_cookies_accept_mapping_subclass(self):
+        from types import MappingProxyType
+
+        client = Client()
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            cookies=MappingProxyType({"a": "1"}),
+        )
+        assert req.cookies["a"] == "1"
+
+    def test_async_client_merge_accepts_pairs(self):
+        from eggfetch.compat.httpx import AsyncClient
+
+        client = AsyncClient(headers={"x-client": "val"}, cookies={"a": "1"})
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            headers=[("x-req", "two")],
+            cookies=[("b", "2")],
+        )
+        assert req.headers["x-client"] == "val"
+        assert req.headers["x-req"] == "two"
+        assert req.cookies["a"] == "1"
+        assert req.cookies["b"] == "2"
 
 
 

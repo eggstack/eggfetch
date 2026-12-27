@@ -80,6 +80,22 @@ fn write_completions(shell: &Shell) {
     }
 }
 
+async fn build_cookie_jar(cli: &Cli) -> Result<Option<CookieJar>> {
+    if cli.cookie_jar.is_none() && cli.cookie.is_empty() {
+        return Ok(None);
+    }
+    let jar = match cli.cookie_jar {
+        Some(ref path) => load_cookie_jar(path).await?,
+        None => CookieJar::new(),
+    };
+    for c in &cli.cookie {
+        let (name, value) = parse_query(c)?;
+        jar.set_default_cookie(name.to_owned(), value.to_owned())
+            .map_err(|e| anyhow::anyhow!("invalid --cookie '{c}': {e}"))?;
+    }
+    Ok(Some(jar))
+}
+
 async fn load_cookie_jar(path: &std::path::Path) -> Result<CookieJar> {
     let content = tokio::fs::read_to_string(path)
         .await
@@ -182,17 +198,8 @@ async fn build_client(cli: &Cli) -> Result<Client> {
     if let Some(ref token) = cli.bearer {
         client_builder = client_builder.auth(AuthScheme::bearer(token)?);
     }
-    if !cli.cookie.is_empty() {
-        let jar = CookieJar::new();
-        for c in &cli.cookie {
-            let (name, value) = parse_query(c)?;
-            jar.set_default_cookie(name.to_owned(), value.to_owned())
-                .map_err(|e| anyhow::anyhow!("invalid --cookie '{c}': {e}"))?;
-        }
+    if let Some(jar) = build_cookie_jar(cli).await? {
         client_builder = client_builder.cookie_jar(jar);
-    }
-    if let Some(ref path) = cli.cookie_jar {
-        client_builder = client_builder.cookie_jar(load_cookie_jar(path).await?);
     }
 
     // --proxy-auth/--no-proxy without --proxy would be silently ignored.
@@ -1151,6 +1158,64 @@ mod tests {
         assert!(cli.no_follow);
         let follow = cli.follow && !cli.no_follow;
         assert!(!follow, "--no-follow should override --follow");
+    }
+
+    #[test]
+    fn max_decompression_ratio_rejects_invalid_values() {
+        for value in ["0", "-1", "NaN", "inf", "not-a-number"] {
+            assert!(
+                Cli::try_parse_from([
+                    "eggfetch",
+                    "http://example.com",
+                    "--max-decompression-ratio",
+                    value,
+                ])
+                .is_err(),
+                "expected {value} to be rejected"
+            );
+        }
+        let cli = Cli::try_parse_from([
+            "eggfetch",
+            "http://example.com",
+            "--max-decompression-ratio",
+            "2.5",
+        ])
+        .unwrap();
+        assert_eq!(cli.max_decompression_ratio, Some(2.5));
+    }
+
+    #[tokio::test]
+    async fn cookie_jar_file_is_loaded_before_cookie_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar_path = dir.path().join("cookies.txt");
+        std::fs::write(&jar_path, "from_jar=jar_value\nshared=jar_value\n").unwrap();
+        let cli = Cli::try_parse_from([
+            "eggfetch",
+            "http://example.com",
+            "--cookie-jar",
+            jar_path.to_str().unwrap(),
+            "--cookie",
+            "from_cli=cli_value",
+            "--cookie",
+            "shared=cli_value",
+        ])
+        .unwrap();
+        let jar = build_cookie_jar(&cli).await.unwrap().unwrap();
+        let by_name: std::collections::HashMap<_, _> = jar
+            .all_cookies()
+            .into_iter()
+            .map(|c| (c.name().to_owned(), c.value().to_owned()))
+            .collect();
+        assert_eq!(by_name.len(), 3);
+        assert_eq!(
+            by_name.get("from_jar").map(String::as_str),
+            Some("jar_value")
+        );
+        assert_eq!(
+            by_name.get("from_cli").map(String::as_str),
+            Some("cli_value")
+        );
+        assert_eq!(by_name.get("shared").map(String::as_str), Some("cli_value"));
     }
 
     #[test]
