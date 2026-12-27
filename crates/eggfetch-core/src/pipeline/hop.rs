@@ -37,8 +37,8 @@ pub(super) struct HopBuildParams {
     pub(super) preserve_resolved_target: bool,
     /// False after a cross-origin redirect; gates client-auth reapplication.
     pub(super) credentials_allowed: bool,
-    /// False after a cross-origin redirect; gates cookie injection.
-    pub(super) cookie_allowed: bool,
+    /// False after an origin change; excludes explicit and unscoped cookies.
+    pub(super) unscoped_cookies_allowed: bool,
     pub(super) failure_context: Option<Arc<crate::error::RequestFailureContext>>,
 }
 
@@ -102,7 +102,7 @@ pub(super) fn prepare_first_hop(client: &Client, request: Request) -> HopBuildPa
         is_first_hop: true,
         preserve_resolved_target: false,
         credentials_allowed: true,
-        cookie_allowed: true,
+        unscoped_cookies_allowed: true,
         failure_context,
     }
 }
@@ -129,7 +129,7 @@ pub(super) fn build_hop_request(client: &Client, params: HopBuildParams) -> Resu
         is_first_hop,
         preserve_resolved_target,
         credentials_allowed,
-        cookie_allowed,
+        unscoped_cookies_allowed,
         failure_context,
     } = params;
 
@@ -164,16 +164,21 @@ pub(super) fn build_hop_request(client: &Client, params: HopBuildParams) -> Resu
 
     #[cfg(feature = "cookies")]
     {
-        if !cookie_allowed {
+        if !unscoped_cookies_allowed {
             hop.headers_mut().remove("cookie");
-        } else if !hop.headers().contains("cookie") {
-            if let Some(cookie_header) = client.config().cookie_jar.cookies_for_url(hop.url()) {
+        }
+        if !hop.headers().contains("cookie") {
+            if let Some(cookie_header) = client
+                .config()
+                .cookie_jar
+                .cookies_for_url_with_defaults(hop.url(), unscoped_cookies_allowed)
+            {
                 hop.headers_mut().insert("cookie", &cookie_header)?;
             }
         }
     }
     #[cfg(not(feature = "cookies"))]
-    let _ = (client, cookie_allowed);
+    let _ = (client, unscoped_cookies_allowed);
 
     {
         let effective_auth = crate::auth::resolve_request_auth(

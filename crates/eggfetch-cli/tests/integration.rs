@@ -1252,6 +1252,40 @@ fn test_cookie_flag() {
 }
 
 #[test]
+fn test_default_cookie_sources_do_not_cross_origin_redirects() {
+    let source = TestServer::start();
+    let destination = TestServer::start();
+    let target = format!("{}/cookie/check", destination.url());
+    let cross_origin = format!("{}/redirect-to?to={target}", source.url());
+    let same_origin = format!("{}/redirect-to?to=/cookie/check", source.url());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("cookies.txt");
+    std::fs::write(&path, "jar_cookie=fixture\n").unwrap();
+    let path = path.to_str().unwrap();
+
+    for args in [
+        vec!["--cookie", "cli_cookie=fixture"],
+        vec!["--cookie-jar", path],
+    ] {
+        let mut same_args = vec![same_origin.as_str()];
+        same_args.extend(&args);
+        let (stdout, _, code) = run_cli(&same_args);
+        assert_eq!(code, Some(0));
+        assert!(stdout.contains("=fixture"));
+
+        let mut cross_args = vec![cross_origin.as_str()];
+        cross_args.extend(&args);
+        let (stdout, _, code) = run_cli(&cross_args);
+        assert_eq!(code, Some(0));
+        assert_eq!(stdout.trim(), "no cookie");
+    }
+    assert!(destination
+        .captured_requests()
+        .iter()
+        .all(|request| !request.headers.contains_key("cookie")));
+}
+
+#[test]
 fn test_verbose_output() {
     let server = TestServer::start();
     let url = format!("{}/get", server.url());

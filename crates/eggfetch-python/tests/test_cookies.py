@@ -509,3 +509,51 @@ class TestCookieAudit:
         finally:
             srv1.shutdown()
             srv2.shutdown()
+
+
+class _CrossOriginCookieRedirectHandler(_CookieHandler):
+    def do_GET(self):
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", self.server.redirect_target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            super().do_GET()
+
+
+@pytest.fixture
+def cross_origin_cookie_servers():
+    source, source_url = _start_server(_CrossOriginCookieRedirectHandler)
+    destination, destination_url = _start_server(_CookieHandler)
+    source.redirect_target = f"{destination_url}/get"
+    try:
+        yield source_url, destination_url
+    finally:
+        source.shutdown()
+        destination.shutdown()
+        source.server_close()
+        destination.server_close()
+
+
+@pytest.mark.parametrize("cookies", [{"local_default": "fixture"}, [("local_default", "fixture")]])
+def test_native_client_default_cookies_are_not_forwarded_by_redirect(
+    cross_origin_cookie_servers, cookies
+):
+    source, destination = cross_origin_cookie_servers
+    with eggfetch.Client(cookies=cookies, follow_redirects=True) as client:
+        assert client.get(f"{source}/get").json()["cookie"] == "local_default=fixture"
+        assert client.get(f"{source}/redirect").json()["cookie"] == ""
+        assert client.get(f"{destination}/get").json()["cookie"] == "local_default=fixture"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cookies", [{"local_default": "fixture"}, [("local_default", "fixture")]])
+async def test_native_async_client_default_cookies_are_not_forwarded_by_redirect(
+    cross_origin_cookie_servers, cookies
+):
+    source, destination = cross_origin_cookie_servers
+    async with eggfetch.AsyncClient(cookies=cookies, follow_redirects=True) as client:
+        assert (await client.get(f"{source}/get")).json()["cookie"] == "local_default=fixture"
+        assert (await client.get(f"{source}/redirect")).json()["cookie"] == ""
+        assert (await client.get(f"{destination}/get")).json()["cookie"] == "local_default=fixture"

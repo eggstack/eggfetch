@@ -36,7 +36,7 @@ Cookies set without a `Domain` attribute are host-only — not sent to subdomain
 
 ### Client Integration
 
-Each `Client` owns a `CookieJar`. Per hop, `cookies_for_url()` injects matching cookies unless an explicit `cookie` header exists; cross-origin redirect hops strip `cookie` and stop jar injection; `Set-Cookie` is ingested after every hop (including the non-redirect fast path).
+Each `Client` owns a `CookieJar`. Per hop, the jar injects matching cookies unless an explicit `cookie` header exists. After a cross-origin redirect, explicit and unscoped default cookies are suppressed for the remaining chain, but domain-scoped cookies still match the destination. `Set-Cookie` is ingested after every hop (including the non-redirect fast path).
 
 ### Python API
 

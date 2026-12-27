@@ -69,7 +69,7 @@ print(f"Final status: {response.status_code}")
 
 ## Cross-Origin Cookie Policy
 
-Request-local cookies (set via the `cookies` kwarg) are stripped on cross-origin redirects. Client-jar cookies are recomputed for the new destination based on domain and path matching. This prevents session cookies from leaking to third-party origins during redirects.
+In the native redirect engine, request-local cookies (including the `cookies` kwarg and explicit Cookie header) and unscoped client defaults are not forwarded after an origin change, even on subsequent hops. Domain-scoped jar cookies are recomputed for each destination using domain, path, Secure and expiry checks. Unscoped defaults remain available for separately initiated requests.
 
 ## URL Resolution
 

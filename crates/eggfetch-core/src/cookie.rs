@@ -304,6 +304,15 @@ impl CookieJar {
     /// Return matching cookies as a `Cookie` header, or `None` if there are none.
     #[must_use]
     pub fn cookies_for_url(&self, url: &Url) -> Option<String> {
+        self.cookies_for_url_with_defaults(url, true)
+    }
+
+    /// Apply the request's unscoped cookie policy before serialization.
+    pub(crate) fn cookies_for_url_with_defaults(
+        &self,
+        url: &Url,
+        allow_unscoped: bool,
+    ) -> Option<String> {
         self.expire_if_due();
 
         let jar = self
@@ -317,7 +326,10 @@ impl CookieJar {
         let mut matches: Vec<&Cookie> = jar
             .cookies
             .values()
-            .filter(|c| cookie_matches(c, url_host, url_path, is_secure))
+            .filter(|c| {
+                (allow_unscoped || !c.domain.is_empty())
+                    && cookie_matches(c, url_host, url_path, is_secure)
+            })
             .collect();
 
         if matches.is_empty() {
