@@ -130,7 +130,8 @@ impl PyHeaders {
 
     // Internal adapter boundary: compatibility facades need literal wire
     // octets. Public native string accessors retain their existing contract.
-    fn _wire_items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+    #[pyo3(name = "_wire_items")]
+    fn wire_items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let pairs = self.inner.iter().map(|(name, value)| {
             (
                 PyBytes::new(py, name.as_str().as_bytes()),
