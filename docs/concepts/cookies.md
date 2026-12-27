@@ -51,7 +51,7 @@ Cookies with `Max-Age=0` or a past `Expires` date are removed automatically. Neg
 
 The client jar persists cookies across requests. Cookies set by a response are automatically added to the jar via `Set-Cookie` header ingestion and sent on subsequent matching requests.
 
-Request-local cookies (set via the `cookies` kwarg) are sent with that specific request but are not added to the persistent jar. They are stripped on cross-origin redirects.
+Request-local cookies (set via the `cookies` kwarg) are sent with that specific request but are not added to the persistent jar. They are stripped on cross-origin redirects. Unscoped native client defaults (including CLI `--cookie` and `--cookie-jar`) are also withheld for the remaining redirect chain after any origin change; domain-scoped cookies still match normally. Defaults remain available on independently initiated requests.
 
 ## Cookie/Header Interaction
 

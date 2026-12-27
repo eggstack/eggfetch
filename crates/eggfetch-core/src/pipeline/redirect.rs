@@ -208,7 +208,7 @@ pub(crate) async fn send_with_redirects(client: &Client, request: Request) -> Re
                 is_first_hop,
                 preserve_resolved_target: !is_cross_origin_redirect,
                 credentials_allowed,
-                cookie_allowed: true,
+                unscoped_cookies_allowed: credentials_allowed,
                 failure_context: params.failure_context.clone(),
             },
         )?;
@@ -377,7 +377,7 @@ mod tests {
                 is_first_hop: true,
                 preserve_resolved_target: false,
                 credentials_allowed: true,
-                cookie_allowed: true,
+                unscoped_cookies_allowed: true,
                 failure_context: None,
             },
         )
@@ -451,7 +451,7 @@ mod tests {
                 is_first_hop: false,
                 preserve_resolved_target: false,
                 credentials_allowed: false,
-                cookie_allowed: false,
+                unscoped_cookies_allowed: false,
                 failure_context: None,
             },
         )
@@ -507,7 +507,7 @@ mod tests {
                 is_first_hop: true,
                 preserve_resolved_target: false,
                 credentials_allowed: true,
-                cookie_allowed: true,
+                unscoped_cookies_allowed: true,
                 failure_context: None,
             },
         )
@@ -533,7 +533,7 @@ mod tests {
                 is_first_hop: true,
                 preserve_resolved_target: false,
                 credentials_allowed: true,
-                cookie_allowed: true,
+                unscoped_cookies_allowed: true,
                 failure_context: None,
             },
         )
