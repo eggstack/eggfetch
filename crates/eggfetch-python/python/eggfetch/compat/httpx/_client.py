@@ -260,7 +260,9 @@ def _merge_default_headers(user_headers) -> Headers:
             defaults.update(user_headers)
         elif isinstance(user_headers, (list, tuple)):
             defaults.update(user_headers)
-    return defaults
+    # Merging ASCII defaults may have cached ASCII before adding obs-text.
+    # Construct the final header snapshot afresh to detect its encoding.
+    return Headers(defaults)
 
 
 def _convert_timeout(timeout):
@@ -313,7 +315,7 @@ def _convert_limits(limits):
 
 def _convert_headers(headers):
     if isinstance(headers, Headers):
-        return headers.multi_items()
+        return headers.raw
     if isinstance(headers, dict):
         return list(headers.items())
     return None
@@ -407,11 +409,7 @@ def _wrap_response(native_resp, compat_request=None, default_encoding="utf-8"):
     status_code = native_resp.status_code
     native_headers = native_resp.headers
 
-    header_list = []
-    if hasattr(native_headers, "multi_items"):
-        header_list = native_headers.multi_items()
-    elif hasattr(native_headers, "items"):
-        header_list = native_headers.items()
+    header_list = _response_header_pairs(native_headers)
     _overlay_wire_headers(header_list, native_resp)
 
     try:
@@ -453,9 +451,22 @@ def _wrap_response(native_resp, compat_request=None, default_encoding="utf-8"):
     return resp
 
 
+def _response_header_pairs(headers):
+    if isinstance(headers, Headers):
+        return headers.raw
+    if hasattr(headers, "_wire_items"):
+        return headers._wire_items()
+    if hasattr(headers, "multi_items"):
+        return headers.multi_items()
+    if hasattr(headers, "items"):
+        return headers.items()
+    return []
+
+
 def _overlay_wire_headers(header_list, native_resp):
     """Restore only wire metadata hidden by core automatic decompression."""
-    present = {str(name).lower() for name, _value in header_list}
+    present = {name.decode("ascii").lower() if isinstance(name, bytes) else str(name).lower()
+               for name, _value in header_list}
     for attribute, name in (
         ("_wire_content_encoding", "content-encoding"),
         ("_wire_content_length", "content-length"),
@@ -469,7 +480,7 @@ def _overlay_wire_headers(header_list, native_resp):
 def _wrap_streaming_response(native_resp, compat_request=None, default_encoding="utf-8"):
     if isinstance(native_resp, Response):
         status_code = native_resp.status_code
-        header_list = native_resp.headers.multi_items()
+        header_list = native_resp.headers.raw
         stream_obj = native_resp._stream
         history = native_resp.history or []
         existing_content = native_resp._content
@@ -477,11 +488,7 @@ def _wrap_streaming_response(native_resp, compat_request=None, default_encoding=
         status_code = native_resp.status_code
         native_headers = native_resp.headers
 
-        header_list = []
-        if hasattr(native_headers, "multi_items"):
-            header_list = native_headers.multi_items()
-        elif hasattr(native_headers, "items"):
-            header_list = native_headers.items()
+        header_list = _response_header_pairs(native_headers)
         _overlay_wire_headers(header_list, native_resp)
 
         history = []
@@ -1790,10 +1797,10 @@ class Client:
         return QueryParams(merged_items)
 
     def _merge_headers(self, request_headers):
-        merged = self._headers.copy()
+        merged = Headers(self._headers)
         if request_headers is not None:
             merged.update(request_headers)
-        return merged
+        return Headers(merged)
 
     def _merge_cookies(self, request_cookies):
         if request_cookies is None:
@@ -2551,10 +2558,10 @@ class AsyncClient:
         return QueryParams(merged_items)
 
     def _merge_headers(self, request_headers):
-        merged = self._headers.copy()
+        merged = Headers(self._headers)
         if request_headers is not None:
             merged.update(request_headers)
-        return merged
+        return Headers(merged)
 
     def _merge_cookies(self, request_cookies):
         if request_cookies is None:

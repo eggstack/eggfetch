@@ -16,6 +16,12 @@ import threading
 import http.server
 import pytest
 
+import eggfetch
+from eggfetch.compat import httpx as compat_httpx
+from eggfetch.compat import httpx2 as compat_httpx2
+import httpx
+import httpx2
+
 from eggfetch.compat.httpx import Client, AsyncClient, Response
 
 
@@ -32,8 +38,10 @@ class _EchoHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path == "/header":
-            body = self.headers.get("X-Obs", "").encode("latin-1")
+            received = self.headers.get("X-Obs", "")
+            body = received.encode("latin-1")
             self.send_response(200)
+            self.send_header("X-Obs", received)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -137,11 +145,45 @@ class TestFileBodyOwnership:
 
 
 class TestRequestProducerFailures:
-    def test_obs_text_header_is_preserved(self, server):
-        with Client(headers={"X-Obs": "\u0080"}) as client:
-            response = client.get(f"{server}/header", headers={"X-Obs": "\u0081"})
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    def test_obs_text_header_is_preserved(self, server, implementation):
+        # Both pinned HTTPX profiles reject implicit non-ASCII str headers.
+        # The public byte-pair path must preserve literal octets on the wire.
+        with pytest.raises(UnicodeEncodeError):
+            implementation.Headers({"X-Obs": "\u0080"})
+        with implementation.Client(headers={b"X-Obs": b"\x80"}, trust_env=False) as client:
+            default = client.get(f"{server}/header")
+            assert default.content == b"\x80"
+            assert (b"x-obs", b"\x80") in [(k.lower(), v) for k, v in default.headers.raw]
+            response = client.get(f"{server}/header", headers={b"X-Obs": b"\x81"})
+            assert response.content == b"\x81"
+            assert (b"x-obs", b"\x81") in [(k.lower(), v) for k, v in response.headers.raw]
+            with client.stream("GET", f"{server}/header", headers={b"X-Obs": b"\xff"}) as stream:
+                assert stream.read() == b"\xff"
+                assert (b"x-obs", b"\xff") in [(k.lower(), v) for k, v in stream.headers.raw]
 
-        assert response.content == b"\xc2\x81"
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    async def test_async_obs_text_header_is_preserved(self, server, implementation):
+        async with implementation.AsyncClient(headers={b"X-Obs": b"\x80"}, trust_env=False) as client:
+            default = await client.get(f"{server}/header")
+            assert default.content == b"\x80"
+            response = await client.get(f"{server}/header", headers={b"X-Obs": b"\x81"})
+            assert response.content == b"\x81"
+            assert (b"x-obs", b"\x81") in [(k.lower(), v) for k, v in response.headers.raw]
+            async with client.stream("GET", f"{server}/header", headers={b"X-Obs": b"\xff"}) as stream:
+                assert await stream.aread() == b"\xff"
+                assert (b"x-obs", b"\xff") in [(k.lower(), v) for k, v in stream.headers.raw]
+
+    def test_native_text_header_retains_utf8_behavior(self, server):
+        with eggfetch.Client(headers={"X-Obs": "\u0080"}, trust_env=False) as client:
+            assert client.get(f"{server}/header").content == b"\xc2\x80"
+            assert client.get(f"{server}/header", headers={"X-Obs": "\u0081"}).content == b"\xc2\x81"
+
+    @pytest.mark.parametrize("value", [b"\x00", b"\r\n", b"\x1f", b"\x7f"])
+    def test_native_raw_header_rejects_controls(self, value):
+        with pytest.raises(eggfetch.RequestError):
+            eggfetch.Client(headers=[(b"X-Obs", value)])
 
     def test_sync_iterator_yields_non_bytes(self, server):
         """Iterator yielding non-bytes/str types should fail or coerce."""

@@ -37,7 +37,11 @@ pub(crate) fn python_cookies_to_header(
 ///
 /// For Mapping objects (dict, etc.), calls `.items()`.
 /// For other iterables (list of tuples, etc.), iterates directly.
-fn iter_kv_pairs(obj: &Bound<'_, PyAny>, field: &str) -> PyResult<Vec<(String, String)>> {
+fn map_kv_pairs<'py, T>(
+    obj: &Bound<'py, PyAny>,
+    field: &str,
+    mut convert: impl FnMut(Bound<'py, PyAny>, Bound<'py, PyAny>) -> PyResult<T>,
+) -> PyResult<Vec<T>> {
     // Check the instance (not its type): a metaclass may define
     // `__getitem__` without instances supporting subscription.
     let items = if obj.hasattr("__getitem__")? && obj.hasattr("items")? {
@@ -58,11 +62,24 @@ fn iter_kv_pairs(obj: &Bound<'_, PyAny>, field: &str) -> PyResult<Vec<(String, S
                 "{field} must be a mapping or sequence of 2-tuples"
             )));
         }
-        let key: String = tuple.get_item(0)?.extract()?;
-        let value: String = tuple.get_item(1)?.extract()?;
-        pairs.push((key, value));
+        pairs.push(convert(tuple.get_item(0)?, tuple.get_item(1)?)?);
     }
     Ok(pairs)
+}
+
+fn iter_kv_pairs(obj: &Bound<'_, PyAny>, field: &str) -> PyResult<Vec<(String, String)>> {
+    map_kv_pairs(obj, field, |key, value| {
+        Ok((key.extract()?, value.extract()?))
+    })
+}
+
+fn header_bytes(obj: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    if let Ok(value) = obj.cast::<PyBytes>() {
+        Ok(value.as_bytes().to_vec())
+    } else {
+        // Keep the native API's existing UTF-8 string behavior.
+        obj.extract::<String>().map(String::into_bytes)
+    }
 }
 
 /// Convert a Python dict/Mapping/sequence-of-pairs to Rust `eggfetch_core::Headers`.
@@ -70,12 +87,30 @@ pub fn python_headers_to_rust(
     _py: Python,
     headers: &Bound<'_, PyAny>,
 ) -> PyResult<eggfetch_core::Headers> {
-    let mut rust_headers = eggfetch_core::Headers::new();
-    let pairs = iter_kv_pairs(headers, "headers")?;
-    for (key, value) in &pairs {
-        rust_headers.insert(key, value).map_err(map_err)?;
+    let mut rust_headers = http::HeaderMap::new();
+    let pairs = map_kv_pairs(headers, "headers", |key, value| {
+        Ok((header_bytes(&key)?, header_bytes(&value)?))
+    })?;
+    for (key, value) in pairs {
+        // Match the core's user-input validation before constructing typed
+        // header values; obs-text is permitted but all unsafe controls are not.
+        let name = http::HeaderName::from_bytes(&key)
+            .map_err(|error| map_err(eggfetch_core::Error::InvalidHeaderName(error.to_string())))?;
+        if value
+            .iter()
+            .any(|&byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f)
+        {
+            return Err(map_err(eggfetch_core::Error::InvalidHeaderValue(
+                "header value must not contain control characters".into(),
+            )));
+        }
+        let value = http::HeaderValue::from_bytes(&value).map_err(|error| {
+            map_err(eggfetch_core::Error::InvalidHeaderValue(error.to_string()))
+        })?;
+        // Preserve the native API's established last-value-wins behavior.
+        rust_headers.insert(name, value);
     }
-    Ok(rust_headers)
+    Ok(rust_headers.into())
 }
 
 /// Append query parameters from a Python dict/Mapping/sequence-of-pairs to a `url::Url`.

@@ -1,7 +1,7 @@
 //! Python headers wrapper around `http::HeaderMap`.
 
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyList, PyString, PyTuple};
 
 /// A case-insensitive HTTP headers container exposed to Python.
 #[pyclass(name = "Headers", from_py_object)]
@@ -126,6 +126,18 @@ impl PyHeaders {
             result.push(PyTuple::new(py, [name, &val])?);
         }
         Ok(PyList::new(py, result)?.into())
+    }
+
+    // Internal adapter boundary: compatibility facades need literal wire
+    // octets. Public native string accessors retain their existing contract.
+    fn _wire_items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let pairs = self.inner.iter().map(|(name, value)| {
+            (
+                PyBytes::new(py, name.as_str().as_bytes()),
+                PyBytes::new(py, value.as_bytes()),
+            )
+        });
+        PyList::new(py, pairs)
     }
 
     /// Get all values for a header name (case-insensitive).
