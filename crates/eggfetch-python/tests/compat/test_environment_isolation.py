@@ -1,22 +1,12 @@
-"""Native vs compat environment-semantics isolation (ADR-0009 rule 5).
+"""Native vs compat environment-semantics isolation.
 
-The native ``eggfetch`` surface and the HTTPX compatibility facades must not
-share proxy-environment semantics:
+Native clients use eggfetch's own ``NO_PROXY`` rules (``NoProxy::parse``) and
+keep ``socks5://`` local-DNS semantics; compat facades use HTTPX 0.28.1's
+``NO_PROXY`` rules (``NoProxy::parse_httpx``) and normalize ``socks5://`` to
+``socks5h://``. Only the compat facade opts into ``proxy_env="httpx"``.
 
-* the **native** client uses eggfetch's own ``NO_PROXY`` rules
-  (``NoProxy::parse``) and passes a ``socks5://`` proxy URL through unchanged,
-  so ``socks5://`` keeps its local-DNS meaning;
-* the **compat** facades use HTTPX 0.28.1's ``NO_PROXY`` rules
-  (``NoProxy::parse_httpx``) and normalize ``socks5://`` to ``socks5h://`` so
-  the SOCKS proxy resolves the destination hostname.
-
-The separation is explicit: the native constructor takes a ``proxy_env``
-option that defaults to ``"native"``, and only the compatibility facade opts
-into ``"httpx"``.  Native users never inherit compat semantics.
-
-Every assertion below is made against the *observable* effect on the wire
-(actual proxy selection, actual SOCKS CONNECT encoding), not against an
-internal parser result.
+Assertions check observable wire effects (proxy selection, SOCKS CONNECT
+encoding), not internal parser results.
 """
 
 from __future__ import annotations
@@ -37,15 +27,10 @@ from eggfetch.compat.httpx import Client as CompatClient
 
 from .native_fixtures import local_http_server, local_proxy_server
 
-# ---------------------------------------------------------------------------
-# Part 1: NO_PROXY rule set separation
-# ---------------------------------------------------------------------------
 
 #: (no_proxy value, target host, native bypasses the proxy?, HTTPX proxies?)
-#:
-#: ``localhost`` is the discriminating entry: eggfetch's native rules treat a
-#: ``localhost`` entry as covering the loopback IP literals, while HTTPX
-#: 0.28.1's rules match the hostname ``localhost`` only.
+#: ``localhost`` discriminates: native rules cover loopback IP literals, while
+#: HTTPX 0.28.1 matches only the hostname ``localhost``.
 NO_PROXY_CASES = [
     ("localhost", "127.0.0.1", True, True),
     ("localhost", "localhost", True, False),
@@ -162,9 +147,6 @@ def test_unknown_proxy_env_value_is_rejected():
         eggfetch.AsyncClient(proxy_env="compat-ish")
 
 
-# ---------------------------------------------------------------------------
-# Part 2: SOCKS scheme separation
-# ---------------------------------------------------------------------------
 
 
 def _read_exact(sock: socket.socket, length: int) -> bytes:
@@ -322,9 +304,6 @@ def test_native_proxy_env_option_selects_the_socks_scheme_policy():
     assert httpx_records[0]["host"] == "localhost", httpx_records
 
 
-# ---------------------------------------------------------------------------
-# Part 3: httpx2 inherits the compat semantics without touching httpx2
-# ---------------------------------------------------------------------------
 
 
 def test_httpx2_client_inherits_the_compat_environment_semantics():

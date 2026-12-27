@@ -1,45 +1,5 @@
-//! Caller-owned fixed-target datagram routing for experimental HTTP/3.
-//!
-//! This module carries the whole public contract for the first experimental
-//! routing seam plus the crate-private Quinn bridge that implements it.
-//! Nothing here is reachable unless the `http3` feature is enabled, and the
-//! seam only exists together with `advanced-routing`, which `http3` always
-//! enables.
-//!
-//! The shape mirrors [`Dialer`](super::dialer::Dialer) on purpose: a
-//! client-scoped dialer resolves a [`DialTarget`] to a transport, and the
-//! transport here is a *fixed-target datagram route* rather than a TCP stream.
-//! Reusing [`DialError`] / [`DialErrorKind`] keeps caller evidence typed end to
-//! end instead of degrading it into unclassified text.
-//!
-//! # Ownership and lifetime
-//!
-//! A [`DatagramDialer`] is owned by the client for the client's lifetime. Each
-//! successful [`DatagramDialer::connect`] call returns one [`DatagramRoute`],
-//! and that route is owned by exactly one HTTP/3 connection generation. The
-//! route, the abstract QUIC endpoint built over it, and the two bridge worker
-//! tasks are released together when the generation is evicted, reaches a
-//! terminal state, or is dropped — never before, and never in a detached leak.
-//!
-//! # Deliberate exclusions
-//!
-//! The contract is deliberately narrow and must stay narrow. It carries no
-//! opening handshake, no certificate bytes, no QUIC frames, no retry policy,
-//! and no second engine. Eggfetch still owns the whole QUIC/TLS stack: the
-//! bridge below builds the QUIC client configuration, so a caller supplies only
-//! a datagram carrier and can never take over authentication. Concrete carriers
-//! (a MASQUE CONNECT-UDP datagram stream, a process-local UDP socket, an
-//! inter-process channel) are follow-on work and are out of scope here.
-//!
-//! # Cancellation contract
-//!
-//! [`DatagramRoute::send`] and [`DatagramRoute::recv`] return boxed futures that
-//! Eggfetch holds only while they are in flight, so a provider must be
-//! cancellation-safe under ordinary future drop: dropping a `send` future may
-//! lose that datagram but must not corrupt the route or poison later sends;
-//! dropping a `recv` future must leave the route usable for another `recv`.
-//! Eggfetch drives `recv` one datagram at a time, so a provider needs no
-//! buffering of its own.
+//! Caller-owned fixed-peer datagram routes for experimental HTTP/3.
+//! The bridge adapts routes to Quinn while eggfetch retains QUIC and TLS policy.
 
 use std::fmt;
 use std::future::Future;
@@ -61,42 +21,20 @@ pub type DatagramDialFuture<'a> =
 /// Boxed future for sending one datagram over an established route.
 pub type DatagramSendFuture<'a> = Pin<Box<dyn Future<Output = Result<(), DialError>> + Send + 'a>>;
 
-/// Boxed future for receiving one datagram over an established route.
-///
-/// On success the future yields `(len, source)`: the copied length and the
-/// datagram's reported source address. The bridge drops any datagram whose
-/// source is not the route's fixed [`DatagramRoute::peer_addr`].
+/// Boxed future yielding the copied datagram length and reported source address.
 pub type DatagramRecvFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(usize, SocketAddr), DialError>> + Send + 'a>>;
 
-/// One established datagram route bound to a single fixed remote peer.
+/// Fixed-peer datagram transport used by one HTTP/3 connection.
 ///
-/// The peer is fixed by construction: Eggfetch asks the dialer for one route and
-/// then never changes its destination, so an implementation cannot silently
-/// redirect a QUIC connection elsewhere. Implementations must report the true
-/// source of each received datagram; the private bridge drops any datagram
-/// whose source is not [`DatagramRoute::peer_addr`] before feeding Quinn, so a
-/// compromised provider cannot inject off-path UDP into the QUIC stack.
-///
-/// `Debug` output must not expose implementation details or configuration that
-/// could carry credentials. Eggfetch's own bridge never formats a route, so a
-/// provider's `Debug` implementation is never rendered by the HTTP/3 stack.
+/// Report each datagram's true source; the bridge drops mismatches. Keep
+/// `Debug` output free of secrets. Send and receive futures must be cancellation-safe.
 pub trait DatagramRoute: Send + Sync + 'static {
-    /// Sends one datagram to [`DatagramRoute::peer_addr`].
-    ///
-    /// The payload is borrowed only for the lifetime of the returned future.
+    /// Send one datagram to the fixed peer.
     fn send<'a>(&'a self, payload: &'a [u8]) -> DatagramSendFuture<'a>;
 
-    /// Receives one datagram into `buffer`, returning its length and source.
-    ///
-    /// A datagram larger than `buffer` may be truncated. QUIC treats a
-    /// truncated datagram exactly as it treats a corrupted one, so the packet
-    /// fails its AEAD check, is discarded, and the peer retransmits.
-    /// `Ok((n, source))` with `n <= buffer.len()` is the only success signal;
-    /// bytes beyond `n` must never be read. `source` must be the address the
-    /// carrier observed for this datagram — the bridge compares it to
-    /// [`DatagramRoute::peer_addr`] and drops mismatches without terminating
-    /// the route.
+    /// Receive one datagram and return its copied length and observed source.
+    /// Return `n <= buffer.len()`; QUIC discards truncated packets.
     fn recv<'a>(&'a self, buffer: &'a mut [u8]) -> DatagramRecvFuture<'a>;
 
     /// Returns the local address of this route.
@@ -106,26 +44,12 @@ pub trait DatagramRoute: Send + Sync + 'static {
     fn peer_addr(&self) -> SocketAddr;
 }
 
-/// Client-scoped dialer that establishes [`DatagramRoute`]s for QUIC.
+/// Client-scoped provider of fixed-target datagram routes for QUIC.
 ///
-/// A dialer receives the same [`DialTarget`] a [`Dialer`](super::dialer::Dialer)
-/// would receive, which carries the original logical host and port rather than
-/// any physical path. Turning that target into a physical carrier — including
-/// choosing a relay — is the provider's responsibility.
-///
-/// Implementations must not perform a DNS fallback of their own unless the
-/// caller asked for it, must not retry, and must not cache a total deadline.
-/// Eggfetch applies the request's own remaining connect budget to the returned
-/// future, so a provider that blocks forever is bounded by the caller rather
-/// than becoming a hang.
+/// Receives a logical target; physical routing is provider-owned. Do not perform
+/// unrequested DNS fallback, retry, or cache request deadlines.
 pub trait DatagramDialer: Send + Sync + 'static {
-    /// Establishes one fixed-target datagram route for `target`.
-    ///
-    /// Returning a typed [`DialError`] is the only way to report failure, so
-    /// the HTTP/3 stack can classify the attempt without parsing `Display`
-    /// text. [`DialErrorKind::Timeout`] must only be returned when the
-    /// provider itself observed a timeout; a caller-side deadline abort is
-    /// reported by Eggfetch instead.
+    /// Establish a fixed-peer route; report only provider-observed timeouts.
     fn connect(&self, target: DialTarget) -> DatagramDialFuture<'_>;
 }
 
@@ -138,62 +62,25 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------
-// Crate-private Quinn bridge
-// ---------------------------------------------------------------------------
-
-/// QUIC datagram payload ceiling for every caller-routed generation.
-///
-/// A route-owned endpoint advertises this as Quinn's `max_udp_payload_size`, so
-/// the stack never emits a datagram the 1200-byte IPv6 minimum cannot carry and
-/// never attempts path-MTU discovery over a carrier whose real MTU Eggfetch
-/// cannot measure.
+/// Maximum datagram payload advertised to Quinn; 1200 bytes fits an IPv6 Initial.
 pub(crate) const ROUTE_MTU: usize = 1200;
 
-/// Compile-time proof that the bridge can always carry a QUIC Initial packet.
-///
-/// A route whose carrier cannot carry 1200 bytes fails its first handshake
-/// transmit; the bridge converts that into typed route evidence, so the
-/// generation is refused during establishment — before any H3 stream is opened
-/// and before any direct UDP socket could be created. There is no direct socket
-/// to fall back to, so this cannot become a silent downgrade.
+/// Ensure the configured payload ceiling can carry a QUIC Initial packet.
 const _: () = assert!(ROUTE_MTU >= 1200);
 
-/// Bounded datagram queue depth in each direction.
-///
-/// Both queues are hard-bounded, so memory per generation stays constant no
-/// matter how much the peer sends. Saturated sends surface to Quinn as
-/// [`io::ErrorKind::WouldBlock`]; saturated receives pause the bridge's receive
-/// loop until capacity exists, so a slow carrier back-pressures QUIC instead of
-/// silently dropping authenticated packets.
+/// Bounded queue depth per direction; saturation applies backpressure.
 const ROUTE_QUEUE_DEPTH: usize = 64;
 
-/// Hard cap on registered poller wakers per direction.
-///
-/// Quinn registers at most one poller per connection and a route-owned endpoint
-/// serves exactly one connection generation, so this bound is unreachable in
-/// practice. It exists so a misbehaving poller cannot grow the waker set
-/// without limit.
+/// Bound registered poller wakers per direction.
 const MAX_ROUTE_WAKERS: usize = 8;
 
-/// QUIC transport error code used when a route's I/O fails.
-///
-/// Eggfetch closes the QUIC connection itself so a generation reaches a terminal
-/// state promptly; a dead route must not leave a request hanging until an idle
-/// timeout.
+/// QUIC transport error code used to terminate a failed route promptly.
 pub(crate) const ROUTE_IO_ERROR_CODE: u32 = 0x100;
 
-/// Fixed text used for every route-originated I/O error.
-///
-/// Quinn renders I/O errors into its own logs, so the value must never carry
-/// caller-controlled content.
+/// Fixed, non-caller-controlled text for route-originated I/O errors.
 const ROUTE_IO_TEXT: &str = "caller-owned datagram route terminated";
 
-/// Terminal route failure shared between the bridge and its H3 generation.
-///
-/// The typed [`DialError`] is retained so the connector can classify the
-/// failure with caller evidence. The [`io::ErrorKind`] is retained separately so
-/// the caller's message never reaches a Quinn log line.
+/// Retain typed failure evidence while redacting caller text from Quinn I/O errors.
 #[derive(Debug)]
 struct RouteFailure {
     error: DialError,
@@ -249,18 +136,13 @@ impl fmt::Debug for RouteWakers {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // A poisoned lock would mean a route worker panicked. The bridge keeps its
-    // state valid regardless, so recovering is strictly better than propagating
-    // a panic into unrelated request tasks.
+    // Recover poisoned state so a worker panic does not cascade to requests.
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Shared terminal-state signal observed by the H3 driver task.
-///
-/// A `watch` channel is used rather than a bare notification so a failure
-/// recorded before the driver task starts polling is never lost.
+/// Retained terminal signal so late H3 watchers observe route failure.
 #[derive(Debug)]
 struct RouteFailureSignal {
     sender: tokio::sync::watch::Sender<bool>,
@@ -273,20 +155,12 @@ impl RouteFailureSignal {
     }
 
     fn fail(&self) {
-        // `send_replace` rather than `send`: `send` refuses to store the value
-        // when no receiver is subscribed yet, which is exactly the case for a
-        // failure recorded before the driver task starts polling. Storing the
-        // value unconditionally is what makes the late watcher reliable.
+        // Store the failure even before a receiver subscribes.
         self.sender.send_replace(true);
     }
 }
 
-/// Bridge state shared with the two route worker tasks.
-///
-/// This is deliberately *not* the socket itself. The socket owns its workers'
-/// `JoinHandle`s, so a worker holding an `Arc<RouteUdpSocket>` would keep that
-/// socket alive through its own task handle and leak the whole generation.
-/// Workers hold only this, and nothing here points back at the socket.
+/// Worker state kept separate from the socket to avoid an ownership cycle.
 #[derive(Debug)]
 struct RouteShared {
     failure: Mutex<Option<Arc<RouteFailure>>>,
@@ -312,8 +186,7 @@ impl RouteShared {
             self.signal.fail();
         }
         drop(failure);
-        // A terminated route must unblock both directions immediately, so a
-        // parked QUIC driver never waits on a queue that can never drain.
+        // Wake both directions so Quinn cannot wait on a dead route.
         lock(&self.tx_wakers).wake_all();
         lock(&self.rx_wakers).wake_all();
     }
@@ -326,23 +199,16 @@ impl RouteShared {
         self.failure().map(|failure| failure.io_error())
     }
 
-    /// Typed evidence for the connector's classification, rebuilt from the
-    /// retained kind so the caller's message is never re-exposed.
+    /// Return sanitized typed evidence without exposing caller text.
     fn typed_failure(&self) -> Option<DialError> {
         self.failure()
             .map(|failure| DialError::new(failure.error.kind(), ROUTE_IO_TEXT))
     }
 }
 
-/// Quinn [`AsyncUdpSocket`](quinn::AsyncUdpSocket) over a caller-owned route.
-///
-/// One socket serves exactly one route-owned endpoint generation. It is built
-/// only after a [`DatagramDialer`] has returned a route, so configuring a dialer
-/// never instantiates a direct UDP socket: a failed or refused route cannot
-/// silently fall back to opening one.
+/// Quinn socket adapter for one caller-owned route; never falls back to direct UDP.
 pub(crate) struct RouteUdpSocket {
-    // Held for the whole generation so the route provably outlives every
-    // handshake, stream, and eviction decision. Never rendered by `Debug`.
+    // Keep the route alive for this generation without exposing it in Debug.
     _route: Arc<dyn DatagramRoute>,
     peer: SocketAddr,
     local: SocketAddr,
@@ -640,10 +506,6 @@ impl quinn::UdpPoller for RouteUdpPoller {
         }
     }
 }
-// ---------------------------------------------------------------------------
-// Bridge invariants
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;

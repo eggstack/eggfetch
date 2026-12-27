@@ -304,6 +304,93 @@ impl Drop for MtlsTestServer {
     }
 }
 
+pub struct TlsEchoServer {
+    port: u16,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl TlsEchoServer {
+    pub async fn start(ca: &CertAuthority, hostnames: &[&str]) -> Self {
+        let (cert_der, key_der) = ca.generate_server_cert(hostnames);
+        let server_config = rustls::ServerConfig::builder_with_provider(fixture_provider())
+            .with_safe_default_protocol_versions()
+            .expect("fixture TLS versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    result = listener.accept() => {
+                        let Ok((tcp_stream, _)) = result else { break };
+                        let acceptor = acceptor.clone();
+                        tokio::spawn(async move {
+                            let Ok(tls_stream) = acceptor.accept(tcp_stream).await else { return };
+                            let mut reader = BufReader::new(tls_stream);
+                            let mut request_line = String::new();
+                            if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let mut headers = Vec::new();
+                            loop {
+                                let mut line = String::new();
+                                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                    return;
+                                }
+                                if line.trim().is_empty() {
+                                    break;
+                                }
+                                headers.push(line.trim().to_owned());
+                            }
+                            let mut body = request_line.trim().to_owned();
+                            for header in headers {
+                                body.push('\n');
+                                body.push_str(&header);
+                            }
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nTrailer: x-origin-trailer\r\nConnection: close\r\n\r\n{:X}\r\n{body}\r\n0\r\nx-origin-trailer: seen\r\n\r\n",
+                                body.len()
+                            );
+                            let stream = reader.get_mut();
+                            if stream.write_all(response.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            let _ = stream.flush().await;
+                            let _ = stream.shutdown().await;
+                        });
+                    }
+                    _ = shutdown_rx.changed() => break,
+                }
+            }
+        });
+
+        Self { port, shutdown_tx }
+    }
+
+    pub fn url(&self) -> String {
+        format!("https://127.0.0.1:{}/", self.port)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+}
+
+impl Drop for TlsEchoServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 // Keep loopback fixtures independent of feature-unified process defaults.
 #[allow(deprecated)]
 fn fixture_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {

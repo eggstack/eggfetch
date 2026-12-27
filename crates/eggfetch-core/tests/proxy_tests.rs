@@ -21,12 +21,6 @@
     clippy::new_without_default,
     clippy::map_unwrap_or
 )]
-//! Proxy integration tests for eggfetch-core.
-//!
-//! Contains local test proxy servers and integration tests covering
-//! HTTP forward proxying, CONNECT tunneling, auth, security, and
-//! streaming through proxies.
-
 #![allow(clippy::module_name_repetitions)]
 #![cfg(feature = "proxy")]
 
@@ -39,33 +33,23 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use eggfetch_core::{
-    Client, Error, Proxy, ProxyAuth, RequestBody, Timeout, TimeoutPhase, TlsConfig,
+    Client, Error, Headers, Proxy, ProxyAuth, RequestBody, Timeout, TimeoutPhase, TlsConfig,
 };
 use futures_util::StreamExt;
-use tls_fixtures::{CertAuthority, TlsTestServer};
+use tls_fixtures::{CertAuthority, TlsEchoServer, TlsTestServer};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-// ---------------------------------------------------------------------------
-// Local test proxy servers
-// ---------------------------------------------------------------------------
-
 #[derive(Default)]
 struct HttpProxyConfig {
     required_auth: Option<(String, String)>,
-    /// Delay one CONNECT handshake by connection number.
     connect_delay: Option<(usize, Duration)>,
 }
 
 struct HttpProxyServer {
     port: u16,
-    /// Number of client connections accepted by the proxy.
-    ///
-    /// Used to assert *which* route served a request (e.g. that a
-    /// per-request bypass produced zero proxy traffic).
     connection_count: Arc<AtomicUsize>,
-    /// CONNECT authorities observed by the proxy, in request order.
     connect_targets: Arc<std::sync::Mutex<Vec<String>>>,
     close_tunnel: tokio::sync::broadcast::Sender<()>,
     closed_tunnel_count: Arc<AtomicUsize>,
@@ -169,16 +153,6 @@ impl HttpProxyServer {
     }
 }
 
-// ---------------------------------------------------------------------------
-// HTTPS (TLS-terminating) proxy fixture for proxy-TLS route-isolation tests
-// ---------------------------------------------------------------------------
-
-/// Minimal TLS-terminating proxy: counts TCP accepts, performs a server-side
-/// TLS handshake with a self-signed `localhost` cert, then serves forward
-/// requests with a synthetic keep-alive `200 ok` and CONNECT requests with a
-/// real TCP tunnel. Strict clients that do not trust the self-signed cert
-/// fail the proxy TLS handshake instead of reusing a weak route's pooled
-/// connection.
 struct HttpsProxyServer {
     port: u16,
     connection_count: Arc<AtomicUsize>,
@@ -314,8 +288,7 @@ async fn handle_https_proxy_connection(
 
         if method.eq_ignore_ascii_case("CONNECT") {
             connect_targets.lock().unwrap().push(target.clone());
-            // Connect before responding so failures stay 502, mirroring the
-            // plaintext fixture.
+            // Connect before the handshake response so failures map to 502.
             if let Ok(mut origin) = TcpStream::connect(&target).await {
                 reader
                     .get_mut()
@@ -334,12 +307,7 @@ async fn handle_https_proxy_connection(
             return Ok(());
         }
 
-        // Forward path: synthetic keep-alive response; the origin is never
-        // contacted. This is sufficient for route-identity tests: success
-        // proves the proxy-TLS handshake passed and the request reached the
-        // proxy leg, while connection counts prove Hyper client reuse.
-        // A `/slow` path delays the response so per-request read budgets can
-        // be proven request-scoped on a reused route.
+        // Synthetic responses isolate route tests from origin behavior.
         if content_length > 0 {
             let mut remaining = content_length;
             let mut discard = vec![0u8; 4096];
@@ -352,10 +320,7 @@ async fn handle_https_proxy_connection(
             }
         }
         if target.contains("/slow") {
-            // Delay the body (not the headers) so per-request *read* budgets
-            // apply to the body stream on a reused route. Headers arrive
-            // immediately; the 300ms body delay exceeds the short test budget
-            // but fits the long one.
+            // Delayed body bytes exercise per-request read budgets on a reused route.
             reader
                 .get_mut()
                 .write_all(
@@ -625,10 +590,7 @@ async fn handle_connect_tunnel(
             Ok(()) = close_rx.recv() => true,
         };
         if closed_by_fixture {
-            // Close the proxy-side TCP connection before waking tests that
-            // issue the reconnect. Otherwise the next request can race the
-            // server's read loop and observe a half-closed TLS tunnel instead
-            // of deterministically exercising a fresh CONNECT handshake.
+            // Close before waking the test to make the next CONNECT deterministic.
             let _ = client_stream.shutdown().await;
             closed_tunnel_count.fetch_add(1, Ordering::SeqCst);
         }
@@ -800,10 +762,6 @@ fn test_client(proxy_url: &str) -> Client {
         })
         .build()
 }
-
-// ---------------------------------------------------------------------------
-// HTTP Forward Proxy Tests
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn http_proxy_get_returns_correct_response() {
@@ -985,10 +943,6 @@ async fn http_proxy_large_body() {
     echo.shutdown();
 }
 
-// ---------------------------------------------------------------------------
-// Route pinning tests
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn pinned_proxy_peer_does_not_resolve_logical_proxy_host() {
     let origin = EchoHttpServer::start().await;
@@ -1151,10 +1105,7 @@ async fn unpinned_socks5_stops_on_malformed_reply() {
         .proxy(Proxy::all(&socks.url()).unwrap())
         .build();
 
-    // `localhost` is not an IP literal, so with `socks5://` (local DNS) the
-    // multi-address path applies when it resolves to several addresses. A
-    // malformed proxy reply is terminal and must stop the sequence after the
-    // first handshake instead of retrying per resolved address.
+    // Malformed replies must stop before retries across resolved addresses.
     let error = client
         .get("http://localhost:9/")
         .unwrap()
@@ -1245,10 +1196,6 @@ async fn socks5h_rejects_pinned_target_before_proxy_io() {
 
     socks.shutdown();
 }
-
-// ---------------------------------------------------------------------------
-// CONNECT Tunnel Tests
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn connect_tunnel_echo_roundtrip() {
@@ -1384,10 +1331,6 @@ async fn connect_tunnel_auth_with_valid_creds() {
     echo.shutdown();
 }
 
-// ---------------------------------------------------------------------------
-// Security Tests
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn proxy_auth_header_never_reaches_destination() {
     let echo = EchoHttpServer::start().await;
@@ -1427,6 +1370,224 @@ async fn proxy_auth_header_never_reaches_destination() {
 }
 
 #[tokio::test]
+async fn hyper_connect_proxy_auth_reaches_proxy_and_origin_excludes_it() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig {
+        required_auth: Some(("user".into(), "pass".into())),
+        ..Default::default()
+    })
+    .await;
+    let client = Client::builder()
+        .proxy(
+            Proxy::all(&proxy.url())
+                .unwrap()
+                .auth(ProxyAuth::basic("user", "pass").unwrap()),
+        )
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let pinned = format!("127.0.0.1:{}", origin.port());
+    let mut response = client
+        .get(&format!("https://origin.invalid:{}/hyper", origin.port()))
+        .unwrap()
+        .header("x-origin-marker", "kept")
+        .proxy_target_addresses([pinned.parse().unwrap()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    let lowered = body.to_ascii_lowercase();
+    assert!(lowered.contains("get /hyper http/1.1"), "got: {body}");
+    assert!(lowered.contains("x-origin-marker: kept"), "got: {body}");
+    assert!(!lowered.contains("proxy-authorization"), "got: {body}");
+    let trailers = response.trailers().expect("chunked trailers preserved");
+    assert_eq!(trailers.get("x-origin-trailer").unwrap(), "seen");
+    assert_eq!(proxy.connect_targets(), vec![pinned]);
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[tokio::test]
+async fn hyper_connect_uses_proxy_headers_authorization() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig {
+        required_auth: Some(("user".into(), "pass".into())),
+        ..Default::default()
+    })
+    .await;
+    let mut proxy_headers = Headers::new();
+    proxy_headers
+        .insert("Proxy-Authorization", "Basic dXNlcjpwYXNz")
+        .unwrap();
+    let client = Client::builder()
+        .proxy(
+            Proxy::all(&proxy.url())
+                .unwrap()
+                .proxy_headers(proxy_headers),
+        )
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let mut response = client
+        .get(&format!(
+            "https://origin.invalid:{}/proxy-header",
+            origin.port()
+        ))
+        .unwrap()
+        .proxy_target_addresses([format!("127.0.0.1:{}", origin.port()).parse().unwrap()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    assert!(
+        !body.to_ascii_lowercase().contains("proxy-authorization"),
+        "proxy-only auth must not reach origin: {body}"
+    );
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[tokio::test]
+async fn manual_connect_request_auth_reaches_proxy_and_not_origin() {
+    use base64::Engine as _;
+
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig {
+        required_auth: Some(("user".into(), "pass".into())),
+        ..Default::default()
+    })
+    .await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&proxy.url()).unwrap())
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let creds = base64::engine::general_purpose::STANDARD.encode(b"user:pass");
+    let mut response = client
+        .get(&format!("https://origin.invalid:{}/manual", origin.port()))
+        .unwrap()
+        .header("proxy-authorization", &format!("Basic {creds}"))
+        .proxy_target_addresses([format!("127.0.0.1:{}", origin.port()).parse().unwrap()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    let lowered = body.to_ascii_lowercase();
+    assert!(lowered.contains("get /manual http/1.1"), "got: {body}");
+    assert!(!lowered.contains("proxy-authorization"), "got: {body}");
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[tokio::test]
+async fn manual_connect_decodes_chunked_body_and_trailers() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig::default()).await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&proxy.url()).unwrap())
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let pinned: std::net::SocketAddr = format!("127.0.0.1:{}", origin.port()).parse().unwrap();
+    let mut response = client
+        .get(&format!("https://origin.invalid:{}/chunked", origin.port()))
+        .unwrap()
+        .proxy_target_addresses([pinned, pinned])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("GET /chunked HTTP/1.1"), "got: {body}");
+    let trailers = response.trailers().expect("manual framer exposes trailers");
+    assert_eq!(trailers.get("x-origin-trailer").unwrap(), "seen");
+    assert_eq!(proxy.connect_targets(), vec![pinned.to_string()]);
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[cfg(feature = "transport-http2")]
+#[tokio::test]
+async fn manual_connect_rejects_http2_only_policy() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig::default()).await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&proxy.url()).unwrap())
+        .http_version_policy(eggfetch_core::HttpVersionPolicy::Http2Only)
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let pinned: std::net::SocketAddr = format!("127.0.0.1:{}", origin.port()).parse().unwrap();
+    let error = client
+        .get(&format!("https://origin.invalid:{}/h2", origin.port()))
+        .unwrap()
+        .proxy_target_addresses([pinned, pinned])
+        .send()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Unsupported(_)),
+        "expected unsupported error, got: {error:?}"
+    );
+    assert_eq!(proxy.connection_count(), 0);
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[tokio::test]
 async fn credentials_not_in_error_messages() {
     let proxy = HttpProxyServer::start(HttpProxyConfig {
         required_auth: Some(("secretuser".into(), "secretpass".into())),
@@ -1458,10 +1619,6 @@ async fn credentials_not_in_error_messages() {
     proxy.shutdown();
 }
 
-// ---------------------------------------------------------------------------
-// No-Proxy Bypass Tests
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn no_proxy_bypass_direct_request() {
     let echo = EchoHttpServer::start().await;
@@ -1487,10 +1644,6 @@ async fn no_proxy_bypass_direct_request() {
     echo.shutdown();
 }
 
-// ---------------------------------------------------------------------------
-// Per-Request Proxy Override Tests
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn per_request_bypass_proxy() {
     let echo = EchoHttpServer::start().await;
@@ -1514,15 +1667,12 @@ async fn per_request_bypass_proxy() {
     assert_eq!(resp.status().as_u16(), 200);
     let body = resp.text().await.unwrap();
     assert!(body.contains("GET"));
-    // The bypass must be observable on the wire: the proxy must have seen
-    // no connection at all for the `.without_proxy()` request.
     assert_eq!(
         proxy.connection_count(),
         0,
         ".without_proxy() request reached the client-level proxy"
     );
 
-    // Control: a default request does route through the proxy.
     let mut resp = client.get(&echo.url()).unwrap().send().await.unwrap();
     assert_eq!(resp.status().as_u16(), 200);
     let _ = resp.text().await.unwrap();
@@ -1813,10 +1963,6 @@ async fn hyper_connect_proxy_does_not_reuse_short_total_on_reconnect() {
     assert_eq!(first.text().await.unwrap(), "OK");
 
     let mut second = client
-        // A different origin forces a fresh CONNECT through the same client
-        // without relying on a request racing a TLS tunnel that the fixture
-        // has just torn down. The proxy delays this second connection, so a
-        // deadline accidentally retained from the first request would fail.
         .get(&second_origin_url)
         .unwrap()
         .proxy_target_addresses([target])
@@ -1874,9 +2020,6 @@ async fn hyper_connect_proxy_fresh_client_honors_short_total() {
     proxy_server.close_tunnels();
     proxy_server.wait_for_closed_tunnels(1).await;
 
-    // The preceding test covers recovery through the same pooled client. Use
-    // a fresh client here so the short budget is measured against a known new
-    // CONNECT, rather than racing a stale TLS EOF from the closed tunnel.
     drop(client);
     let client = Client::builder()
         .proxy(Proxy::all(&proxy_server.url()).unwrap())
@@ -1917,13 +2060,6 @@ async fn hyper_connect_proxy_fresh_client_honors_short_total() {
     origin.shutdown();
 }
 
-// ---------------------------------------------------------------------------
-// Proxy-TLS route-identity wire tests (weak vs strict, forward + CONNECT)
-// ---------------------------------------------------------------------------
-
-/// Build a weak proxy TLS config (accepts the self-signed fixture cert) and
-/// a strict clone (default trust, rejects it) from one base, exercising the
-/// `TlsConfig` clone-mutation path that previously aliased.
 fn weak_and_strict_proxy_tls() -> (TlsConfig, TlsConfig) {
     let base = TlsConfig::builder().build();
     let strict = base.clone();
@@ -1935,8 +2071,6 @@ fn weak_and_strict_proxy_tls() -> (TlsConfig, TlsConfig) {
 async fn forward_proxy_weak_then_strict_does_not_reuse_weak_route() {
     let proxy_server = HttpsProxyServer::start_self_signed().await;
     let (weak_tls, strict_tls) = weak_and_strict_proxy_tls();
-    // Holders own the cloned-ancestry configs: strict shares the base token,
-    // weak mints a new one via the consuming mutator.
     let weak_holder = Proxy::all(&proxy_server.url())
         .unwrap()
         .with_proxy_tls_config(weak_tls);
@@ -1988,8 +2122,6 @@ async fn forward_proxy_strict_then_weak_uses_separate_routes() {
     let strict_holder = Proxy::all(&proxy_server.url()).unwrap();
     let client = Client::builder().build();
 
-    // Strict first: fails closed against the self-signed fixture, leaving no
-    // reusable strict route behind.
     assert!(
         client
             .get("http://origin.invalid/")
@@ -2002,7 +2134,6 @@ async fn forward_proxy_strict_then_weak_uses_separate_routes() {
     );
     assert_eq!(proxy_server.connection_count(), 1);
 
-    // Weak second: succeeds on its own route.
     let mut response = client
         .get("http://origin.invalid/")
         .unwrap()
@@ -2013,7 +2144,6 @@ async fn forward_proxy_strict_then_weak_uses_separate_routes() {
     assert_eq!(response.text().await.unwrap(), "ok");
     assert_eq!(proxy_server.connection_count(), 2);
 
-    // Unchanged weak clone reuses the weak pooled connection.
     let mut again = client
         .get("http://origin.invalid/")
         .unwrap()
@@ -2137,10 +2267,7 @@ async fn connect_proxy_strict_then_weak_uses_separate_routes() {
 
 #[tokio::test]
 async fn forward_proxy_per_request_read_budget_is_not_retained() {
-    // Same cached forward route, alternating read budgets: the second
-    // request must observe its own short budget, not the first request's
-    // long budget. This proves request-scoped timeouts are enforced at the
-    // outer dispatch boundary rather than captured by the reusable connector.
+    // Reused routes must enforce each request's read budget independently.
     let proxy_server = HttpsProxyServer::start_self_signed().await;
     let weak_holder = Proxy::all(&proxy_server.url())
         .unwrap()
@@ -2197,11 +2324,7 @@ async fn forward_proxy_per_request_read_budget_is_not_retained() {
 
 #[tokio::test]
 async fn forward_proxy_per_request_trace_observer_is_not_retained() {
-    // Same cached forward route, alternating trace observers: the second
-    // request must emit only to its own observer, never to the first
-    // request's observer. This proves reusable connectors do not retain
-    // request-scoped trace state (correct ownership, not cache-key
-    // fragmentation).
+    // Reused routes must not retain request-scoped trace observers.
     use eggfetch_core::trace::CollectingTraceObserver;
     use eggfetch_core::TransportHints;
     use std::sync::Arc;
@@ -2261,10 +2384,6 @@ async fn forward_proxy_per_request_trace_observer_is_not_retained() {
     echo.shutdown();
     proxy.shutdown();
 }
-
-// ---------------------------------------------------------------------------
-// CONNECT Authority Validation Tests
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn connect_empty_authority_returns_error() {
@@ -2334,10 +2453,6 @@ async fn connect_non_numeric_port_returns_error() {
     proxy.shutdown();
 }
 
-// ---------------------------------------------------------------------------
-// Track I: MAX_TOTAL_HEADER_BYTES Enforcement
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn proxy_response_exceeding_max_header_bytes_rejected() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2353,16 +2468,13 @@ async fn proxy_response_exceeding_max_header_bytes_rejected() {
                     if let Ok((mut stream, _)) = result {
                         tokio::spawn(async move {
                             let mut buf = [0u8; 4096];
-                            // Read request line.
                             loop {
                                 let n = stream.read(&mut buf).await.unwrap_or(0);
                                 if n == 0 { return; }
                                 if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") { break; }
                             }
-                            // Send status line + huge headers (>65536 bytes total).
                             let status = b"HTTP/1.1 200 OK\r\n";
                             let mut response = Vec::from(status.as_slice());
-                            // Each header is ~100 bytes; need >656 to exceed 65536.
                             for i in 0..700 {
                                 let header = format!("X-Pad-{i}: {}\r\n", "A".repeat(80));
                                 response.extend_from_slice(header.as_bytes());
@@ -2397,10 +2509,6 @@ async fn proxy_response_exceeding_max_header_bytes_rejected() {
 
     let _ = shutdown_tx.send(true);
 }
-
-// ---------------------------------------------------------------------------
-// Track I: NO_PROXY Integration Tests
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn no_proxy_port_bypass() {
@@ -2478,12 +2586,6 @@ async fn no_proxy_localhost_bypass() {
     echo.shutdown();
 }
 
-// ---------------------------------------------------------------------------
-// Proxy Timeout Phase Tests
-// ---------------------------------------------------------------------------
-
-/// Slow proxy that delays before sending the CONNECT response.
-/// Used to test total timeout during CONNECT handshake.
 struct SlowConnectResponseProxy {
     port: u16,
     connect_delay_ms: u64,
@@ -2532,7 +2634,6 @@ impl SlowConnectResponseProxy {
     }
 }
 
-/// Handler that reads the CONNECT request, delays, then sends 200.
 async fn handle_slow_connect(
     mut client_stream: TcpStream,
     delay_ms: u64,
@@ -2559,22 +2660,17 @@ async fn handle_slow_connect(
     if method.eq_ignore_ascii_case("CONNECT") {
         drop(buf_reader);
 
-        // Delay before sending the CONNECT response.
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
 
         let resp = b"HTTP/1.1 200 Connection Established\r\n\r\n";
         client_stream.write_all(resp).await?;
 
-        // Now act as a tunnel — just forward bytes bidirectionally.
-        // Stall here so the client attempts TLS through the tunnel.
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
 
     Ok(())
 }
 
-/// TCP server that accepts connections but never responds.
-/// Used to simulate a slow TLS destination for connect-timeout testing.
 struct StallingTlsServer {
     port: u16,
     shutdown: watch::Sender<bool>,
@@ -2591,7 +2687,6 @@ impl StallingTlsServer {
                 tokio::select! {
                     result = listener.accept() => {
                         if let Ok((_stream, _)) = result {
-                            // Accept but never respond — TLS handshake will stall.
                             tokio::time::sleep(Duration::from_secs(60)).await;
                         }
                     }
@@ -2617,9 +2712,6 @@ impl StallingTlsServer {
     }
 }
 
-/// Proxy that does CONNECT but connects to a stalling destination.
-/// This allows the CONNECT response to be sent quickly, but the TLS
-/// handshake through the tunnel will stall.
 struct ConnectToStallingProxy {
     port: u16,
     shutdown: watch::Sender<bool>,
@@ -2665,8 +2757,6 @@ impl ConnectToStallingProxy {
     }
 }
 
-/// Handler that reads CONNECT, connects to stalling destination, sends 200,
-/// then proxies bidirectionally.
 async fn handle_connect_to_stalling(
     mut client_stream: TcpStream,
     dest_port: u16,
@@ -2693,7 +2783,6 @@ async fn handle_connect_to_stalling(
     if method.eq_ignore_ascii_case("CONNECT") {
         drop(buf_reader);
 
-        // Connect to the stalling destination.
         if let Ok(dest_stream) = TcpStream::connect(format!("127.0.0.1:{dest_port}")).await {
             let resp = b"HTTP/1.1 200 Connection Established\r\n\r\n";
             client_stream.write_all(resp).await?;
@@ -2724,16 +2813,9 @@ async fn handle_connect_to_stalling(
     Ok(())
 }
 
-/// `ProxyConnect` timeout fires when connecting to an unroutable proxy IP.
-///
-/// The `connect_to_proxy()` function wraps `TcpStream::connect()` with
-/// the remaining total timeout. When the proxy is unreachable (e.g.,
-/// TEST-NET-1 address 192.0.2.1), the TCP connect hangs and the total
-/// timeout expires with `TimeoutPhase::ProxyConnect`.
 #[tokio::test]
 async fn test_proxy_connect_timeout_on_unreachable_proxy() {
-    // 192.0.2.1 is TEST-NET-1 (RFC 5737) — unroutable on any real network.
-    // Use HTTPS to trigger the CONNECT tunnel path.
+    // TEST-NET-1 is reserved by RFC 5737 and should be unroutable.
     let client = Client::builder()
         .proxy(Proxy::all("http://192.0.2.1:8080").unwrap())
         .timeout(Timeout {
@@ -2746,8 +2828,6 @@ async fn test_proxy_connect_timeout_on_unreachable_proxy() {
     let result = client.get("https://example.com/test").unwrap().send().await;
     let elapsed = start.elapsed();
 
-    // The TCP connect to the unreachable proxy should hang until the
-    // total timeout fires.
     assert!(
         result.is_err(),
         "expected error connecting to unreachable proxy"
@@ -2758,12 +2838,6 @@ async fn test_proxy_connect_timeout_on_unreachable_proxy() {
     );
 }
 
-/// The connect timeout fires when the TLS handshake through the CONNECT
-/// tunnel stalls.
-///
-/// The TLS handshake to the destination is an HTTPX connect phase. When the
-/// destination server accepts TCP but never responds to the TLS `ClientHello`,
-/// the handshake stalls and the total timeout is surfaced as `Connect`.
 #[tokio::test]
 async fn test_proxy_tls_timeout_on_stalling_destination() {
     let stalling = StallingTlsServer::start().await;
@@ -2778,9 +2852,6 @@ async fn test_proxy_tls_timeout_on_stalling_destination() {
         })
         .build();
 
-    // Request an HTTPS URL through the proxy. The proxy will establish
-    // the CONNECT tunnel to the stalling destination, but the TLS
-    // handshake will stall.
     let result = client
         .get(&format!("https://127.0.0.1:{}/test", stalling.port()))
         .unwrap()
@@ -2802,16 +2873,8 @@ async fn test_proxy_tls_timeout_on_stalling_destination() {
     stalling.shutdown();
 }
 
-/// Total timeout is an absolute envelope across proxy phases.
-///
-/// Even if individual proxy phases have their own timeouts, the total
-/// timeout should fire first when it's shorter. We use an unreachable
-/// proxy IP to ensure the connect hangs, and verify the total timeout
-/// fires within the expected duration.
 #[tokio::test]
 async fn test_total_timeout_envelope_across_proxy_phases() {
-    // Use an unreachable proxy to make the TCP connect hang.
-    // The total timeout should fire before the connect error.
     let client = Client::builder()
         .proxy(Proxy::all("http://192.0.2.1:8080").unwrap())
         .timeout(Timeout {
@@ -2834,34 +2897,18 @@ async fn test_total_timeout_envelope_across_proxy_phases() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// SOCKS5 proxy test fixture and integration tests
-// ---------------------------------------------------------------------------
-
-/// Configuration for a local SOCKS5 test server.
 #[derive(Default)]
 struct Socks5Config {
-    /// If set, require username/password authentication.
     auth: Option<(String, String)>,
-    /// If true, reject all CONNECT requests.
     reject_all: bool,
-    /// If true, send malformed responses.
     malformed: bool,
-    /// Optional destination-specific reply code for one requested host.
     reject_target: Option<(String, u8)>,
 }
 
-/// A minimal local SOCKS5 server for testing.
-///
-/// Implements enough of RFC 1928 to exercise the eggfetch SOCKS5 client:
-/// method negotiation, optional username/password auth, CONNECT command,
-/// and reply forwarding to a local origin.
 struct Socks5Server {
     port: u16,
     shutdown: watch::Sender<bool>,
-    /// Records the last CONNECT destination (host, port, atyp).
     last_connect: Arc<std::sync::Mutex<Option<(String, u16, u8)>>>,
-    /// Number of CONNECT commands received.
     connect_count: Arc<AtomicUsize>,
 }
 
@@ -2941,7 +2988,6 @@ impl Socks5Server {
     }
 }
 
-/// Handle a single SOCKS5 client connection.
 #[allow(clippy::too_many_lines)]
 async fn handle_socks5_connection(
     mut stream: TcpStream,
@@ -2954,7 +3000,6 @@ async fn handle_socks5_connection(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    // Phase 1: Read greeting.
     let mut version = [0u8; 1];
     stream.read_exact(&mut version).await?;
     if version[0] != 0x05 {
@@ -2966,16 +3011,12 @@ async fn handle_socks5_connection(
     let mut methods = vec![0u8; nmethods[0] as usize];
     stream.read_exact(&mut methods).await?;
 
-    // Phase 2: Method selection.
     if required_auth.is_some() {
-        // Require username/password auth.
         stream.write_all(&[0x05, 0x02]).await?;
     } else {
-        // No auth required.
         stream.write_all(&[0x05, 0x00]).await?;
     }
 
-    // Phase 3: Username/password subnegotiation (if required).
     if let Some((ref required_user, ref required_pass)) = required_auth {
         let mut sub_version = [0u8; 1];
         stream.read_exact(&mut sub_version).await?;
@@ -2997,14 +3038,13 @@ async fn handle_socks5_connection(
         let password = String::from_utf8_lossy(&password);
 
         if *username == *required_user && *password == *required_pass {
-            stream.write_all(&[0x01, 0x00]).await?; // success
+            stream.write_all(&[0x01, 0x00]).await?;
         } else {
-            stream.write_all(&[0x01, 0x01]).await?; // failure
+            stream.write_all(&[0x01, 0x01]).await?;
             return Ok(());
         }
     }
 
-    // Phase 4: Read CONNECT request.
     let mut req_header = [0u8; 4];
     stream.read_exact(&mut req_header).await?;
 
@@ -3012,17 +3052,14 @@ async fn handle_socks5_connection(
         return Err("invalid SOCKS5 request version".into());
     }
     if req_header[1] != 0x01 {
-        // Only CONNECT supported.
         stream
             .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await?;
         return Ok(());
     }
 
-    // Read destination address.
     let (dest_host, dest_port, atyp) = match req_header[3] {
         0x01 => {
-            // IPv4
             let mut addr = [0u8; 4];
             stream.read_exact(&mut addr).await?;
             let mut port_buf = [0u8; 2];
@@ -3032,7 +3069,6 @@ async fn handle_socks5_connection(
             (host, port, 0x01)
         }
         0x03 => {
-            // Domain
             let mut dlen = [0u8; 1];
             stream.read_exact(&mut dlen).await?;
             let mut domain = vec![0u8; dlen[0] as usize];
@@ -3044,7 +3080,6 @@ async fn handle_socks5_connection(
             (host, port, 0x03)
         }
         0x04 => {
-            // IPv6
             let mut addr = [0u8; 16];
             stream.read_exact(&mut addr).await?;
             let mut port_buf = [0u8; 2];
@@ -3058,16 +3093,13 @@ async fn handle_socks5_connection(
         }
     };
 
-    // Record the CONNECT destination.
     {
         let mut lc = last_connect.lock().unwrap();
         *lc = Some((dest_host.clone(), dest_port, atyp));
     }
     connect_count.fetch_add(1, Ordering::SeqCst);
 
-    // Send reply.
     if malformed {
-        // Send a malformed reply.
         stream.write_all(&[0x05, 0xFF]).await?;
         return Ok(());
     }
@@ -3077,7 +3109,6 @@ async fn handle_socks5_connection(
             .as_ref()
             .is_some_and(|(host, _)| host == &dest_host)
     {
-        // Send the configured destination or default connection-failure reply.
         let reply_code = reject_target
             .as_ref()
             .filter(|(host, _)| host == &dest_host)
@@ -3088,7 +3119,6 @@ async fn handle_socks5_connection(
         return Ok(());
     }
 
-    // Connect to the actual destination.
     let dest_addr = if dest_host == "localhost" {
         format!("127.0.0.1:{dest_port}")
     } else {
@@ -3096,12 +3126,10 @@ async fn handle_socks5_connection(
     };
     match TcpStream::connect(&dest_addr).await {
         Ok(dest_stream) => {
-            // Send success reply.
             stream
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await?;
 
-            // Bidirectional copy.
             let (mut client_read, mut client_write) = stream.into_split();
             let (mut dest_read, mut dest_write) = dest_stream.into_split();
 
@@ -3120,7 +3148,6 @@ async fn handle_socks5_connection(
             }
         }
         Err(e) => {
-            // Send "connection refused" reply.
             let _ = e; // suppress unused warning
             stream
                 .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -3131,7 +3158,6 @@ async fn handle_socks5_connection(
     Ok(())
 }
 
-/// A minimal local HTTP server for testing SOCKS proxy connectivity.
 struct LocalHttpServer {
     port: u16,
     shutdown: watch::Sender<bool>,
@@ -3192,7 +3218,6 @@ async fn handle_http_request(
     let mut request_line = String::new();
     buf_reader.read_line(&mut request_line).await?;
 
-    // Read headers until empty line.
     loop {
         let mut line = String::new();
         buf_reader.read_line(&mut line).await?;
@@ -3201,17 +3226,12 @@ async fn handle_http_request(
         }
     }
 
-    // Send a simple response.
     let response = "HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nHello, World!";
     let w = buf_reader.into_inner();
     w.write_all(response.as_bytes()).await?;
 
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// SOCKS5 integration tests
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn test_socks5_http_through_proxy() {
@@ -3222,8 +3242,6 @@ async fn test_socks5_http_through_proxy() {
         .proxy(Proxy::all(&socks_server.url()).unwrap())
         .build();
 
-    // Request goes to the HTTP server through the SOCKS proxy.
-    // The SOCKS proxy connects to the HTTP server and forwards traffic.
     let result = client
         .get(&format!("http://127.0.0.1:{}", http_server.port))
         .unwrap()
@@ -3237,7 +3255,6 @@ async fn test_socks5_http_through_proxy() {
     let body = response.text().await.unwrap();
     assert_eq!(body, "Hello, World!");
 
-    // Verify the CONNECT destination was recorded.
     let connect = socks_server.last_connect();
     assert!(
         connect.is_some(),
@@ -3307,7 +3324,6 @@ async fn test_socks5_auth_rejection() {
     })
     .await;
 
-    // Wrong credentials.
     let client = Client::builder()
         .proxy(Proxy::all(&socks_server.url_with_auth("wrong", "creds")).unwrap())
         .build();
@@ -3395,7 +3411,6 @@ async fn test_socks5_remote_dns() {
     );
     assert_eq!(result.unwrap().status(), 200);
 
-    // Verify the CONNECT used domain name (ATYP_DOMAIN = 0x03).
     let connect = socks_server.last_connect();
     assert!(connect.is_some());
     let (_host, _port, atyp) = connect.unwrap();
@@ -3407,7 +3422,6 @@ async fn test_socks5_remote_dns() {
 
 #[tokio::test]
 async fn test_socks5_connect_timeout() {
-    // Use an unreachable SOCKS proxy to trigger a connect timeout.
     let client = Client::builder()
         .proxy(Proxy::all("socks5://192.0.2.1:1080").unwrap())
         .timeout(Timeout {
@@ -3426,7 +3440,6 @@ async fn test_socks5_connect_timeout() {
         "timeout should fire quickly, took {elapsed:?}"
     );
 
-    // The error should be a timeout or connect error.
     let err = result.unwrap_err();
     assert!(
         matches!(
@@ -3452,7 +3465,6 @@ async fn test_socks5_no_proxy_bypass() {
 
     let client = Client::builder().proxy(proxy).build();
 
-    // This should bypass the SOCKS proxy and go direct.
     let result = client
         .get(&format!("http://127.0.0.1:{}", http_server.port))
         .unwrap()
@@ -3462,7 +3474,6 @@ async fn test_socks5_no_proxy_bypass() {
     assert!(result.is_ok(), "NO_PROXY bypass request failed: {result:?}");
     assert_eq!(result.unwrap().status(), 200);
 
-    // Verify no CONNECT was made through the SOCKS proxy.
     let connect = socks_server.last_connect();
     assert!(
         connect.is_none(),

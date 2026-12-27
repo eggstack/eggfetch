@@ -1,7 +1,7 @@
 # Residual Differences from HTTPX 0.28.1
 
 The HTTPX 0.28.1 and httpx2 2.12.0 facades are Stage C qualified on frozen
-executable SHA `4807aa17d3a986ccd43b47821133c9fac01242f2` (2026-12-24).
+executable SHA `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` (2026-12-26).
 Full compatibility, extended, package and live security gates passed; prior
 bindings are historical. Facade qualification remains Python 3.10–3.14.
 The canonical record is in `plans/httpx-parity-correction-status.md`.
@@ -30,32 +30,43 @@ authoritative.
 
 ## SSLContext representability
 
-EggFetch translates helper-created and external `ssl.SSLContext` objects from
-their live public state. Default verification, custom CA stores,
-`verify=False`, and provenance-bearing helper mTLS contexts are supported when
-rustls can represent them. Contexts with unrepresentable cipher suites, ALPN,
-TLS-version policy, client-certificate provenance, or non-`ssl.SSLContext`
-subclasses fail closed with `TypeError` before dispatch. This is intentionally
-narrower than HTTPX's arbitrary OpenSSL context acceptance and is a safety
-boundary, not a claim of unrestricted parity.
+EggFetch translates `ssl.SSLContext` objects from their live public state and
+rejects contexts it cannot represent with `TypeError` before dispatch.
 
-Corrective 06 makes the translation genuinely fail-closed:
+Supported state:
 
-- `CERT_REQUIRED + check_hostname=False` is preserved as certificate
-  verification enabled but hostname verification disabled.
-- TLS min/max version bounds from the snapshot are forwarded into the native
-  `TlsConfigBuilder` via `min_tls_version` / `max_tls_version`; arbitrary
-  Python versions outside 1.2–1.3 are rejected.
-- External (non-`ssl.SSLContext`) subclass contexts are rejected because
-  client-cert, ALPN, and trust state cannot be inspected through public APIs.
-- Helper-created contexts are tracked via a weak-keyed registry with a
-  public-state fingerprint; live mutation after construction drops the
-  metadata and re-classifies from the snapshot.
+- `CERT_REQUIRED` with hostname verification enabled or disabled.
+  `CERT_REQUIRED + check_hostname=False` preserves certificate verification
+  while disabling hostname checks.
+- `CERT_NONE` with `check_hostname=False` (`verify=False`); `CERT_NONE` with
+  `check_hostname=True` and other verification modes are rejected.
+- Custom CA certificates passed as exact DER anchors (at most 256 certificates
+  and 2 MiB total); default/system trust maps to native roots.
+- TLS 1.2–1.3 minimum and maximum bounds. Explicit versions outside that range
+  are rejected.
+- The platform default cipher list and options. Custom cipher policies and the
+  security-semantic options `OP_PRIORITIZE_CHACHA`,
+  `OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION`, `OP_LEGACY_SERVER_CONNECT`,
+  `OP_NO_TICKET`, and `OP_NO_RENEGOTIATION` are rejected.
+- Plain `ssl.SSLContext` instances and contexts created by
+  `eggfetch.compat.httpx.create_ssl_context()`. Non-standard `ssl.SSLContext`
+  subclasses are rejected because hidden state cannot be inspected through
+  public APIs.
 
-The `_detect_client_cert()` accessor returns `False` unconditionally because
-the public Python `ssl.SSLContext` API does not expose whether `load_cert_chain`
-was called; relying on it would silently discard real mTLS identity. Helper
-contexts carry `cert_path`/`key_path` provenance through the registry.
+Helper-created contexts are tracked in a weak-keyed registry with a
+public-state fingerprint. Live mutation after construction (for example
+`load_verify_locations`, TLS version changes, or cipher changes) drops the
+stored metadata and reclassifies the context from its current snapshot.
+
+ALPN is owned by EggFetch's transport and cannot be inspected on a plain Python
+context; helper contexts use the registry. `_detect_client_cert()` returns
+`False` unconditionally because the public Python `ssl.SSLContext` API does not
+expose whether `load_cert_chain()` was called. Helper contexts carry
+`cert_path`/`key_path` provenance through the registry; external plain contexts
+(and helper contexts mutated away from their construction fingerprint) have no
+inspectable client-cert provenance and translate verify-only unless
+`create_ssl_context(cert=...)` or an explicit `cert=` argument supplies the
+identity.
 
 Evidence: `test_corrective_01_tls_and_proxy_trust_safety.py`,
 `test_corrective_01_tls_network_proof.py`,

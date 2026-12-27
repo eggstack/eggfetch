@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MATRIX = ROOT / "qualification" / "http3" / "impairment-matrix.json"
 STATUSES = {"pass", "fail", "unsupported"}
 
-# Recorded in JSON for packet-loss scenarios (plan §7).
+# Recorded in JSON for packet-loss scenarios.
 PACKET_LOSS_LOW_RATE = "1%"
 PACKET_LOSS_HIGH_RATE = "20%"
 

@@ -41,13 +41,12 @@ pub unsafe extern "C" fn eggfetch_client_free(handle: *mut ClientHandle) {
 
 /// Begin constructing a request with the given HTTP method and URL.
 ///
-/// Returns null on allocation failure or if method/url are invalid.
+/// Returns null on allocation failure or invalid method/url. Caller frees the
+/// result with [`crate::eggfetch_request_free`].
 ///
 /// # Safety
-///
 /// - `client` must be a valid, non-freed handle.
 /// - `method` and `url` must be valid null-terminated C strings.
-/// - Caller must free the returned handle with [`crate::eggfetch_request_free`].
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_request(
     client: *const ClientHandle,
@@ -244,16 +243,12 @@ pub unsafe extern "C" fn eggfetch_client_options(
 
 /// Send a request and receive the response synchronously.
 ///
-/// This blocks the calling thread while the async I/O completes.
-///
-/// On success, returns a response handle (caller must free with [`crate::response::eggfetch_response_free`]).
-/// On failure, sets `*err_out` to a new error handle (caller must free with [`crate::error::eggfetch_error_free`]).
-/// If `err_out` is null, the error is silently dropped.
+/// On success returns a response handle; on failure sets `*err_out` (when
+/// non-null) to an error handle. Both handles must be freed by the caller.
 ///
 /// # Safety
-///
-/// - `request` must be a valid, non-freed handle. The handle is consumed (freed) by this call.
-/// - `err_out` must be null or point to a `*mut ErrorHandle` slot.
+/// `request` must be a valid, non-freed handle consumed by this call;
+/// `err_out` must be null or point to a `*mut ErrorHandle` slot.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_send(
     client: *const ClientHandle,
@@ -292,10 +287,8 @@ pub unsafe extern "C" fn eggfetch_client_send(
                 return ptr::null_mut();
             }
 
-            // Consume the request by taking ownership of the builder.
-            // Null the tracking pointer *before* `from_raw` so the
-            // panic fallback outside `catch_unwind` can never observe
-            // a stale non-null value and double-free.
+            // Null the tracking pointer before `from_raw` so the panic
+            // fallback cannot double-free the consumed request.
             request_ptr = ptr::null_mut();
             let request_box = Box::from_raw(request);
             let Some(rb) = request_box.0 else {
@@ -308,13 +301,9 @@ pub unsafe extern "C" fn eggfetch_client_send(
                 return ptr::null_mut();
             };
 
-            // Send the request and read the body in a single async block to
-            // avoid cross-runtime issues with streaming body handles.
-            //
-            // Fail closed first: a strict HTTP-version policy this build
-            // cannot honor is rejected with a named cause before any
-            // connection is attempted, instead of silently negotiating a
-            // different protocol.
+            // Read the body in the same async block to avoid cross-runtime
+            // streaming-handle issues. Strict policies this build cannot honor
+            // fail closed before any connection attempt.
             if crate::handle::reject_missing_capability(client, err_out) {
                 return ptr::null_mut();
             }

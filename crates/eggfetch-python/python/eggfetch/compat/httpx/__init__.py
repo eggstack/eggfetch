@@ -13,7 +13,6 @@ __description__ = "A HTTPX-compatible facade for eggfetch."
 __title__ = "eggfetch[httpx-compat]"
 __version__ = "0.28.1"
 
-# ── Phase 2: pure-Python value objects ──────────────────────────────────
 from eggfetch.compat.httpx._urls import URL, QueryParams
 from eggfetch.compat.httpx._headers import Headers
 from eggfetch.compat.httpx._cookies import Cookies
@@ -52,7 +51,6 @@ from eggfetch.compat.httpx._exceptions import (
     WriteTimeout,
 )
 
-# ── Phase 3+ / 4+: transports, streams, client ───────────────────────
 # These exist so the import line ``from eggfetch.compat.httpx import …``
 # works.
 
@@ -83,10 +81,10 @@ from eggfetch.compat.httpx._diagnostics import (
     diagnostics_summary,
 )
 
-# Auth (Phase 3)
+# Auth
 from eggfetch.compat.httpx._auth import Auth, BasicAuth, DigestAuth, NetRCAuth
 
-# Transport implementations (Phase 4)
+# Transport implementations
 from eggfetch.compat.httpx._transports import (
     BaseTransport,
     AsyncBaseTransport,
@@ -97,11 +95,11 @@ from eggfetch.compat.httpx._mock import MockTransport, _build_response
 from eggfetch.compat.httpx._wsgi import WSGITransport
 from eggfetch.compat.httpx._asgi import ASGITransport
 
-# Stream base classes (Phase 3)
+# Stream base classes
 from eggfetch.compat.httpx._stream import ByteStream, SyncByteStream, AsyncByteStream
 
 
-# Phase 2: Request / Response
+# Request / Response
 from eggfetch.compat.httpx._request import Request
 from eggfetch.compat.httpx._response import Response
 
@@ -457,22 +455,12 @@ def create_ssl_context(
 ):
     """Create an ``ssl.SSLContext`` matching HTTPX 0.28.1 behavior.
 
-    Returns a genuine Python ``ssl.SSLContext`` that can be inspected
-    and classified by eggfetch's compatibility translation layer.
-
-    When a context created by this helper is passed back as the
-    ``verify`` argument to ``Client`` or ``AsyncClient``, eggfetch
-    reconstructs an equivalent ``TlsConfig`` via the weak registry
-    metadata.
-
-    Parameters match HTTPX 0.28.1:
-    - ``verify=True``: default secure context (certifi CA bundle,
-      or ``SSL_CERT_FILE``/``SSL_CERT_DIR`` when ``trust_env=True``).
-    - ``verify=False``: disable certificate and hostname verification.
-    - ``verify=<str>``: **deprecated**; load CA from path.
-    - ``verify=<ssl.SSLContext>``: use the provided context directly.
-    - ``cert=<str>`` or ``cert=(cert, key)``: **deprecated**; load
-      client certificate chain.
+    Returns a real ``ssl.SSLContext``; passing it back as ``verify`` to
+    ``Client``/``AsyncClient`` reconstructs an equivalent ``TlsConfig`` via the
+    weak registry metadata. Parameters: ``verify=True`` uses certifi or
+    ``SSL_CERT_FILE``/``SSL_CERT_DIR`` when ``trust_env``; ``False`` disables
+    verification; a string path is deprecated; an ``SSLContext`` is passed
+    through. ``cert`` accepts a path or ``(cert, key)``.
     """
     import os
     import ssl as _ssl
@@ -507,13 +495,9 @@ def create_ssl_context(
         else:
             ctx = _ssl.create_default_context(cafile=verify)
     elif isinstance(verify, _ssl.SSLContext):
-        # Caller-supplied passthrough: we did not construct this
-        # context, so we have no cert/key path provenance.  The
-        # returned context is the caller-supplied object itself; the
-        # registry must treat it as an external context for
-        # translation purposes.  A construction fingerprint is still
-        # captured for stale-entry detection, but stored metadata
-        # carries no ``cert_path`` and no special ``verify`` kwarg.
+        # Caller-supplied passthrough: no cert/key provenance; the registry
+        # treats it as external (no ``cert_path``), capturing a fingerprint
+        # only for stale-entry detection.
         ctx = verify
     else:
         raise TypeError(

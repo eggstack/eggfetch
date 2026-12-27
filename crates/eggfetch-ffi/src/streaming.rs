@@ -77,17 +77,11 @@ pub struct StreamChunk {
 
 /// Send a request and return a streaming response handle.
 ///
-/// The response headers are available immediately. Body chunks are read
-/// via [`eggfetch_response_stream_next`].
-///
-/// On success, returns a streaming response handle.
-/// On failure, sets `*err_out` to a new error handle.
-///
+/// Headers are available immediately; read body chunks with
+/// [`eggfetch_response_stream_next`]. On failure sets `*err_out` and returns
+/// null.
 /// # Safety
-///
-/// - `client` must be a valid, non-freed handle.
-/// - `request` must be a valid, non-freed handle (consumed by this call).
-/// - `err_out` must be null or point to a `*mut ErrorHandle` slot.
+/// `client` must be valid; `request` is consumed; `err_out` may be null.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_client_send_streaming(
     client: *const ClientHandle,
@@ -137,10 +131,7 @@ pub unsafe extern "C" fn eggfetch_client_send_streaming(
             let state = Arc::new(StreamState::new(rx));
             let mut cancel_watch = state.subscribe();
 
-            // Fail closed first: a strict HTTP-version policy this build
-            // cannot honor is rejected with a named cause before any
-            // connection is attempted, instead of silently negotiating a
-            // different protocol.
+            // Strict policies this build cannot honor fail closed before connecting.
             if crate::handle::reject_missing_capability(client, err_out) {
                 return ptr::null_mut();
             }
@@ -207,18 +198,12 @@ pub unsafe extern "C" fn eggfetch_client_send_streaming(
 
 /// Free a streaming response handle.
 ///
-/// Cancels the stream and releases the caller's reference to the shared
-/// state. Because that state is `Arc`-shared with any in-flight `next`
-/// call, freeing the handle while another thread is parked in
-/// [`eggfetch_response_stream_next`] is safe: the parked call finishes
-/// against the surviving clone (observing the cancellation) and the
-/// state is released when it returns. Using the handle pointer itself
-/// after `free` remains forbidden, as with every eggfetch handle.
+/// Cancels the stream and releases this handle's `Arc` reference; a parked
+/// [`eggfetch_response_stream_next`] keeps the state alive and observes the
+/// cancellation when it returns. Using the pointer after free is forbidden.
 ///
 /// # Safety
-///
-/// `handle` must have been returned by [`eggfetch_client_send_streaming`] and not freed yet.
-/// Passing a null pointer is a no-op.
+/// `handle` must be valid or null; passing null is a no-op.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_response_stream_free(handle: *mut StreamingResponseHandle) {
     crate::ffi_guard!((), {
@@ -283,16 +268,11 @@ pub unsafe extern "C" fn eggfetch_response_stream_header_count(
 
 /// Get a response header by index.
 ///
-/// On success, sets `*name_out` and `*value_out` to newly allocated C strings.
-/// Caller must free both with [`crate::handle::eggfetch_string_free`].
-///
-/// Returns 0 on success, -1 on error (invalid index, null handle, or a
-/// name/value containing an interior null byte).
-///
+/// On success sets `*name_out` and `*value_out` to newly allocated C strings
+/// freed with [`crate::handle::eggfetch_string_free`]. Returns 0 on success,
+/// -1 on invalid index, null handle, or interior null byte.
 /// # Safety
-///
-/// - `handle` must be a valid, non-freed streaming response handle.
-/// - `name_out` and `value_out` must be valid pointers to `*mut c_char`.
+/// `handle` must be valid; `name_out` and `value_out` must be valid pointers.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_response_stream_header(
     handle: *const StreamingResponseHandle,
@@ -324,28 +304,11 @@ pub unsafe extern "C" fn eggfetch_response_stream_header(
 
 /// Read the next chunk from the streaming response.
 ///
-/// Blocks until a chunk is available. Returns null when the stream is
-/// exhausted or has been cancelled; query
-/// [`eggfetch_response_stream_error`] to distinguish cancellation,
-/// mid-stream failures, and allocation failures from a clean end-of-body.
-///
-/// While this call is parked it waits on both the chunk channel and the
-/// cancellation watch, so [`eggfetch_response_stream_cancel`] (or
-/// [`eggfetch_response_stream_free`]) wakes it immediately instead of
-/// waiting for the producer to deliver another chunk. A concurrent `next`
-/// call from another thread finds the empty receiver slot and returns
-/// null rather than interleaving with the parked reader.
-///
-/// A `blocking_send` failure (runtime creation failure, task panic/drop)
-/// is terminal: the receiver was moved into the parked future and cannot
-/// be restored, and the producer's sender is disconnected once the
-/// receiver is dropped. Later `next` calls return null with the recorded
-/// error available via [`eggfetch_response_stream_error`].
-///
-/// Caller must free the returned chunk with [`eggfetch_stream_chunk_free`].
-///
+/// Blocks until a chunk is available, the stream ends, or cancellation wakes
+/// it, returning null in those cases. Check
+/// [`eggfetch_response_stream_error`] for a recorded failure. Only one `next`
+/// call reads at a time; free chunks with [`eggfetch_stream_chunk_free`].
 /// # Safety
-///
 /// `handle` must be a valid, non-freed streaming response handle.
 #[no_mangle]
 #[allow(
@@ -380,10 +343,8 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                 return ptr::null_mut();
             };
             let Some(rx) = guard.take() else {
-                // A concurrent `next` is parked with the receiver: record a
-                // distinct error so hosts can distinguish contention from
-                // clean EOF via `eggfetch_response_stream_error` instead of
-                // freeing the handle on a misread null.
+                // Another `next` is parked; record contention so hosts can
+                // distinguish it from clean EOF.
                 drop(guard);
                 if let Ok(mut last) = state.last_error.lock() {
                     *last = Some("concurrent stream read in progress".to_owned());
@@ -411,10 +372,8 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                 }) {
                     Ok(outcome) => outcome,
                     Err(error) => {
-                        // Terminal: the receiver was moved into the future and
-                        // is dropped with it; the producer sender disconnects.
-                        // Record the cause so the host can distinguish this
-                        // from clean EOF via `eggfetch_response_stream_error`.
+                        // Terminal: record the cause so the host can distinguish
+                        // this from clean EOF via `eggfetch_response_stream_error`.
                         if let Ok(mut last) = state.last_error.lock() {
                             *last = Some(error.to_string());
                         }
@@ -442,10 +401,8 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
 
         match chunk {
             Some(Ok(data)) => {
-                // A chunk that raced with cancellation is still delivered
-                // first; cancellation is reported on the *next* call via the
-                // pre-existing watch check. Dropping `data` here would lose
-                // one body chunk and overload the error slot.
+                // Deliver a chunk that raced with cancellation now; the next call
+                // reports cancellation via the watch check.
                 let len = data.len();
                 let buf = if len > 0 {
                     let Ok(layout) = std::alloc::Layout::array::<u8>(len) else {
@@ -493,10 +450,8 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                     match state.rx.lock() {
                         Ok(mut guard) => *guard = Some(rx),
                         Err(_) => {
-                            // Poisoned lock: the stream cannot continue
-                            // after this chunk; record why so the host's
-                            // final null return is distinguishable from
-                            // clean EOF.
+                            // Poisoned lock: record why so the final null is not
+                            // mistaken for clean EOF.
                             if let Ok(mut last) = state.last_error.lock() {
                                 *last = Some("stream receiver mutex poisoned".to_owned());
                             }
@@ -521,15 +476,11 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
 
 /// Get the error that ended the stream early, if any.
 ///
-/// Returns null when the stream ended cleanly, has not been consumed to
-/// completion, or the handle is invalid. When a mid-stream failure
-/// occurred (network reset, decompression error, ...) or the stream was
-/// cancelled via [`eggfetch_response_stream_cancel`], returns a newly
-/// allocated C string describing it; caller must free with
+/// Returns null on a clean end, before completion, or for an invalid handle;
+/// otherwise a newly allocated C string the caller frees with
 /// [`crate::handle::eggfetch_string_free`].
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed streaming response handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_response_stream_error(
@@ -575,15 +526,11 @@ pub unsafe extern "C" fn eggfetch_stream_chunk_free(chunk: *mut StreamChunk) {
 
 /// Cancel an in-progress streaming response.
 ///
-/// Subsequent calls to [`eggfetch_response_stream_next`] will return null.
-/// The cancellation is published on a watch channel that a parked `next`
-/// selects on, so a blocked reader wakes immediately — even when the
-/// producer is itself parked waiting for an idle server to send more
-/// data. This call never aliases the handle mutably and may be called
-/// from any thread while `next` is blocked.
+/// Subsequent [`eggfetch_response_stream_next`] calls return null. A parked
+/// reader wakes immediately through the cancellation watch; may be called from
+/// any thread while `next` is blocked.
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed streaming response handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_response_stream_cancel(handle: *mut StreamingResponseHandle) {
@@ -591,11 +538,8 @@ pub unsafe extern "C" fn eggfetch_response_stream_cancel(handle: *mut StreamingR
         let Some(handle) = handle.as_ref() else {
             return;
         };
-        // Publishing the flag wakes a parked `next` through its watch
-        // receiver and makes the producer task stop forwarding chunks.
-        // `send_replace` (not `send`) so the flag is recorded even when
-        // every current receiver is gone — a later `next` must still
-        // observe the cancellation.
+        // Publish on the watch receiver to wake a parked `next`; `send_replace`
+        // records the flag even with no live receivers.
         handle.state.cancel_tx.send_replace(true);
     });
 }

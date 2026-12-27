@@ -13,52 +13,63 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import io
 import re
 import sys
+import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
 
-# Top-level paths/patterns allowed in wheels and sdists.
 WHEEL_ALLOWED_TOP_DIRS = {"eggfetch"}
 WHEEL_ALLOWED_TOP_FILES = {
     "METADATA", "WHEEL", "RECORD", "entry_points.txt",
 }
-WHEEL_ALLOWED_DIST_INFO = re.compile(r"^eggfetch[\w.-]*\.dist-info$")
-WHEEL_ALLOWED_STUBS = re.compile(r".*\.pyi$")
+WHEEL_ALLOWED_DIST_INFO = re.compile(r"^eggfetch-[A-Za-z0-9._+!-]+\.dist-info$")
+WHEEL_ALLOWED_DATA = re.compile(r"^eggfetch-[A-Za-z0-9._+!-]+\.data$")
+WHEEL_ALLOWED_LIBS = {"eggfetch.libs"}
+WHEEL_ALLOWED_LICENSE_FILES = {
+    "license", "license.txt", "license.md", "readme", "readme.md",
+    "readme.rst", "copying", "copying.txt",
+}
 
-# For sdists, allow a broader set of top-level entries.
-SDIST_ALLOWED_TOP_DIRS = {
-    "eggfetch", "src", "PKG-INFO", "SOURCES.txt", "pyproject.toml",
-    "setup.py", "setup.cfg", "LICENSE", "LICENSE.txt", "README",
-    "README.md", "README.rst", "MANIFEST.in", "tests", "test",
+SDIST_ALLOWED_ROOT_DIR = re.compile(r"^eggfetch(?:-[A-Za-z0-9._+!-]+)?$")
+SDIST_ALLOWED_ENTRIES = {
+    "PKG-INFO", "Cargo.lock", "Cargo.toml", "README", "README.md",
+    "README.rst", "LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING",
+    "COPYING.txt", "pyproject.toml", "setup.py", "setup.cfg", "MANIFEST.in",
+    "SOURCES.txt", "src", "crates", "python", "eggfetch", "tests", "test",
     "docs", "bench", "examples",
 }
 
-# Forbidden top-level directories (for wheels only).
 WHEEL_FORBIDDEN_DIRS = {"tests", "test", "corpus", "fuzz"}
+SDIST_FORBIDDEN_TOP_DIRS = {"corpus", "fuzz"}
 
-# Patterns in text files that suggest secrets or local paths.
-SECRET_PATTERNS = [
+LOCAL_PATH_PATTERNS = [
     re.compile(r"/home/"),
     re.compile(r"/Users/"),
-    re.compile(r"password\s*=\s*\S+", re.IGNORECASE),
-    re.compile(r"secret\s*=\s*\S+", re.IGNORECASE),
-    re.compile(r"token\s*=\s*\S+", re.IGNORECASE),
 ]
+CREDENTIAL_PATTERNS = [
+    re.compile(
+        r"\b(?:password|secret|token)\s*(?<![=<>!])=(?!=)\s*[\"'][^\"']+[\"']",
+        re.IGNORECASE,
+    ),
+]
+SECRET_PATTERNS = LOCAL_PATH_PATTERNS + CREDENTIAL_PATTERNS
 
-# Files that should be treated as text for secret scanning.
 TEXT_EXTENSIONS = {
     ".py", ".pyi", ".toml", ".cfg", ".txt", ".md", ".rst", ".json",
     ".yaml", ".yml", ".ini", ".sh", ".bat", ".cmd", ".ps1",
     ".c", ".h", ".rs", ".js", ".ts", ".html", ".css",
 }
 
-# Binary extensions to skip during secret scanning.
 BINARY_EXTENSIONS = {
     ".so", ".pyd", ".dll", ".dylib", ".bin", ".exe", ".whl",
     ".tar.gz", ".zip", ".bz2", ".xz", ".png", ".jpg", ".gif",
     ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot",
 }
+
+MAX_TEXT_BYTES = 1_048_576
 
 
 class ValidationError:
@@ -83,11 +94,12 @@ def _is_text_file(name: str) -> bool:
     for ext in TEXT_EXTENSIONS:
         if lower.endswith(ext):
             return True
-    # Files without extensions are checked if small.
     return "." not in Path(name).name
 
 
-def _read_text_entry(zf: zipfile.ZipFile, entry: str, max_bytes: int = 1_048_576) -> str | None:
+def _read_text_entry(
+    zf: zipfile.ZipFile, entry: str, max_bytes: int = MAX_TEXT_BYTES
+) -> str | None:
     """Read a zip entry as text, with a size cap to avoid memory issues."""
     try:
         info = zf.getinfo(entry)
@@ -110,6 +122,11 @@ def _top_level_parts(namelist: list[str]) -> set[str]:
         if first:
             parts.add(first)
     return parts
+
+
+def _is_test_path(name: str) -> bool:
+    parts = [part.lower() for part in name.split("/")]
+    return any(part in {"tests", "test", "testing"} for part in parts[:-1])
 
 
 def _check_wheel_forbidden_dirs(namelist: list[str]) -> list[ValidationError]:
@@ -151,13 +168,11 @@ def _check_wheel_unexpected_modules(namelist: list[str]) -> list[ValidationError
             continue
         if WHEEL_ALLOWED_DIST_INFO.match(part):
             continue
-        if WHEEL_ALLOWED_STUBS.match(part):
+        if WHEEL_ALLOWED_DATA.match(part):
             continue
-        # Allow version-stamped dist-info like eggfetch-0.1.0.dist-info
-        if re.match(r"^eggfetch[\w.-]*", part):
+        if part in WHEEL_ALLOWED_LIBS:
             continue
-        # Allow common license/readme files
-        if part.lower() in {"license", "license.txt", "license.md", "readme", "readme.md", "readme.rst", "copying", "copying.txt"}:
+        if part.lower() in WHEEL_ALLOWED_LICENSE_FILES:
             continue
         errors.append(ValidationError(
             "unexpected-top-level",
@@ -186,29 +201,34 @@ def _check_wheel_typing_surface(namelist: list[str]) -> list[ValidationError]:
     return errors
 
 
-def _check_wheel_version_match(namelist: list[str]) -> list[ValidationError]:
-    """Check version consistency between WHEEL metadata and __init__.py."""
-    errors: list[ValidationError] = []
-    # This is a best-effort check; many packages don't put __version__ in __init__.py.
-    return errors
-
-
-# Files/dirs to skip during secret scanning (machine-generated or legitimate auth code).
-SECRET_SCAN_EXCLUDE: set[str] = set()
-
-
 def _should_skip_secret_scan(name: str) -> bool:
-    """Return True if this file should be skipped during secret scanning."""
-    # Skip all SBOM files (machine-generated, contains build paths)
     if ".dist-info/sboms/" in name:
         return True
-    for excl in SECRET_SCAN_EXCLUDE:
-        if name.startswith(excl):
-            return True
     return False
 
 
-def _check_secrets(namelist: list[str], zf: zipfile.ZipFile) -> list[ValidationError]:
+def _is_allowed_credential_line(line: str) -> bool:
+    stripped = line.strip()
+    if stripped.startswith("self._password") or stripped.startswith("self._token"):
+        return True
+    checks = (
+        "password == ",
+        "token == ",
+        "password = entry",
+        "password = pwd",
+        "login, password =",
+        "password=password",
+        "password=urllib.parse.unquote(",
+        "token = tokens[",
+    )
+    if any(check in stripped for check in checks):
+        return True
+    if stripped.startswith("username, password ="):
+        return True
+    return "BasicAuth(" in stripped and "password=" in stripped
+
+
+def _check_secrets(namelist: list[str], read_text) -> list[ValidationError]:
     """Scan text files for secrets, passwords, and local paths."""
     errors: list[ValidationError] = []
     for name in namelist:
@@ -216,43 +236,35 @@ def _check_secrets(namelist: list[str], zf: zipfile.ZipFile) -> list[ValidationE
             continue
         if not _is_text_file(name):
             continue
-        content = _read_text_entry(zf, name)
+        content = read_text(name)
         if content is None:
             continue
+        in_tests = _is_test_path(name)
         for i, line in enumerate(content.splitlines(), 1):
-            for pat in SECRET_PATTERNS:
+            match = None
+            for pat in LOCAL_PATH_PATTERNS:
                 if pat.search(line):
-                    # Exclude false positives: password/token variable assignments
-                    # in auth code are legitimate, not leaked secrets.
-                    stripped = line.strip()
-                    if stripped.startswith("self._password") or stripped.startswith("self._token"):
-                        continue
-                    if "password == " in stripped or "token == " in stripped:
-                        continue
-                    if "password = entry" in stripped or "password = pwd" in stripped:
-                        continue
-                    if "login, password =" in stripped or "password=password" in stripped:
-                        continue
-                    if stripped.startswith("username, password ="):
-                        continue
-                    if "password=urllib.parse.unquote(" in stripped:
-                        continue
-                    if "BasicAuth(" in stripped and "password=" in stripped:
-                        continue
-                    if "token = tokens[" in stripped:
-                        continue
-                    snippet = line.strip()[:120]
-                    errors.append(ValidationError(
-                        "secret-or-path",
-                        f"Line {i}: {pat.pattern!r} matched: {snippet!r}",
-                        path=name,
-                    ))
-                    # One match per line is enough.
+                    match = pat
                     break
+            if match is None and not in_tests:
+                for pat in CREDENTIAL_PATTERNS:
+                    if pat.search(line) and not _is_allowed_credential_line(line):
+                        match = pat
+                        break
+            if match is None:
+                continue
+            snippet = line.strip()[:120]
+            errors.append(ValidationError(
+                "secret-or-path",
+                f"Line {i}: {match.pattern!r} matched: {snippet!r}",
+                path=name,
+            ))
     return errors
 
 
-def _check_init_version(wheel_version: str | None, namelist: list[str], zf: zipfile.ZipFile) -> list[ValidationError]:
+def _check_init_version(
+    wheel_version: str | None, namelist: list[str], zf: zipfile.ZipFile
+) -> list[ValidationError]:
     """If __init__.py defines __version__, compare against WHEEL version."""
     errors: list[ValidationError] = []
     if wheel_version is None:
@@ -275,7 +287,9 @@ def _check_init_version(wheel_version: str | None, namelist: list[str], zf: zipf
     return errors
 
 
-def _extract_wheel_version(namelist: list[str], zf: zipfile.ZipFile) -> str | None:
+def _extract_wheel_version(
+    namelist: list[str], zf: zipfile.ZipFile
+) -> str | None:
     """Extract version from WHEEL metadata."""
     for name in namelist:
         if name.endswith(".dist-info/METADATA") or name.endswith(".dist-info/WHEEL"):
@@ -298,7 +312,9 @@ def validate_wheel(path: Path) -> list[ValidationError]:
             errors.extend(_check_wheel_unexpected_modules(namelist))
             errors.extend(_check_wheel_init_py(namelist))
             errors.extend(_check_wheel_typing_surface(namelist))
-            errors.extend(_check_secrets(namelist, zf))
+            errors.extend(
+                _check_secrets(namelist, lambda name: _read_text_entry(zf, name))
+            )
 
             version = _extract_wheel_version(namelist, zf)
             errors.extend(_check_init_version(version, namelist, zf))
@@ -306,6 +322,51 @@ def validate_wheel(path: Path) -> list[ValidationError]:
         errors.append(ValidationError("invalid-zip", f"File is not a valid zip: {path}"))
     except OSError as exc:
         errors.append(ValidationError("io-error", f"Cannot read file: {exc}"))
+    return errors
+
+
+def _validate_sdist_entries(names: list[str], read_text) -> list[ValidationError]:
+    """Validate top-level layout, forbidden dirs, and secrets in an sdist."""
+    errors: list[ValidationError] = []
+    cleaned = [name for name in names if name]
+    top = _top_level_parts(cleaned)
+    if len(top) == 1:
+        only = next(iter(top))
+        if SDIST_ALLOWED_ROOT_DIR.fullmatch(only):
+            prefix = only + "/"
+            child_parts: set[str] = set()
+            for name in cleaned:
+                if not name.startswith(prefix):
+                    continue
+                rest = name[len(prefix):]
+                if rest:
+                    child_parts.add(rest.split("/")[0])
+            for part in sorted(child_parts):
+                if part in SDIST_FORBIDDEN_TOP_DIRS:
+                    errors.append(ValidationError(
+                        "forbidden-top-level",
+                        f"Sdist contains forbidden top-level directory '{part}/'",
+                    ))
+                elif part not in SDIST_ALLOWED_ENTRIES:
+                    errors.append(ValidationError(
+                        "unexpected-sdist-top-level",
+                        f"Sdist contains unexpected top-level entry '{part}'",
+                    ))
+            errors.extend(_check_secrets(cleaned, read_text))
+            return errors
+
+    for part in sorted(top):
+        if part in SDIST_FORBIDDEN_TOP_DIRS:
+            errors.append(ValidationError(
+                "forbidden-top-level",
+                f"Sdist contains forbidden top-level directory '{part}/'",
+            ))
+        elif part not in SDIST_ALLOWED_ENTRIES:
+            errors.append(ValidationError(
+                "unexpected-sdist-top-level",
+                f"Sdist contains unexpected top-level entry '{part}'",
+            ))
+    errors.extend(_check_secrets(cleaned, read_text))
     return errors
 
 
@@ -327,8 +388,11 @@ def _validate_sdist_zip(path: Path) -> list[ValidationError]:
     try:
         with zipfile.ZipFile(path, "r") as zf:
             namelist = zf.namelist()
-            top = _top_level_parts(namelist)
-            errors.extend(_check_secrets(namelist, zf))
+            errors.extend(
+                _validate_sdist_entries(
+                    namelist, lambda name: _read_text_entry(zf, name)
+                )
+            )
     except zipfile.BadZipFile:
         errors.append(ValidationError("invalid-zip", f"File is not a valid zip: {path}"))
     except OSError as exc:
@@ -340,20 +404,24 @@ def _validate_sdist_tarball(path: Path) -> list[ValidationError]:
     """Validate an sdist .tar.gz or .tgz file."""
     errors: list[ValidationError] = []
     try:
-        import tarfile
         with tarfile.open(path, "r:gz") as tf:
-            names = tf.getnames()
-            top = _top_level_parts(names)
-            # Check for forbidden top-level dirs in sdists
-            for forbidden in WHEEL_FORBIDDEN_DIRS:
-                if forbidden in top:
-                    # For sdists, tests/ at top level is often acceptable;
-                    # only reject corpus/ and fuzz/.
-                    if forbidden in {"corpus", "fuzz"}:
-                        errors.append(ValidationError(
-                            "forbidden-top-level",
-                            f"Sdist contains forbidden top-level directory '{forbidden}/'",
-                        ))
+            members = tf.getmembers()
+            names = [member.name for member in members]
+            files = {member.name: member for member in members if member.isfile()}
+
+            def read_text(name: str) -> str | None:
+                member = files.get(name)
+                if member is None or member.size > MAX_TEXT_BYTES:
+                    return None
+                handle = tf.extractfile(member)
+                if handle is None:
+                    return None
+                try:
+                    return handle.read().decode("utf-8", errors="replace")
+                except (OSError, tarfile.TarError):
+                    return None
+
+            errors.extend(_validate_sdist_entries(names, read_text))
     except tarfile.TarError as exc:
         errors.append(ValidationError("invalid-tar", f"File is not a valid tar archive: {exc}"))
     except OSError as exc:
@@ -361,7 +429,134 @@ def _validate_sdist_tarball(path: Path) -> list[ValidationError]:
     return errors
 
 
+def _write_zip(path: Path, entries: dict[str, str]) -> None:
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+
+
+def _write_tar(path: Path, entries: dict[str, str]) -> None:
+    with tarfile.open(path, "w:gz") as tf:
+        for name, data in entries.items():
+            payload = data.encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+
+
+def self_test() -> int:
+    failures: list[str] = []
+
+    def expect(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+
+    wheel_entries = {
+        "eggfetch/__init__.py": "__version__ = '1.0'\n",
+        "eggfetch/__init__.pyi": "",
+        "eggfetch/_native.pyi": "",
+        "eggfetch/py.typed": "",
+        "eggfetch-1.0.dist-info/METADATA": (
+            "Metadata-Version: 2.1\nName: eggfetch\nVersion: 1.0\n"
+        ),
+        "eggfetch-1.0.dist-info/WHEEL": "Wheel-Version: 1.0\n",
+        "eggfetch-1.0.dist-info/RECORD": "",
+    }
+    sdist_entries = {
+        "eggfetch-1.0/PKG-INFO": (
+            "Metadata-Version: 2.1\nName: eggfetch\nVersion: 1.0\n"
+        ),
+        "eggfetch-1.0/pyproject.toml": "[project]\nname = 'eggfetch'\n",
+        "eggfetch-1.0/crates/eggfetch-core/src/lib.rs": "pub fn ok() {}\n",
+        "eggfetch-1.0/python/eggfetch/__init__.py": "",
+        "eggfetch-1.0/crates/eggfetch-core/tests/fixture.rs": (
+            'let password = "fake-test-value";\n'
+        ),
+    }
+
+    with tempfile.TemporaryDirectory(prefix="eggfetch-package-content-") as tmp:
+        root = Path(tmp)
+        good_wheel = root / "eggfetch-1.0-py3-none-any.whl"
+        _write_zip(good_wheel, wheel_entries)
+        expect(not validate_wheel(good_wheel), "valid wheel rejected")
+
+        bad_wheel_entries = dict(wheel_entries)
+        bad_wheel_entries.update({
+            "eggfetch_evil/__init__.py": "",
+            "eggfetch_evil.pyi": "",
+            "eggfetch-1.0.dist-info.bak/METADATA": "",
+            "tests/test_x.py": "",
+        })
+        bad_wheel = root / "bad.whl"
+        _write_zip(bad_wheel, bad_wheel_entries)
+        messages = [str(err) for err in validate_wheel(bad_wheel)]
+        for part in ("eggfetch_evil", "eggfetch_evil.pyi", "eggfetch-1.0.dist-info.bak"):
+            expect(
+                any(part in message for message in messages),
+                f"wheel accepted unexpected top-level entry {part!r}: {messages}",
+            )
+        expect(
+            any("forbidden-top-level" in message for message in messages),
+            f"wheel accepted tests/ directory: {messages}",
+        )
+
+        leak_entries = dict(wheel_entries)
+        leak_entries["eggfetch/leak.py"] = 'password = "hunter2"\n'
+        leak_wheel = root / "leak.whl"
+        _write_zip(leak_wheel, leak_entries)
+        messages = [str(err) for err in validate_wheel(leak_wheel)]
+        expect(
+            any("secret-or-path" in message for message in messages),
+            f"wheel credential not detected: {messages}",
+        )
+
+        good_tar = root / "eggfetch-1.0.tar.gz"
+        _write_tar(good_tar, sdist_entries)
+        expect(not validate_sdist(good_tar), "valid tar sdist rejected")
+
+        good_zip = root / "eggfetch-1.0.zip"
+        _write_zip(good_zip, sdist_entries)
+        expect(not validate_sdist(good_zip), "valid zip sdist rejected")
+
+        bad_entries = dict(sdist_entries)
+        bad_entries["eggfetch-1.0/evil/secret.py"] = "x = 1\n"
+        bad_entries["eggfetch-1.0/crates/eggfetch-core/src/lib.rs"] = (
+            'pub const P: &str = "/home/runner/secret";\n'
+        )
+        bad_tar = root / "bad.tar.gz"
+        _write_tar(bad_tar, bad_entries)
+        messages = [str(err) for err in validate_sdist(bad_tar)]
+        expect(
+            any("unexpected-sdist-top-level" in message for message in messages),
+            f"tar sdist accepted unexpected entry: {messages}",
+        )
+        expect(
+            any("secret-or-path" in message for message in messages),
+            f"tar sdist local path not detected: {messages}",
+        )
+
+        zip_secret = dict(sdist_entries)
+        zip_secret["eggfetch-1.0/python/eggfetch/leak.py"] = 'password = "hunter2"\n'
+        bad_zip = root / "bad.zip"
+        _write_zip(bad_zip, zip_secret)
+        messages = [str(err) for err in validate_sdist(bad_zip)]
+        expect(
+            any("secret-or-path" in message for message in messages),
+            f"zip sdist credential not detected: {messages}",
+        )
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1
+    print("Package content validator self-test passed")
+    return 0
+
+
 def main() -> None:
+    if len(sys.argv) == 2 and sys.argv[1] == "--self-test":
+        sys.exit(self_test())
+
     parser = argparse.ArgumentParser(
         description="Validate built wheel/sdist packages for forbidden content",
     )

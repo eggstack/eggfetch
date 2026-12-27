@@ -6,7 +6,6 @@ from eggfetch.compat.httpx import Client, Timeout, Limits, Proxy, codes, URL
 from eggfetch.compat.httpx._status_codes import _StatusCodeGroup
 
 
-# ── Timeout ─────────────────────────────────────────────────────────────
 
 class TestTimeoutConstruction:
     def test_scalar_constructor(self):
@@ -147,7 +146,6 @@ class TestTimeoutCopy:
         assert c == t
 
 
-# ── Limits ──────────────────────────────────────────────────────────────
 
 class TestLimitsConstruction:
     def test_defaults(self):
@@ -182,7 +180,6 @@ class TestLimitsRepr:
         assert "100" in r
 
 
-# ── Proxy ───────────────────────────────────────────────────────────────
 
 class TestProxyConstruction:
     def test_from_string(self):
@@ -252,7 +249,6 @@ class TestProxyRepr:
         assert "auth=***" in r
 
 
-# ── Status codes ────────────────────────────────────────────────────────
 
 class TestStatusCodes:
     def test_ok(self):

@@ -41,8 +41,6 @@ pub(super) fn parse_httpx_ip_entry(entry: &str) -> Result<Option<NoProxyRule>> {
     Ok(None)
 }
 
-// The native and HTTPX parsers intentionally share only these low-level
-// mechanics; their entry classification remains explicit in parse_entry.
 pub(super) fn parse_rules(s: &str, exact_localhost: bool) -> Result<Vec<NoProxyRule>> {
     let mut rules = Vec::new();
     for entry in s.split(',') {
@@ -138,11 +136,7 @@ fn parse_entry(entry: &str, exact_localhost: bool) -> Result<NoProxyRule> {
         }
     }
 
-    // host:port. HTTPX builds an `all://*host:port` URL pattern for a
-    // non-scheme-qualified entry, so the host keeps bare-domain and
-    // subdomain matching while the port remains an explicit match. In
-    // particular, an entry such as `example.com:80` does not match an
-    // HTTP URL whose normalized port is omitted.
+    // HTTPX requires an explicit port for non-scheme-qualified host:port rules.
     if let Some(colon_pos) = entry.rfind(':') {
         let host = &entry[..colon_pos];
         let port_str = &entry[colon_pos + 1..];

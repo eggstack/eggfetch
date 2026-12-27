@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import http.server
 import json
+import platform
 import re
 import subprocess
 import sys
@@ -155,32 +156,336 @@ def _interpreter_tags() -> tuple[str, str]:
     return py_tag, py_tag
 
 
+def parse_wheel_filename(name: str) -> dict | None:
+    match = WHEEL_TAG_RE.match(name)
+    return match.groupdict() if match else None
+
+
+def _normalize_distribution(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _gil_enabled() -> bool:
+    return sysconfig.get_config_var("Py_GIL_DISABLED") != 1
+
+
+def _single_platform_tag(part: str) -> str | None:
+    if part == "any":
+        return "any"
+    manylinux = re.fullmatch(
+        r"manylinux(?:(?:_\d+_\d+)|(?:1|2010|2014))?_(x86_64|aarch64)", part
+    )
+    if manylinux:
+        return f"linux_{manylinux.group(1)}"
+    if part in ("linux_x86_64", "linux_aarch64"):
+        return part
+    macos = re.fullmatch(r"macosx_\d+(?:_\d+)?_(arm64|x86_64)", part)
+    if macos:
+        return f"macosx_{macos.group(1)}"
+    if part == "win_amd64":
+        return "win_amd64"
+    return None
+
+
+def _current_platform_keys() -> set[str]:
+    system = platform.system()
+    machine = platform.machine().lower()
+    if system == "Linux":
+        if machine == "x86_64":
+            return {"linux_x86_64"}
+        if machine in ("aarch64", "arm64"):
+            return {"linux_aarch64"}
+    elif system == "Darwin":
+        if machine == "arm64":
+            return {"macosx_arm64"}
+        if machine == "x86_64":
+            return {"macosx_x86_64"}
+    elif system == "Windows":
+        if machine in ("amd64", "x86_64"):
+            return {"win_amd64"}
+    return set()
+
+
+def _platform_compatible(platform_tag: str, current_keys: set[str]) -> bool:
+    parts = platform_tag.split(".")
+    keys: set[str] = set()
+    for part in parts:
+        value = _single_platform_tag(part)
+        if value is None:
+            return False
+        keys.add(value)
+    if keys == {"any"}:
+        return True
+    concrete = keys - {"any"}
+    return bool(concrete) and concrete <= current_keys
+
+
+def _pair_compatible(
+    py_part: str,
+    abi_part: str,
+    expected_py: str,
+    expected_abi: str,
+    gil_enabled: bool,
+) -> bool:
+    if py_part == expected_py and abi_part == expected_abi:
+        return True
+    major, minor = sys.version_info[:2]
+    if abi_part == "none" and py_part in {
+        f"py{major}",
+        f"py{major}{minor}",
+        expected_py,
+    }:
+        return True
+    if abi_part == "abi3" and gil_enabled:
+        match = re.fullmatch(r"cp(\d)(\d+)", py_part)
+        if match and int(match.group(1)) == major and int(match.group(2)) <= minor:
+            return True
+        if py_part == f"cp{major}":
+            return True
+    return False
+
+
+def _tags_compatible(
+    py_tag: str,
+    abi_tag: str,
+    expected_py: str,
+    expected_abi: str,
+    gil_enabled: bool,
+) -> bool:
+    py_parts = py_tag.split(".")
+    abi_parts = abi_tag.split(".")
+    for py_part in py_parts:
+        if not any(
+            _pair_compatible(py_part, abi_part, expected_py, expected_abi, gil_enabled)
+            for abi_part in abi_parts
+        ):
+            return False
+    for abi_part in abi_parts:
+        if not any(
+            _pair_compatible(py_part, abi_part, expected_py, expected_abi, gil_enabled)
+            for py_part in py_parts
+        ):
+            return False
+    return True
+
+
+def _wheel_matches(
+    info: dict,
+    expected_py: str,
+    expected_abi: str,
+    gil_enabled: bool,
+    platform_keys: set[str],
+) -> bool:
+    if _normalize_distribution(info["name"]) != "eggfetch":
+        return False
+    if not _tags_compatible(
+        info["py"], info["abi"], expected_py, expected_abi, gil_enabled
+    ):
+        return False
+    return _platform_compatible(info["platform"], platform_keys)
+
+
 def _resolve_wheel(wheel_dir: Path) -> Path:
-    """Resolve exactly one compatible wheel from a directory."""
+    """Resolve exactly one compatible eggfetch wheel from a directory."""
+    if not wheel_dir.is_dir():
+        raise SystemExit(f"wheel directory not found: {wheel_dir}")
     wheels = sorted(wheel_dir.glob("*.whl"))
     if not wheels:
         raise SystemExit(f"no wheels found in {wheel_dir}")
 
     py_tag, abi_tag = _interpreter_tags()
+    gil_enabled = _gil_enabled()
+    platform_keys = _current_platform_keys()
     matched = []
     for wheel in wheels:
-        m = WHEEL_TAG_RE.match(wheel.name)
-        if m and m.group("py") == py_tag and m.group("abi") == abi_tag:
+        match = WHEEL_TAG_RE.match(wheel.name)
+        if not match:
+            continue
+        info = match.groupdict()
+        if _wheel_matches(info, py_tag, abi_tag, gil_enabled, platform_keys):
             matched.append(wheel)
     if not matched:
-        matched = [w for w in wheels if "abi3" in w.name or "py3-none-any" in w.name]
-    if not matched:
         raise SystemExit(
-            f"no wheel matching Python {cp_tag} in {wheel_dir}: {wheels}"
+            f"no wheel matching distribution 'eggfetch' and Python "
+            f"{py_tag}/{abi_tag} on {sorted(platform_keys)} in {wheel_dir}: "
+            f"{[w.name for w in wheels]}"
         )
     if len(matched) > 1:
         raise SystemExit(
-            f"ambiguous: {len(matched)} wheels match Python {cp_tag} in {wheel_dir}: {matched}"
+            f"ambiguous: {len(matched)} wheels match Python "
+            f"{py_tag}/{abi_tag} on {sorted(platform_keys)} in {wheel_dir}: "
+            f"{[w.name for w in matched]}"
         )
     return matched[0]
 
 
+def self_test() -> int:
+    failures: list[str] = []
+
+    def expect(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+
+    def matches(
+        name: str,
+        expected_py: str,
+        expected_abi: str,
+        gil: bool,
+        platform_keys: set[str],
+    ) -> bool:
+        info = parse_wheel_filename(name)
+        if info is None:
+            return False
+        return _wheel_matches(info, expected_py, expected_abi, gil, platform_keys)
+
+    linux = {"linux_x86_64"}
+    expect(
+        matches(
+            "eggfetch-1.0-cp314-cp314-manylinux2014_x86_64.whl",
+            "cp314",
+            "cp314",
+            True,
+            linux,
+        ),
+        "exact GIL wheel should match",
+    )
+    expect(
+        matches(
+            "eggfetch-1.0-cp314-cp314t-manylinux2014_x86_64.whl",
+            "cp314",
+            "cp314t",
+            False,
+            linux,
+        ),
+        "exact free-threaded wheel should match",
+    )
+    expect(
+        matches("eggfetch-1.0-py3-none-any.whl", "cp314", "cp314t", False, linux),
+        "pure-Python wheel should match any interpreter",
+    )
+    expect(
+        matches(
+            "eggfetch-1.0-cp312-abi3-manylinux2014_x86_64.whl",
+            "cp314",
+            "cp314",
+            True,
+            linux,
+        ),
+        "abi3 wheel should match newer CPython",
+    )
+    expect(
+        not matches(
+            "eggfetch-1.0-cp314-cp314-manylinux2014_x86_64.whl",
+            "cp314",
+            "cp314t",
+            False,
+            linux,
+        ),
+        "GIL wheel should not match free-threaded interpreter",
+    )
+    expect(
+        not matches(
+            "eggfetch-1.0-cp314-cp314t-manylinux2014_x86_64.whl",
+            "cp314",
+            "cp314",
+            True,
+            linux,
+        ),
+        "free-threaded wheel should not match GIL interpreter",
+    )
+    expect(
+        not matches(
+            "eggfetch-1.0-cp313-cp313-manylinux2014_x86_64.whl",
+            "cp314",
+            "cp314",
+            True,
+            linux,
+        ),
+        "wrong Python version should be rejected",
+    )
+    expect(
+        not matches(
+            "eggfetch-1.0-cp314-cp314-macosx_11_0_arm64.whl",
+            "cp314",
+            "cp314",
+            True,
+            linux,
+        ),
+        "wrong platform should be rejected",
+    )
+    expect(
+        not matches(
+            "eggfetch-1.0-cp314-cp314-manylinux2014_x86_64.macosx_11_0_arm64.whl",
+            "cp314",
+            "cp314",
+            True,
+            linux,
+        ),
+        "conflicting compound platforms should be rejected",
+    )
+    expect(
+        not matches(
+            "other-1.0-cp314-cp314-manylinux2014_x86_64.whl",
+            "cp314",
+            "cp314",
+            True,
+            linux,
+        ),
+        "non-eggfetch distribution should be rejected",
+    )
+    expect(
+        not matches(
+            "eggfetch-1.0-cp312-abi3-manylinux2014_x86_64.whl",
+            "cp314",
+            "cp314t",
+            False,
+            linux,
+        ),
+        "abi3 wheel should not match free-threaded interpreter",
+    )
+    expect(parse_wheel_filename("not-a-wheel.whl") is None, "malformed filename parsed")
+
+    py_tag, _ = _interpreter_tags()
+    with tempfile.TemporaryDirectory(prefix="eggfetch-wheel-select-") as tmp:
+        directory = Path(tmp)
+        try:
+            _resolve_wheel(directory)
+            failures.append("empty wheel directory accepted")
+        except SystemExit:
+            pass
+        (directory / "other-1.0-py3-none-any.whl").touch()
+        try:
+            _resolve_wheel(directory)
+            failures.append("wrong-distribution wheel accepted")
+        except SystemExit as exc:
+            if py_tag not in str(exc):
+                failures.append(f"resolution error lacks interpreter tags: {exc}")
+        (directory / "eggfetch-1.0-py3-none-any.whl").touch()
+        selected = _resolve_wheel(directory)
+        expect(
+            selected.name == "eggfetch-1.0-py3-none-any.whl",
+            f"wrong wheel selected: {selected.name}",
+        )
+        (directory / "eggfetch-1.1-py3-none-any.whl").touch()
+        try:
+            _resolve_wheel(directory)
+            failures.append("ambiguous wheel directory accepted")
+        except SystemExit as exc:
+            if "ambiguous" not in str(exc):
+                failures.append(f"ambiguity error unclear: {exc}")
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1
+    print("Wheel smoke selector self-test passed")
+    return 0
+
+
 def main() -> None:
+    if len(sys.argv) == 2 and sys.argv[1] == "--self-test":
+        raise SystemExit(self_test())
+
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--wheel", type=Path, help="Exact path to a wheel file")
@@ -192,6 +497,19 @@ def main() -> None:
             raise SystemExit(f"wheel not found: {args.wheel}")
         if not args.wheel.name.endswith(".whl"):
             raise SystemExit(f"not a .whl file: {args.wheel}")
+        info = parse_wheel_filename(args.wheel.name)
+        if info is None:
+            raise SystemExit(f"could not parse wheel filename: {args.wheel.name}")
+        if _normalize_distribution(info["name"]) != "eggfetch":
+            raise SystemExit(f"not an eggfetch wheel: {args.wheel.name}")
+        py_tag, abi_tag = _interpreter_tags()
+        if not _wheel_matches(
+            info, py_tag, abi_tag, _gil_enabled(), _current_platform_keys()
+        ):
+            raise SystemExit(
+                f"wheel {args.wheel.name} is not compatible with Python "
+                f"{py_tag}/{abi_tag} on {sorted(_current_platform_keys())}"
+            )
         wheel = args.wheel
     else:
         wheel = _resolve_wheel(args.wheel_dir)

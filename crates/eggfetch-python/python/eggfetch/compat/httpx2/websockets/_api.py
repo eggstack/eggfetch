@@ -185,24 +185,10 @@ class WebSocketSession:
             self._background_keepalive_ping_task.join()
 
     def ping(self, payload: bytes = b"") -> threading.Event:
-        """
-        Send a Ping message.
+        """Send a Ping and return an event that waits for the matching Pong.
 
-        Args:
-            payload:
-                Payload to attach to the Ping event.
-                Internally, it's used to track this specific event.
-                If left empty, a random one will be generated.
-
-        Returns:
-            An event that can be used to wait for the corresponding Pong response.
-
-        Examples:
-            Send a Ping and wait for the Pong
-
-                pong_callback = ws.ping()
-                # Will block until the corresponding Pong is received.
-                pong_callback.wait()
+        An empty payload generates a random ping ID; a non-empty payload is
+        attached to the Ping event to track it.
         """
         ping_id, callback = self._ping_manager.create(payload)
         event = wsproto.events.Ping(ping_id)
@@ -210,26 +196,10 @@ class WebSocketSession:
         return callback
 
     def send(self, event: wsproto.events.Event) -> None:
-        """
-        Send an Event message.
+        """Send a raw wsproto event.
 
-        Mainly useful to send events that are not supported by the library.
-        Most of the time, [ping()][httpx_ws.WebSocketSession.ping],
-        [send_text()][httpx_ws.WebSocketSession.send_text],
-        [send_bytes()][httpx_ws.WebSocketSession.send_bytes]
-        and [send_json()][httpx_ws.WebSocketSession.send_json] are preferred.
-
-        Args:
-            event: The event to send.
-
-        Raises:
-            WebSocketNetworkError: A network error occured.
-
-        Examples:
-            Send an event.
-
-                event = wsproto.events.Message(b"Hello!")
-                ws.send(event)
+        Prefer ``send_text``/``send_bytes``/``send_json`` for ordinary messages.
+        Raises ``WebSocketNetworkError`` on transport failure.
         """
         import httpcore2
 
@@ -244,59 +214,20 @@ class WebSocketSession:
             raise WebSocketNetworkError() from e
 
     def send_text(self, data: str) -> None:
-        """
-        Send a text message.
-
-        Args:
-            data: The text to send.
-
-        Raises:
-            WebSocketNetworkError: A network error occured.
-
-        Examples:
-            Send a text message.
-
-                ws.send_text("Hello!")
-        """
+        """Send a text message. Raises ``WebSocketNetworkError`` on transport failure."""
         event = wsproto.events.TextMessage(data=data)
         self.send(event)
 
     def send_bytes(self, data: bytes) -> None:
-        """
-        Send a bytes message.
-
-        Args:
-            data: The data to send.
-
-        Raises:
-            WebSocketNetworkError: A network error occured.
-
-        Examples:
-            Send a bytes message.
-
-                ws.send_bytes(b"Hello!")
-        """
+        """Send a bytes message. Raises ``WebSocketNetworkError`` on transport failure."""
         event = wsproto.events.BytesMessage(data=data)
         self.send(event)
 
     def send_json(self, data: typing.Any, mode: JSONMode = "text") -> None:
-        """
-        Send JSON data.
+        """Send JSON-serialized data as a text or binary message.
 
-        Args:
-            data:
-                The data to send. Must be serializable by [json.dumps][json.dumps].
-            mode:
-                The sending mode. Should either be `'text'` or `'bytes'`.
-
-        Raises:
-            WebSocketNetworkError: A network error occured.
-
-        Examples:
-            Send JSON data.
-
-                data = {"message": "Hello!"}
-                ws.send_json(data)
+        ``mode`` must be ``"text"`` or ``"binary"``. Raises
+        ``WebSocketNetworkError`` on transport failure.
         """
         assert mode in ["text", "binary"]
         serialized_data = json.dumps(data)
@@ -306,43 +237,10 @@ class WebSocketSession:
             self.send_bytes(serialized_data.encode("utf-8"))
 
     def receive(self, timeout: float | None = None) -> wsproto.events.Event:
-        """
-        Receive an event from the server.
+        """Receive a raw wsproto event from the server.
 
-        Mainly useful to receive raw [wsproto.events.Event][wsproto.events.Event].
-        Most of the time, [receive_text()][httpx_ws.WebSocketSession.receive_text],
-        [receive_bytes()][httpx_ws.WebSocketSession.receive_bytes],
-        and [receive_json()][httpx_ws.WebSocketSession.receive_json] are preferred.
-
-        Args:
-            timeout:
-                Number of seconds to wait for an event.
-                If `None`, will block until an event is available.
-
-        Returns:
-            A raw [wsproto.events.Event][wsproto.events.Event].
-
-        Raises:
-            TimeoutError: No event was received before the timeout delay.
-            WebSocketDisconnect: The server closed the websocket.
-            WebSocketNetworkError: A network error occured.
-
-        Examples:
-            Wait for an event until one is available.
-
-                try:
-                    event = ws.receive()
-                except WebSocketDisconnect:
-                    print("Connection closed")
-
-            Wait for an event for 2 seconds.
-
-                try:
-                    event = ws.receive(timeout=2.)
-                except TimeoutError:
-                    print("No event received.")
-                except WebSocketDisconnect:
-                    print("Connection closed")
+        Waits up to ``timeout`` seconds (``None`` blocks forever). Raises
+        ``TimeoutError``, ``WebSocketDisconnect``, or ``WebSocketNetworkError``.
         """
         try:
             event = self._events.get(block=True, timeout=timeout)
@@ -355,39 +253,10 @@ class WebSocketSession:
         return event
 
     def receive_text(self, timeout: float | None = None) -> str:
-        """
-        Receive text from the server.
+        """Receive a text message, waiting up to ``timeout`` seconds.
 
-        Args:
-            timeout:
-                Number of seconds to wait for an event.
-                If `None`, will block until an event is available.
-
-        Returns:
-            Text data.
-
-        Raises:
-            TimeoutError: No event was received before the timeout delay.
-            WebSocketDisconnect: The server closed the websocket.
-            WebSocketNetworkError: A network error occured.
-            WebSocketInvalidTypeReceived: The received event was not a text message.
-
-        Examples:
-            Wait for text until available.
-
-                try:
-                    text = ws.receive_text()
-                except WebSocketDisconnect:
-                    print("Connection closed")
-
-            Wait for text for 2 seconds.
-
-                try:
-                    event = ws.receive_text(timeout=2.)
-                except TimeoutError:
-                    print("No text received.")
-                except WebSocketDisconnect:
-                    print("Connection closed")
+        Raises ``TimeoutError``, ``WebSocketDisconnect``,
+        ``WebSocketNetworkError``, or ``WebSocketInvalidTypeReceived``.
         """
         event = self.receive(timeout)
         if isinstance(event, wsproto.events.TextMessage):
@@ -395,39 +264,10 @@ class WebSocketSession:
         raise WebSocketInvalidTypeReceived(event)
 
     def receive_bytes(self, timeout: float | None = None) -> bytes:
-        """
-        Receive bytes from the server.
+        """Receive a bytes message, waiting up to ``timeout`` seconds.
 
-        Args:
-            timeout:
-                Number of seconds to wait for an event.
-                If `None`, will block until an event is available.
-
-        Returns:
-            Bytes data.
-
-        Raises:
-            TimeoutError: No event was received before the timeout delay.
-            WebSocketDisconnect: The server closed the websocket.
-            WebSocketNetworkError: A network error occured.
-            WebSocketInvalidTypeReceived: The received event was not a bytes message.
-
-        Examples:
-            Wait for bytes until available.
-
-                try:
-                    data = ws.receive_bytes()
-                except WebSocketDisconnect:
-                    print("Connection closed")
-
-            Wait for bytes for 2 seconds.
-
-                try:
-                    data = ws.receive_bytes(timeout=2.)
-                except TimeoutError:
-                    print("No data received.")
-                except WebSocketDisconnect:
-                    print("Connection closed")
+        Raises ``TimeoutError``, ``WebSocketDisconnect``,
+        ``WebSocketNetworkError``, or ``WebSocketInvalidTypeReceived``.
         """
         event = self.receive(timeout)
         if isinstance(event, wsproto.events.BytesMessage):
@@ -435,44 +275,10 @@ class WebSocketSession:
         raise WebSocketInvalidTypeReceived(event)
 
     def receive_json(self, timeout: float | None = None, mode: JSONMode = "text") -> typing.Any:
-        """
-        Receive JSON data from the server.
+        """Receive and parse a JSON message in ``"text"`` or ``"binary"`` mode.
 
-        The received data should be parseable by [json.loads][json.loads].
-
-        Args:
-            timeout:
-                Number of seconds to wait for an event.
-                If `None`, will block until an event is available.
-            mode:
-                Receive mode. Should either be `'text'` or `'bytes'`.
-
-        Returns:
-            Parsed JSON data.
-
-        Raises:
-            TimeoutError: No event was received before the timeout delay.
-            WebSocketDisconnect: The server closed the websocket.
-            WebSocketNetworkError: A network error occured.
-            WebSocketInvalidTypeReceived: The received event
-                didn't correspond to the specified mode.
-
-        Examples:
-            Wait for data until available.
-
-                try:
-                    data = ws.receive_json()
-                except WebSocketDisconnect:
-                    print("Connection closed")
-
-            Wait for data for 2 seconds.
-
-                try:
-                    data = ws.receive_json(timeout=2.)
-                except TimeoutError:
-                    print("No data received.")
-                except WebSocketDisconnect:
-                    print("Connection closed")
+        Raises ``TimeoutError``, ``WebSocketDisconnect``,
+        ``WebSocketNetworkError``, or ``WebSocketInvalidTypeReceived``.
         """
         assert mode in ["text", "binary"]
         data: str | bytes
@@ -483,24 +289,10 @@ class WebSocketSession:
         return json.loads(data)
 
     def close(self, code: int = 1000, reason: str | None = None) -> None:
-        """
-        Close the WebSocket session.
+        """Close the session, sending a CloseConnection event if still open.
 
-        Internally, it'll send the
-        [CloseConnection][wsproto.events.CloseConnection] event.
-
-        *This method is automatically called when exiting the context manager.*
-
-        Args:
-            code:
-                The integer close code to indicate why the connection has closed.
-            reason:
-                Additional reasoning for why the connection has closed.
-
-        Examples:
-            Close the WebSocket session.
-
-                ws.close()
+        Called automatically when exiting the context manager; ``code`` and
+        ``reason`` describe the closure to the server.
         """
         import httpcore2
 
@@ -523,18 +315,9 @@ class WebSocketSession:
         self.stream.close()
 
     def _background_receive(self, max_bytes: int) -> None:
-        """
-        Background thread listening for data from the server.
+        """Background thread that answers pings, records pongs, and queues events.
 
-        Internally, it'll:
-
-        * Answer to Ping events.
-        * Acknowledge Pong events.
-        * Put other events in the [_events][_events]
-        queue that'll eventually be consumed by the user.
-
-        Args:
-            max_bytes: The maximum chunk size to read at each iteration.
+        ``max_bytes`` bounds each stream read.
         """
         import httpcore2
 
@@ -633,36 +416,12 @@ class WebSocketSession:
 
 
 class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
-    """
-    Async context manager representing an opened WebSocket session.
+    """Async context manager representing an opened WebSocket session.
 
-    Internally, this session uses an anyio task group to manage background tasks.
-    As a result, exceptions that are not caught inside the context manager
-    and propagate out of the `async with` block will be wrapped
-    in an [ExceptionGroup][ExceptionGroup].
-
-    To handle them, use the `except*` syntax:
-
-        async with AsyncWebSocketSession(stream) as ws:
-            try:
-                data = await ws.receive_text()
-            except WebSocketDisconnect:
-                # Caught inside the context manager: plain exception.
-                print("Connection closed")
-
-        # If not caught inside:
-        try:
-            async with AsyncWebSocketSession(stream) as ws:
-                data = await ws.receive_text()
-        except* WebSocketDisconnect:
-            # Propagated out of the context manager: wrapped in ExceptionGroup.
-            print("Connection closed")
-
-    Attributes:
-        subprotocol (typing.Optional[str]):
-            Optional protocol that has been accepted by the server.
-        response (Response | None):
-            The webSocket handshake response.
+    Uses an anyio task group for background tasks, so exceptions propagating
+    out of the ``async with`` block are wrapped in ExceptionGroup; catch them
+    with ``except*``. ``subprotocol`` is the accepted protocol, if any, and
+    ``response`` is the handshake response.
     """
 
     subprotocol: str | None
@@ -727,24 +486,10 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
                     await self.close()
 
     async def ping(self, payload: bytes = b"") -> anyio.Event:
-        """
-        Send a Ping message.
+        """Send a Ping and return an event that waits for the matching Pong.
 
-        Args:
-            payload:
-                Payload to attach to the Ping event.
-                Internally, it's used to track this specific event.
-                If left empty, a random one will be generated.
-
-        Returns:
-            An event that can be used to wait for the corresponding Pong response.
-
-        Examples:
-            Send a Ping and wait for the Pong
-
-                pong_callback = await ws.ping()
-                # Will block until the corresponding Pong is received.
-                await pong_callback.wait()
+        An empty payload generates a random ping ID; a non-empty payload is
+        attached to the Ping event to track it.
         """
         ping_id, callback = self._ping_manager.create(payload)
         event = wsproto.events.Ping(ping_id)
@@ -752,31 +497,10 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
         return callback
 
     async def send(self, event: wsproto.events.Event) -> None:
-        """
-        Send an Event message.
+        """Send a raw wsproto event.
 
-        Mainly useful to send events that are not supported by the library.
-        Most of the time, [ping()][httpx_ws.AsyncWebSocketSession.ping],
-        [send_text()][httpx_ws.AsyncWebSocketSession.send_text],
-        [send_bytes()][httpx_ws.AsyncWebSocketSession.send_bytes]
-        and [send_json()][httpx_ws.AsyncWebSocketSession.send_json] are preferred.
-
-        Args:
-            event: The event to send.
-
-        Raises:
-            WebSocketNetworkError: A network error occured.
-
-        Note:
-            Exceptions not caught inside the context manager will be
-            wrapped in an [ExceptionGroup][ExceptionGroup]. Use `except*` to catch them
-            outside the `async with` block.
-
-        Examples:
-            Send an event.
-
-                event = await wsproto.events.Message(b"Hello!")
-                ws.send(event)
+        Prefer ``send_text``/``send_bytes``/``send_json`` for ordinary messages.
+        Raises ``WebSocketNetworkError`` on transport failure.
         """
         import httpcore2
 
@@ -791,74 +515,20 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
             raise WebSocketNetworkError() from e
 
     async def send_text(self, data: str) -> None:
-        """
-        Send a text message.
-
-        Args:
-            data: The text to send.
-
-        Raises:
-            WebSocketNetworkError: A network error occured.
-
-        Note:
-            Exceptions not caught inside the context manager will be
-            wrapped in an [ExceptionGroup][ExceptionGroup]. Use `except*` to catch them
-            outside the `async with` block.
-
-        Examples:
-            Send a text message.
-
-                await ws.send_text("Hello!")
-        """
+        """Send a text message. Raises ``WebSocketNetworkError`` on transport failure."""
         event = wsproto.events.TextMessage(data=data)
         await self.send(event)
 
     async def send_bytes(self, data: bytes) -> None:
-        """
-        Send a bytes message.
-
-        Args:
-            data: The data to send.
-
-        Raises:
-            WebSocketNetworkError: A network error occured.
-
-        Note:
-            Exceptions not caught inside the context manager will be
-            wrapped in an [ExceptionGroup][ExceptionGroup]. Use `except*` to catch them
-            outside the `async with` block.
-
-        Examples:
-            Send a bytes message.
-
-                await ws.send_bytes(b"Hello!")
-        """
+        """Send a bytes message. Raises ``WebSocketNetworkError`` on transport failure."""
         event = wsproto.events.BytesMessage(data=data)
         await self.send(event)
 
     async def send_json(self, data: typing.Any, mode: JSONMode = "text") -> None:
-        """
-        Send JSON data.
+        """Send JSON-serialized data as a text or binary message.
 
-        Args:
-            data:
-                The data to send. Must be serializable by [json.dumps][json.dumps].
-            mode:
-                The sending mode. Should either be `'text'` or `'bytes'`.
-
-        Raises:
-            WebSocketNetworkError: A network error occured.
-
-        Note:
-            Exceptions not caught inside the context manager will be
-            wrapped in an [ExceptionGroup][ExceptionGroup]. Use `except*` to catch them
-            outside the `async with` block.
-
-        Examples:
-            Send JSON data.
-
-                data = {"message": "Hello!"}
-                await ws.send_json(data)
+        ``mode`` must be ``"text"`` or ``"binary"``. Raises
+        ``WebSocketNetworkError`` on transport failure.
         """
         assert mode in ["text", "binary"]
         serialized_data = json.dumps(data)
@@ -868,48 +538,10 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
             await self.send_bytes(serialized_data.encode("utf-8"))
 
     async def receive(self, timeout: float | None = None) -> wsproto.events.Event:
-        """
-        Receive an event from the server.
+        """Receive a raw wsproto event from the server.
 
-        Mainly useful to receive raw [wsproto.events.Event][wsproto.events.Event].
-        Most of the time, [receive_text()][httpx_ws.AsyncWebSocketSession.receive_text],
-        [receive_bytes()][httpx_ws.AsyncWebSocketSession.receive_bytes],
-        and [receive_json()][httpx_ws.AsyncWebSocketSession.receive_json] are preferred.
-
-        Args:
-            timeout:
-                Number of seconds to wait for an event.
-                If `None`, will block until an event is available.
-
-        Returns:
-            A raw [wsproto.events.Event][wsproto.events.Event].
-
-        Raises:
-            TimeoutError: No event was received before the timeout delay.
-            WebSocketDisconnect: The server closed the websocket.
-            WebSocketNetworkError: A network error occured.
-
-        Note:
-            Exceptions not caught inside the context manager will be
-            wrapped in an [ExceptionGroup][ExceptionGroup]. Use `except*` to catch them
-            outside the `async with` block.
-
-        Examples:
-            Wait for an event until one is available.
-
-                try:
-                    event = await ws.receive()
-                except WebSocketDisconnect:
-                    print("Connection closed")
-
-            Wait for an event for 2 seconds.
-
-                try:
-                    event = await ws.receive(timeout=2.)
-                except TimeoutError:
-                    print("No event received.")
-                except WebSocketDisconnect:
-                    print("Connection closed")
+        Waits up to ``timeout`` seconds (``None`` blocks forever). Raises
+        ``TimeoutError``, ``WebSocketDisconnect``, or ``WebSocketNetworkError``.
         """
         with anyio.fail_after(timeout):
             event = await self._receive_event.receive()
@@ -920,44 +552,10 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
         return event
 
     async def receive_text(self, timeout: float | None = None) -> str:
-        """
-        Receive text from the server.
+        """Receive a text message, waiting up to ``timeout`` seconds.
 
-        Args:
-            timeout:
-                Number of seconds to wait for an event.
-                If `None`, will block until an event is available.
-
-        Returns:
-            Text data.
-
-        Raises:
-            TimeoutError: No event was received before the timeout delay.
-            WebSocketDisconnect: The server closed the websocket.
-            WebSocketNetworkError: A network error occured.
-            WebSocketInvalidTypeReceived: The received event was not a text message.
-
-        Note:
-            Exceptions not caught inside the context manager will be
-            wrapped in an [ExceptionGroup][ExceptionGroup]. Use `except*` to catch them
-            outside the `async with` block.
-
-        Examples:
-            Wait for text until available.
-
-                try:
-                    text = await ws.receive_text()
-                except WebSocketDisconnect:
-                    print("Connection closed")
-
-            Wait for text for 2 seconds.
-
-                try:
-                    event = await ws.receive_text(timeout=2.)
-                except TimeoutError:
-                    print("No text received.")
-                except WebSocketDisconnect:
-                    print("Connection closed")
+        Raises ``TimeoutError``, ``WebSocketDisconnect``,
+        ``WebSocketNetworkError``, or ``WebSocketInvalidTypeReceived``.
         """
         event = await self.receive(timeout)
         if isinstance(event, wsproto.events.TextMessage):
@@ -965,44 +563,10 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
         raise WebSocketInvalidTypeReceived(event)
 
     async def receive_bytes(self, timeout: float | None = None) -> bytes:
-        """
-        Receive bytes from the server.
+        """Receive a bytes message, waiting up to ``timeout`` seconds.
 
-        Args:
-            timeout:
-                Number of seconds to wait for an event.
-                If `None`, will block until an event is available.
-
-        Returns:
-            Bytes data.
-
-        Raises:
-            TimeoutError: No event was received before the timeout delay.
-            WebSocketDisconnect: The server closed the websocket.
-            WebSocketNetworkError: A network error occured.
-            WebSocketInvalidTypeReceived: The received event was not a bytes message.
-
-        Note:
-            Exceptions not caught inside the context manager will be
-            wrapped in an [ExceptionGroup][ExceptionGroup]. Use `except*` to catch them
-            outside the `async with` block.
-
-        Examples:
-            Wait for bytes until available.
-
-                try:
-                    data = await ws.receive_bytes()
-                except WebSocketDisconnect:
-                    print("Connection closed")
-
-            Wait for bytes for 2 seconds.
-
-                try:
-                    data = await ws.receive_bytes(timeout=2.)
-                except TimeoutError:
-                    print("No data received.")
-                except WebSocketDisconnect:
-                    print("Connection closed")
+        Raises ``TimeoutError``, ``WebSocketDisconnect``,
+        ``WebSocketNetworkError``, or ``WebSocketInvalidTypeReceived``.
         """
         event = await self.receive(timeout)
         if isinstance(event, wsproto.events.BytesMessage):
@@ -1010,49 +574,10 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
         raise WebSocketInvalidTypeReceived(event)
 
     async def receive_json(self, timeout: float | None = None, mode: JSONMode = "text") -> typing.Any:
-        """
-        Receive JSON data from the server.
+        """Receive and parse a JSON message in ``"text"`` or ``"binary"`` mode.
 
-        The received data should be parseable by [json.loads][json.loads].
-
-        Args:
-            timeout:
-                Number of seconds to wait for an event.
-                If `None`, will block until an event is available.
-            mode:
-                Receive mode. Should either be `'text'` or `'bytes'`.
-
-        Returns:
-            Parsed JSON data.
-
-        Raises:
-            TimeoutError: No event was received before the timeout delay.
-            WebSocketDisconnect: The server closed the websocket.
-            WebSocketNetworkError: A network error occured.
-            WebSocketInvalidTypeReceived: The received event
-                didn't correspond to the specified mode.
-
-        Note:
-            Exceptions not caught inside the context manager will be
-            wrapped in an [ExceptionGroup][ExceptionGroup]. Use `except*` to catch them
-            outside the `async with` block.
-
-        Examples:
-            Wait for data until available.
-
-                try:
-                    data = await ws.receive_json()
-                except WebSocketDisconnect:
-                    print("Connection closed")
-
-            Wait for data for 2 seconds.
-
-                try:
-                    data = await ws.receive_json(timeout=2.)
-                except TimeoutError:
-                    print("No data received.")
-                except WebSocketDisconnect:
-                    print("Connection closed")
+        Raises ``TimeoutError``, ``WebSocketDisconnect``,
+        ``WebSocketNetworkError``, or ``WebSocketInvalidTypeReceived``.
         """
         assert mode in ["text", "binary"]
         data: str | bytes
@@ -1063,24 +588,10 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
         return json.loads(data)
 
     async def close(self, code: int = 1000, reason: str | None = None) -> None:
-        """
-        Close the WebSocket session.
+        """Close the session, sending a CloseConnection event if still open.
 
-        Internally, it'll send the
-        [CloseConnection][wsproto.events.CloseConnection] event.
-
-        *This method is automatically called when exiting the context manager.*
-
-        Args:
-            code:
-                The integer close code to indicate why the connection has closed.
-            reason:
-                Additional reasoning for why the connection has closed.
-
-        Examples:
-            Close the WebSocket session.
-
-                await ws.close()
+        Called automatically when exiting the context manager; ``code`` and
+        ``reason`` describe the closure to the server.
         """
         import httpcore2
 
@@ -1101,18 +612,9 @@ class AsyncWebSocketSession(anyio.AsyncContextManagerMixin):
         await self.stream.aclose()
 
     async def _background_receive(self, max_bytes: int) -> None:
-        """
-        Background task listening for data from the server.
+        """Background task that answers pings, records pongs, and queues events.
 
-        Internally, it'll:
-
-        * Answer to Ping events.
-        * Acknowledge Pong events.
-        * Put other events in the [_events][_events]
-        queue that'll eventually be consumed by the user.
-
-        Args:
-            max_bytes: The maximum chunk size to read at each iteration.
+        ``max_bytes`` bounds each stream read.
         """
         import httpcore2
 
@@ -1209,39 +711,13 @@ def _get_headers(
 
 
 class WebSocketClient(typing.Generic[SyncSession]):
-    """
-    A sync WebSocket client.
+    """A sync WebSocket client.
 
-    This class provides an API for connecting to WebSocket.
-
-    Attributes:
-        client:
-            HTTPX client to use.
-        max_message_size_bytes:
-            Maximum incoming message size in bytes.
-            Larger messages, including fragmented messages whose
-            cumulative size exceeds the limit, close the connection
-            with `MESSAGE_TOO_BIG`.
-            Defaults to 65 KiB.
-        queue_size:
-            Size of the queue where the received messages will be held
-            until they are consumed.
-            If the queue is full, the client will stop receive messages
-            from the server until the queue has room available.
-            Defaults to 512.
-        keepalive_ping_interval_seconds:
-            Interval at which the client will automatically send a Ping event
-            to keep the connection alive. Set it to `None` to disable this mechanism.
-            Defaults to 20 seconds.
-        keepalive_ping_timeout_seconds:
-            Maximum delay the client will wait for an answer to its Ping event.
-            If the delay is exceeded,
-            [WebSocketNetworkError][httpx_ws.WebSocketNetworkError]
-            will be raised and the connection closed.
-            Defaults to 20 seconds.
-        session_class:
-            The session class to use.
-            Defaults to [WebSocketSession][httpx_ws.WebSocketSession].
+    ``max_message_size_bytes`` bounds incoming messages (larger closes with
+    ``MESSAGE_TOO_BIG``; default 65 KiB). ``queue_size`` bounds received
+    messages before reading pauses (default 512). Keepalive pings default to a
+    20-second interval and 20-second reply timeout (``None`` interval disables
+    them). ``session_class`` defaults to ``WebSocketSession``.
     """
 
     def __init__(
@@ -1275,44 +751,12 @@ class WebSocketClient(typing.Generic[SyncSession]):
         timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
         extensions: RequestExtensions | None = None,
     ) -> typing.Generator[SyncSession, None, None]:
-        """
-        Start a sync WebSocket session.
+        """Start a sync WebSocket session for ``url``.
 
-        It returns a context manager that'll automatically
-        call [close()][httpx_ws.WebSocketSession.close] when exiting.
-
-        Args:
-            url: The WebSocket URL.
-            subprotocols:
-                Optional list of subprotocols to negotiate with the server.
-            params:
-                Query parameters to include in the handshake request.
-            headers:
-                Headers to include in the handshake request.
-            cookies:
-                Cookies to include in the handshake request.
-            auth:
-                Authentication to use for the handshake request.
-            follow_redirects:
-                Whether to follow redirects on the handshake request.
-            timeout:
-                Timeout configuration for the handshake request.
-            extensions:
-                Request extensions for the handshake request.
-
-        Returns:
-            A [context manager][contextlib.AbstractContextManager]
-                for [WebSocketSession][httpx_ws.WebSocketSession].
-
-        Examples:
-            Initialize the client and connect to a WebSocket.
-
-                with httpx2.Client() as client:
-                    ws_client = WebSocketClient(client)
-                    with ws_client.connect("http://localhost:8000/ws") as ws:
-                        message = ws.receive_text()
-                        print(message)
-                        ws.send_text("Hello!")
+        Returns a context manager that yields the session and closes it on
+        exit. Accepts the handshake's query ``params``, ``headers``,
+        ``cookies``, ``auth``, ``follow_redirects``, ``timeout``,
+        ``extensions``, and optional ``subprotocols`` to negotiate.
         """
         with self.client.stream(
             "GET",
@@ -1358,75 +802,13 @@ def connect_ws(
     timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
     extensions: RequestExtensions | None = None,
 ) -> typing.Generator[WebSocketSession, None, None]:
-    """
-    Start a sync WebSocket session.
+    """Start a sync WebSocket session for ``url``.
 
-    It returns a context manager that'll automatically
-    call [close()][httpx_ws.WebSocketSession.close] when exiting.
-
-    Args:
-        url: The WebSocket URL.
-        client:
-            HTTPX client to use.
-            If not provided, a default one will be initialized.
-        max_message_size_bytes:
-            Maximum incoming message size in bytes.
-            Larger messages, including fragmented messages whose
-            cumulative size exceeds the limit, close the connection
-            with `MESSAGE_TOO_BIG`.
-            Defaults to 65 KiB.
-        queue_size:
-            Size of the queue where the received messages will be held
-            until they are consumed.
-            If the queue is full, the client will stop receive messages
-            from the server until the queue has room available.
-            Defaults to 512.
-        keepalive_ping_interval_seconds:
-            Interval at which the client will automatically send a Ping event
-            to keep the connection alive. Set it to `None` to disable this mechanism.
-            Defaults to 20 seconds.
-        keepalive_ping_timeout_seconds:
-            Maximum delay the client will wait for an answer to its Ping event.
-            If the delay is exceeded,
-            [WebSocketNetworkError][httpx_ws.WebSocketNetworkError]
-            will be raised and the connection closed.
-            Defaults to 20 seconds.
-        subprotocols:
-            Optional list of subprotocols to negotiate with the server.
-        params:
-            Query parameters to include in the handshake request.
-        headers:
-            Headers to include in the handshake request.
-        cookies:
-            Cookies to include in the handshake request.
-        auth:
-            Authentication to use for the handshake request.
-        follow_redirects:
-            Whether to follow redirects on the handshake request.
-        timeout:
-            Timeout configuration for the handshake request.
-        extensions:
-            Request extensions for the handshake request.
-
-    Returns:
-        A [context manager][contextlib.AbstractContextManager]
-            for [WebSocketSession][httpx_ws.WebSocketSession].
-
-    Examples:
-        Without explicit HTTPX client.
-
-            with connect_ws("http://localhost:8000/ws") as ws:
-                message = ws.receive_text()
-                print(message)
-                ws.send_text("Hello!")
-
-        With explicit HTTPX client.
-
-            with httpx2.Client() as client:
-                with connect_ws("http://localhost:8000/ws", client) as ws:
-                    message = ws.receive_text()
-                    print(message)
-                    ws.send_text("Hello!")
+    Yields a ``WebSocketSession`` from a context manager and closes it on exit.
+    If ``client`` is omitted a temporary default client is created. Also accepts
+    ``max_message_size_bytes``, ``queue_size``, keepalive ping settings, and the
+    handshake options ``subprotocols``, ``params``, ``headers``, ``cookies``,
+    ``auth``, ``follow_redirects``, ``timeout``, and ``extensions``.
     """
     if client is None:
         from .._client import Client
@@ -1458,39 +840,13 @@ def connect_ws(
 
 
 class AsyncWebSocketClient(typing.Generic[AsyncSession]):
-    """
-    An async WebSocket client.
+    """An async WebSocket client.
 
-    This class provides an API for connecting to WebSocket.
-
-    Attributes:
-        client:
-            HTTPX client to use.
-        max_message_size_bytes:
-            Maximum incoming message size in bytes.
-            Larger messages, including fragmented messages whose
-            cumulative size exceeds the limit, close the connection
-            with `MESSAGE_TOO_BIG`.
-            Defaults to 65 KiB.
-        queue_size:
-            Size of the queue where the received messages will be held
-            until they are consumed.
-            If the queue is full, the client will stop receive messages
-            from the server until the queue has room available.
-            Defaults to 512.
-        keepalive_ping_interval_seconds:
-            Interval at which the client will automatically send a Ping event
-            to keep the connection alive. Set it to `None` to disable this mechanism.
-            Defaults to 20 seconds.
-        keepalive_ping_timeout_seconds:
-            Maximum delay the client will wait for an answer to its Ping event.
-            If the delay is exceeded,
-            [WebSocketNetworkError][httpx_ws.WebSocketNetworkError]
-            will be raised in an [ExceptionGroup][ExceptionGroup] and the connection closed.
-            Defaults to 20 seconds.
-        session_class:
-            The session class to use.
-            Defaults to [AsyncWebSocketSession][httpx_ws.AsyncWebSocketSession].
+    ``max_message_size_bytes`` bounds incoming messages (larger closes with
+    ``MESSAGE_TOO_BIG``; default 65 KiB). ``queue_size`` bounds received
+    messages before reading pauses (default 512). Keepalive pings default to a
+    20-second interval and reply timeout (``None`` interval disables them).
+    ``session_class`` defaults to ``AsyncWebSocketSession``.
     """
 
     def __init__(
@@ -1524,44 +880,12 @@ class AsyncWebSocketClient(typing.Generic[AsyncSession]):
         timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
         extensions: RequestExtensions | None = None,
     ) -> typing.AsyncGenerator[AsyncSession, None]:
-        """
-        Start an async WebSocket session.
+        """Start an async WebSocket session for ``url``.
 
-        It returns an async context manager that'll automatically
-        call [close()][httpx_ws.AsyncWebSocketSession.close] when exiting.
-
-        Args:
-            url: The WebSocket URL.
-            subprotocols:
-                Optional list of subprotocols to negotiate with the server.
-            params:
-                Query parameters to include in the handshake request.
-            headers:
-                Headers to include in the handshake request.
-            cookies:
-                Cookies to include in the handshake request.
-            auth:
-                Authentication to use for the handshake request.
-            follow_redirects:
-                Whether to follow redirects on the handshake request.
-            timeout:
-                Timeout configuration for the handshake request.
-            extensions:
-                Request extensions for the handshake request.
-
-        Returns:
-            An [async context manager][contextlib.AbstractAsyncContextManager]
-                for [AsyncWebSocketSession][httpx_ws.AsyncWebSocketSession].
-
-        Examples:
-            Initialize the client and connect to a WebSocket.
-
-                async with httpx2.AsyncClient() as client:
-                    ws_client = AsyncWebSocketClient(client)
-                    async with ws_client.connect("http://localhost:8000/ws") as ws:
-                        message = await ws.receive_text()
-                        print(message)
-                        await ws.send_text("Hello!")
+        Returns an async context manager that yields the session and closes it
+        on exit. Accepts the handshake's query ``params``, ``headers``,
+        ``cookies``, ``auth``, ``follow_redirects``, ``timeout``,
+        ``extensions``, and optional ``subprotocols`` to negotiate.
         """
         async with self.client.stream(
             "GET",
@@ -1607,75 +931,14 @@ async def aconnect_ws(
     timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
     extensions: RequestExtensions | None = None,
 ) -> typing.AsyncGenerator[AsyncWebSocketSession, None]:
-    """
-    Start an async WebSocket session.
+    """Start an async WebSocket session for ``url``.
 
-    It returns an async context manager that'll automatically
-    call [close()][httpx_ws.AsyncWebSocketSession.close] when exiting.
-
-    Args:
-        url: The WebSocket URL.
-        client:
-            HTTPX client to use.
-            If not provided, a default one will be initialized.
-        max_message_size_bytes:
-            Maximum incoming message size in bytes.
-            Larger messages, including fragmented messages whose
-            cumulative size exceeds the limit, close the connection
-            with `MESSAGE_TOO_BIG`.
-            Defaults to 65 KiB.
-        queue_size:
-            Size of the queue where the received messages will be held
-            until they are consumed.
-            If the queue is full, the client will stop receive messages
-            from the server until the queue has room available.
-            Defaults to 512.
-        keepalive_ping_interval_seconds:
-            Interval at which the client will automatically send a Ping event
-            to keep the connection alive. Set it to `None` to disable this mechanism.
-            Defaults to 20 seconds.
-        keepalive_ping_timeout_seconds:
-            Maximum delay the client will wait for an answer to its Ping event.
-            If the delay is exceeded,
-            [WebSocketNetworkError][httpx_ws.WebSocketNetworkError]
-            will be raised in an [ExceptionGroup][ExceptionGroup] and the connection closed.
-            Defaults to 20 seconds.
-        subprotocols:
-            Optional list of subprotocols to negotiate with the server.
-        params:
-            Query parameters to include in the handshake request.
-        headers:
-            Headers to include in the handshake request.
-        cookies:
-            Cookies to include in the handshake request.
-        auth:
-            Authentication to use for the handshake request.
-        follow_redirects:
-            Whether to follow redirects on the handshake request.
-        timeout:
-            Timeout configuration for the handshake request.
-        extensions:
-            Request extensions for the handshake request.
-
-    Returns:
-        An [async context manager][contextlib.AbstractAsyncContextManager]
-            for [AsyncWebSocketSession][httpx_ws.AsyncWebSocketSession].
-
-    Examples:
-        Without explicit HTTPX client.
-
-            async with aconnect_ws("http://localhost:8000/ws") as ws:
-                message = await ws.receive_text()
-                print(message)
-                await ws.send_text("Hello!")
-
-        With explicit HTTPX client.
-
-            async with httpx2.AsyncClient() as client:
-                async with aconnect_ws("http://localhost:8000/ws", client) as ws:
-                    message = await ws.receive_text()
-                    print(message)
-                    await ws.send_text("Hello!")
+    Yields an ``AsyncWebSocketSession`` from an async context manager and
+    closes it on exit. If ``client`` is omitted a temporary default client is
+    created. Also accepts ``max_message_size_bytes``, ``queue_size``, keepalive
+    ping settings, and handshake options ``subprotocols``, ``params``,
+    ``headers``, ``cookies``, ``auth``, ``follow_redirects``, ``timeout``, and
+    ``extensions``.
     """
     if client is None:
         from .._client import AsyncClient

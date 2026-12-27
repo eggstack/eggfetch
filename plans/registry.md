@@ -38,8 +38,9 @@ the version bump invalidate a binding, so a fresh exact-SHA requalification
 was outstanding. That requalification ran green on 2026-11-24 and also
 corrected the required-profile skip auditor, which had
 printed a FAIL line for an unapproved skip without changing the session exit
-status. The binding is live again; the record is in
-`plans/httpx-parity-correction-status.md`. The build-only PyPI rehearsal
+status. The binding was renewed again on 2026-12-26 after the code-quality
+pass; the record is in `plans/httpx-parity-correction-status.md`. The
+build-only PyPI rehearsal
 also caught a Windows wheel-smoke defect in the unreleased free-threaded
 work; it was fixed before any wheel was published, and the record is in the
 0.4.1 closure document.
@@ -65,13 +66,18 @@ normative policy is `docs/verification-policy.md`.
 |---|---|---|---|
 | Core transport and request policy | active | `plans/subsystems/core-transport-policy-roadmap.md` | M011 (profile-independent request policy and native `http::Uri` builder) is conditionally closed; the oracle baseline advanced to `05f14f44`, and the exact-SHA Stage C requalification it required has since run green (2026-11-24), leaving the closure acceptance with the maintainer. |
 | Python bindings and HTTPX compatibility | active | `plans/subsystems/python-httpx-compat-roadmap.md` | No implementation milestone is registered. HTTPX 1.0 remains gated on its upstream trigger. Free-threaded (PEP 703) wheel support was adopted (Option A) and shipped in 0.4.1: `cp314-cp314t` and `cp315-cp315t` wheels ship for 3.14t and 3.15t on the four release platforms, and the release set grew from 24 to 32 wheels (25 to 33 distributions). The evidence is in `plans/python-free-threaded-support-investigation.md` and `docs/architecture/free-threading-performance.md`; the separate `abi3t`/PEP 803 question is still open. |
-| TLS, proxy, and protocols | active | `plans/subsystems/tls-proxy-protocols-roadmap.md` | M006–M012 closed (H3 experimental retained). The Stage C binding was renewed on 2026-11-24 after the free-threaded wheel work invalidated the previous binding. |
+| TLS, proxy, and protocols | active | `plans/subsystems/tls-proxy-protocols-roadmap.md` | M006–M012 closed (H3 experimental retained). The Stage C binding was renewed on 2026-11-24 after the free-threaded wheel work invalidated the previous binding, and again on 2026-12-26 after the code-quality pass. |
 | Release and verification | active | `plans/subsystems/release-verification-roadmap.md` | 0.4.1 publication is closed (`plans/closure/release-verification/010-0-4-1-publication.md`); 0.4.0 is `009-0-4-0-publication.md`. |
 | Performance and footprint | closed | `plans/subsystems/performance-footprint-roadmap.md` | Completed campaigns and repaired fixtures. |
+| Code quality and style | closed | `plans/subsystems/code-quality-roadmap.md` | M001 closed: house-style skill and Tier 1 guard landed, comment corpus reduced, bounded Rust/CLI refactors implemented, and exact-SHA Stage C requalification passed on the implementation commit (2026-12-26). Closure record: `plans/closure/code-quality/001-comment-minimalism-and-readability.md`. |
 
 Closed plans are historical evidence, not active requirements or release gates.
 
 ## Dependency-ready implementation plans
+
+None.
+
+## Active implementation plans
 
 None.
 
@@ -90,6 +96,7 @@ No new plan for upstream h3 #338 — remains a gated graduation blocker (M008/M0
 
 | Plan | Status | Closure |
 |---|---|---|
+| `plans/implementation/code-quality/001-comment-minimalism-and-readability.md` | closed | `plans/closure/code-quality/001-comment-minimalism-and-readability.md` (exact-SHA Stage C renewal recorded 2026-12-26) |
 | `plans/implementation/tls-proxy-protocols/011-h3-dial-error-sanitization-and-datagram-recv-trust.md` | closed | `plans/closure/tls-proxy-protocols/011-h3-dial-error-sanitization-and-datagram-recv-trust.md` |
 | `plans/implementation/tls-proxy-protocols/012-h3-qualification-security-hygiene.md` | closed | `plans/closure/tls-proxy-protocols/012-h3-qualification-security-hygiene.md` |
 | `plans/implementation/tls-proxy-protocols/008-h3-upstream-risk-re-audit.md` | closed | `plans/closure/tls-proxy-protocols/008-h3-upstream-risk-re-audit.md` |
@@ -123,8 +130,8 @@ None of these is unblocked by the closed milestones.
 
 | Area | Blocker |
 |---|---|
-| HTTPX qualification | HTTPX 1.0 has not met its upstream trigger. The Stage C binding is live as of 2026-11-24; any further executable-input change invalidates it again and requires a fresh exact-SHA qualification before it can be cited. |
-| H3 | Experimental retained (M010). Open rows: independent non-Quinn servers, privileged impairment, public origins, upstream h3 #338. TLS/proxy M011–M012 closed. The Stage C binding was renewed on 2026-11-24. |
+| HTTPX qualification | HTTPX 1.0 has not met its upstream trigger. The Stage C binding is live as of 2026-12-26; any further executable-input change invalidates it again and requires a fresh exact-SHA qualification before it can be cited. |
+| H3 | Experimental retained (M010). Open rows: independent non-Quinn servers, privileged impairment, public origins, upstream h3 #338. TLS/proxy M011–M012 closed. The Stage C binding was renewed on 2026-12-26. |
 | Tier 2 downstream fixtures | The gate requires `target/downstream-qualification/artifact-manifest.json` and fails closed if it is absent. |
 
 Closure records hold milestone-specific evidence and decisions. The live

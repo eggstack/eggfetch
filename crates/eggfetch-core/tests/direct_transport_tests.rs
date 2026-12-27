@@ -1,6 +1,3 @@
-// This target exercises the direct connector's socket-option/local-address/UDS routing and the redirect policy, which the lean profile compiles out.
-// It therefore requires `advanced-routing` and `redirects` and compiles to an empty
-// test binary under a profile that omits them.
 #![allow(
     missing_docs,
     dead_code,
@@ -25,12 +22,7 @@
     clippy::map_unwrap_or
 )]
 #![cfg(all(feature = "advanced-routing", feature = "redirects"))]
-//! Phase 4: Advanced direct transport integration tests.
-//!
-//! Track 5.1 — Pool isolation
-//! Track 5.2 — Timeout ownership
-//! Track 5.3 — Cancellation/close
-//! Track 5.4 — TLS regression (ordinary HTTPS path unchanged)
+//! Direct transport integration tests.
 
 mod test_server;
 
@@ -43,8 +35,6 @@ use test_server::{TestServer, TestServerConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// Static routing connects to the supplied address while retaining the
-/// logical hostname in the HTTP authority and without requiring DNS.
 #[tokio::test]
 async fn test_static_destination_preserves_logical_host_and_skips_dns() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -168,7 +158,6 @@ async fn test_static_destination_rejects_cross_origin_redirect() {
     server.await.unwrap();
 }
 
-/// Helper to create a `TCP_NODELAY` socket option.
 fn tcp_nodelay_option() -> SocketOption {
     SocketOption {
         level: 6,  // IPPROTO_TCP
@@ -178,7 +167,6 @@ fn tcp_nodelay_option() -> SocketOption {
     }
 }
 
-/// Helper to create an unrecognized socket option.
 fn unrecognized_option() -> SocketOption {
     SocketOption {
         level: 999,
@@ -188,7 +176,6 @@ fn unrecognized_option() -> SocketOption {
     }
 }
 
-/// Helper to create a short-value socket option.
 fn short_value_option() -> SocketOption {
     SocketOption {
         level: 6,
@@ -198,24 +185,17 @@ fn short_value_option() -> SocketOption {
     }
 }
 
-// ── Track 5.1: Pool isolation ───────────────────────────────────────────
-
-/// Separate client instances with different configurations get separate
-/// pools and cannot share connections.
 #[tokio::test]
 async fn test_pool_isolation_different_socket_options() {
     let mut server = TestServer::start(&TestServerConfig::default());
     let url = server.url();
 
-    // Client A with TCP_NODELAY socket option.
     let client_a = Client::builder()
         .socket_options(vec![tcp_nodelay_option()])
         .build();
 
-    // Client B with no socket options.
     let client_b = Client::builder().build();
 
-    // Both should succeed independently.
     let mut resp_a = client_a.get(&url).unwrap().send().await.unwrap();
     assert!(resp_a.is_success());
     let _ = resp_a.bytes().await;
@@ -227,23 +207,19 @@ async fn test_pool_isolation_different_socket_options() {
     server.shutdown();
 }
 
-/// Two different local address bindings get separate pools.
 #[tokio::test]
 async fn test_pool_isolation_different_local_address() {
     let mut server = TestServer::start(&TestServerConfig::default());
     let url = server.url();
 
-    // Client A bound to 127.0.0.1:0 (OS picks ephemeral port).
     let client_a = Client::builder()
         .local_address("127.0.0.1:0".parse::<SocketAddr>().unwrap())
         .build();
 
-    // Client B bound to a different ephemeral port.
     let client_b = Client::builder()
         .local_address("127.0.0.1:0".parse::<SocketAddr>().unwrap())
         .build();
 
-    // Both should succeed independently, proving separate pools.
     let mut resp_a = client_a.get(&url).unwrap().send().await.unwrap();
     assert!(resp_a.is_success());
     let _ = resp_a.bytes().await;
@@ -255,7 +231,6 @@ async fn test_pool_isolation_different_local_address() {
     server.shutdown();
 }
 
-/// UDS handler creates a separate path from TCP — cannot share connections.
 #[cfg(unix)]
 #[tokio::test]
 async fn test_pool_isolation_uds_vs_tcp() {
@@ -270,20 +245,13 @@ async fn test_pool_isolation_uds_vs_tcp() {
     let shutdown = Arc::new(AtomicBool::new(false));
     let sd = shutdown.clone();
 
-    // Bind on the test thread so the socket exists before the client
-    // connects (see network_stream_tests.rs UDS upgrade fixture).
     let listener = UnixListener::bind(sock_path).unwrap();
     listener.set_nonblocking(true).unwrap();
     let handle = std::thread::spawn(move || {
         while !sd.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    // On macOS an accepted Unix socket inherits the
-                    // nonblocking state of its listener. A nonblocking read
-                    // reports WouldBlock as a spurious EOF, so the fixture
-                    // would drop the connection while the client is still
-                    // writing and the client would fail with BrokenPipe.
-                    // Make the blocking-read contract explicit.
+                    // Accepted Unix sockets may inherit nonblocking mode; fixtures read blocking.
                     stream.set_nonblocking(false).unwrap();
                     let mut buf = [0u8; 4096];
                     let mut request = Vec::new();
@@ -316,7 +284,6 @@ async fn test_pool_isolation_uds_vs_tcp() {
     let mut tcp_server = TestServer::start(&TestServerConfig::default());
     let tcp_url = tcp_server.url();
 
-    // UDS request succeeds.
     let mut resp = uds_client
         .get("http://localhost/test")
         .unwrap()
@@ -326,7 +293,6 @@ async fn test_pool_isolation_uds_vs_tcp() {
     assert!(resp.is_success());
     let _ = resp.bytes().await;
 
-    // TCP request succeeds — separate pool.
     let mut resp = uds_client.get(&tcp_url).unwrap().send().await.unwrap();
     assert!(resp.is_success());
     let _ = resp.bytes().await;
@@ -337,16 +303,8 @@ async fn test_pool_isolation_uds_vs_tcp() {
     tcp_server.shutdown();
 }
 
-// ── Track 5.2: Timeout ownership ────────────────────────────────────────
-
-/// Total timeout includes the direct connector's connection establishment.
 #[tokio::test]
 async fn test_direct_connector_connect_timeout() {
-    // Use the total timeout to prove advanced connect paths enforce timeouts.
-    // The connect phase may produce a connect error (e.g., EINVAL for
-    // unroutable addresses) rather than a timeout when the OS rejects the
-    // connection immediately. The total timeout proves the path is not
-    // bypassing the timeout framework.
     let client = Client::builder()
         .local_address("127.0.0.1:0".parse::<SocketAddr>().unwrap())
         .timeout(Timeout {
@@ -357,12 +315,9 @@ async fn test_direct_connector_connect_timeout() {
 
     let result = client.get("http://192.0.2.1:80/").unwrap().send().await;
 
-    // Either a timeout or a connect error is acceptable — the point is
-    // the request does not hang indefinitely.
     assert!(result.is_err(), "expected error for unroutable address");
 }
 
-/// Total timeout fires for direct connector even when connect succeeds.
 #[tokio::test]
 async fn test_direct_connector_total_timeout() {
     let mut server = TestServer::start(&TestServerConfig {
@@ -396,7 +351,6 @@ async fn test_direct_connector_total_timeout() {
     server.shutdown();
 }
 
-/// UDS total timeout fires when server is slow to respond.
 #[cfg(unix)]
 #[tokio::test]
 async fn test_uds_total_timeout() {
@@ -411,21 +365,16 @@ async fn test_uds_total_timeout() {
     let shutdown = Arc::new(AtomicBool::new(false));
     let sd = shutdown.clone();
 
-    // Bind on the test thread so the socket exists before the client
-    // connects (see network_stream_tests.rs UDS upgrade fixture).
     let listener = UnixListener::bind(sock_path).unwrap();
     listener.set_nonblocking(true).unwrap();
     let handle = std::thread::spawn(move || {
         while !sd.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    // On macOS an accepted Unix socket inherits the
-                    // nonblocking state of its listener; make the
-                    // blocking-read contract explicit.
+                    // Accepted Unix sockets may inherit nonblocking mode; fixtures read blocking.
                     stream.set_nonblocking(false).unwrap();
                     let mut buf = [0u8; 4096];
                     let _ = stream.read(&mut buf).unwrap_or(0);
-                    // Delay response beyond timeout.
                     std::thread::sleep(Duration::from_secs(5));
                     let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK";
                     let _ = stream.write_all(response);
@@ -467,9 +416,6 @@ async fn test_uds_total_timeout() {
     let _ = std::fs::remove_file(sock_path);
 }
 
-// ── Track 5.3: Cancellation/close ───────────────────────────────────────
-
-/// Cancelling an in-flight direct connector request releases resources.
 #[tokio::test]
 async fn test_direct_connector_cancellation() {
     let mut server = TestServer::start(&TestServerConfig {
@@ -494,7 +440,6 @@ async fn test_direct_connector_cancellation() {
 
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // Subsequent request should succeed — pool slot was released.
     let mut resp = client.get(&url).unwrap().send().await.unwrap();
     assert!(resp.is_success());
     let _ = resp.bytes().await;
@@ -502,7 +447,6 @@ async fn test_direct_connector_cancellation() {
     server.shutdown();
 }
 
-/// UDS cancellation releases the connection and allows subsequent requests.
 #[cfg(unix)]
 #[tokio::test]
 async fn test_uds_cancellation() {
@@ -517,17 +461,13 @@ async fn test_uds_cancellation() {
     let shutdown = Arc::new(AtomicBool::new(false));
     let sd = shutdown.clone();
 
-    // Bind on the test thread so the socket exists before the client
-    // connects (see network_stream_tests.rs UDS upgrade fixture).
     let listener = UnixListener::bind(sock_path).unwrap();
     listener.set_nonblocking(true).unwrap();
     let handle = std::thread::spawn(move || {
         while !sd.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    // On macOS an accepted Unix socket inherits the
-                    // nonblocking state of its listener; make the
-                    // blocking-read contract explicit.
+                    // Accepted Unix sockets may inherit nonblocking mode; fixtures read blocking.
                     stream.set_nonblocking(false).unwrap();
                     let mut buf = [0u8; 4096];
                     let _ = stream.read(&mut buf).unwrap_or(0);
@@ -546,7 +486,6 @@ async fn test_uds_cancellation() {
 
     let client = Client::builder().uds_path(sock_path.to_owned()).build();
 
-    // Fire and cancel.
     let handle_req = tokio::spawn({
         let client = client.clone();
         async move { client.get("http://localhost/test").unwrap().send().await }
@@ -555,8 +494,6 @@ async fn test_uds_cancellation() {
     handle_req.abort();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // Subsequent request should succeed — UDS creates fresh connections
-    // per request (no connection reuse), so cancellation is always safe.
     let mut resp = client
         .get("http://localhost/test")
         .unwrap()
@@ -571,10 +508,6 @@ async fn test_uds_cancellation() {
     let _ = std::fs::remove_file(sock_path);
 }
 
-// ── Track 5.4: TLS regression (ordinary HTTPS path unchanged) ──────────
-
-/// Ordinary HTTP over TCP still works through the standard hyper path
-/// when no advanced options are set.
 #[tokio::test]
 async fn test_standard_tcp_path_unchanged() {
     let mut server = TestServer::start(&TestServerConfig::default());
@@ -591,7 +524,6 @@ async fn test_standard_tcp_path_unchanged() {
     server.shutdown();
 }
 
-/// Direct connector path produces the same HTTP response as the standard path.
 #[tokio::test]
 async fn test_direct_connector_same_response_as_standard() {
     let mut server = TestServer::start(&TestServerConfig::default());
@@ -614,9 +546,6 @@ async fn test_direct_connector_same_response_as_standard() {
     server.shutdown();
 }
 
-// ── Socket option error tests ──────────────────────────────────────────
-
-/// Unrecognized socket option produces a deterministic error.
 #[tokio::test]
 async fn test_unrecognized_socket_option_errors() {
     let mut server = TestServer::start(&TestServerConfig::default());
@@ -631,12 +560,9 @@ async fn test_unrecognized_socket_option_errors() {
         result.is_err(),
         "expected error for unrecognized socket option"
     );
-    // The error is wrapped by hyper_util. The unit tests in
-    // direct_connector.rs prove the exact error message content.
-    // Here we verify the error propagates (not silently ignored).
+    // Hyper wraps the error; this test checks propagation only.
 }
 
-/// Short socket option value produces a deterministic error.
 #[tokio::test]
 async fn test_short_socket_option_value_errors() {
     let mut server = TestServer::start(&TestServerConfig::default());
@@ -651,12 +577,9 @@ async fn test_short_socket_option_value_errors() {
         result.is_err(),
         "expected error for short socket option value"
     );
-    // The error is wrapped by hyper_util. The unit tests in
-    // direct_connector.rs prove the exact error message content.
+    // Hyper wraps the error; this test checks propagation only.
 }
 
-/// HTTPS over UDS enters the normal connector and fails deterministically when
-/// the configured Unix socket is unavailable.
 #[cfg(unix)]
 #[tokio::test]
 async fn test_uds_https_rejected() {

@@ -1,12 +1,4 @@
-//! Response finalization: the one common post-transport policy applied to
-//! every successful route.
-//!
-//! Owns decompression wrapping, decoded-body size/ratio limits, the
-//! read/total-timeout attachment, pool-lease attachment, and common metadata
-//! finalization (Alt-Svc learning on learnable routes, 101 upgrade
-//! accounting). Transport-specific response metadata must already be present
-//! before this step. The total deadline is route-neutral: H1, H2, proxy,
-//! direct/advanced routes, and H3 share this one policy.
+//! Shared post-transport policy for successful responses.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,23 +13,16 @@ use crate::pool::PoolGuard;
 use crate::response::Response;
 use crate::timeout::ResponseDeadline;
 
-/// Attach read/total timeouts plus the pool permit to the streaming
-/// response body.
-///
-/// The absolute total deadline (when configured) is retained with
-/// response-body state; the unified timeout wrapper enforces it at the final
-/// stream boundary used by the chosen consumption mode. No Tokio timer is
-/// created here, so the body can cross runtime boundaries before first poll.
+/// Attach response timeouts and the pool lease to the body.
+/// The deadline is checked at the stream boundary without a Tokio timer.
 pub(super) fn apply_timeouts_and_lease(
     response: &mut Response,
     mut guard: PoolGuard,
     read_timeout: Option<Duration>,
     total_deadline: Option<ResponseDeadline>,
 ) {
-    // Timeout metadata lives behind the private lease lifecycle, never in
-    // the public `ResponseBody` variant shape. Initialize before the guard
-    // is placed behind the lease `Arc`; consumption reads it back when the
-    // final raw/decoded stream is selected.
+    // Keep timeout state in the private lease, not public `ResponseBody` variants.
+    // The final raw or decoded stream reads it during consumption.
     guard.set_response_timeouts(read_timeout, total_deadline);
     if !guard.has_response_state() {
         drop(guard);
@@ -48,12 +33,29 @@ pub(super) fn apply_timeouts_and_lease(
     response.set_body(new_body);
 }
 
-/// Apply the common post-transport policy to every successful route.
-///
-/// Receives the transported response plus the prepared policy: Alt-Svc
-/// learning (learnable routes only), 101 upgrade accounting, decompression
-/// wrapping, decoded-size limiting, then read/total-timeout + pool-lease
-/// attachment.
+/// Joins every `Content-Encoding` field in wire order.
+fn joined_content_encoding(headers: &http::HeaderMap) -> Result<Option<String>> {
+    let mut joined: Option<String> = None;
+    for value in headers.get_all("content-encoding") {
+        let text = value.to_str().map_err(|_| {
+            crate::error::Error::Decompression("non-UTF-8 content-encoding header".into())
+        })?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match &mut joined {
+            Some(existing) => {
+                existing.push_str(", ");
+                existing.push_str(trimmed);
+            }
+            None => joined = Some(trimmed.to_owned()),
+        }
+    }
+    Ok(joined)
+}
+
+/// Apply common metadata, decoding, size, timeout, and lease policy.
 #[allow(
     clippy::too_many_arguments,
     reason = "the post-transport policy takes the response, the route facts and the limit inputs explicitly so one function owns the whole finalization sequence"
@@ -70,10 +72,8 @@ pub(super) fn finalize_response(
     read_timeout: Option<Duration>,
     total_deadline: Option<ResponseDeadline>,
 ) -> Result<Response> {
-    // Authenticated Alt-Svc learning: only from learnable routes
-    // (Standard/Direct/H3) with `https`, verified TLS, no proxy. UDS, SNI,
-    // and proxy routes never install alternatives. Logical origin only;
-    // alternative authorities never change cookies/auth/Host/security.
+    // Learn Alt-Svc only from verified HTTPS direct/standard/H3 routes.
+    // Proxy, UDS, and SNI routes cannot install alternatives; logical origin stays authoritative.
     #[cfg(feature = "http3")]
     {
         let learnable = matches!(
@@ -93,9 +93,7 @@ pub(super) fn finalize_response(
     #[cfg(not(feature = "http3"))]
     let _ = (route, via_proxy);
 
-    // Record successfully captured 101 upgrades as protocol connections.
-    // Ordinary pooled responses remain uncounted here; logical requests are
-    // counted by `PoolMetrics`.
+    // Count captured 101 upgrades here; pooled logical requests use `PoolMetrics`.
     if response
         .network_stream()
         .is_some_and(crate::network_stream::NetworkStream::is_upgraded)
@@ -104,11 +102,7 @@ pub(super) fn finalize_response(
     }
 
     if decompression_enabled {
-        let content_encoding = response
-            .headers()
-            .get("content-encoding")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let content_encoding = joined_content_encoding(response.headers())?;
 
         let limit = crate::compression::DecompressionLimit {
             max_decoded_body_size,
@@ -123,13 +117,48 @@ pub(super) fn finalize_response(
     }
 
     if let Some(max) = max_decoded_body_size {
-        // EncodedStreaming merges this value into its existing decompression
-        // limit; unencoded streaming bodies get the limiting wrapper here.
-        // This does not add a second decoded-size stream layer.
+        // Encoded streams merge this limit; only unencoded streams need a wrapper.
+        // Avoid adding a second decoded-size layer.
         response.body = response.body.limit_decoded_size(max)?;
     }
 
     apply_timeouts_and_lease(&mut response, guard, read_timeout, total_deadline);
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn joined_content_encoding_preserves_all_fields_in_order() {
+        let mut headers = HeaderMap::new();
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        headers.append("content-encoding", HeaderValue::from_static(" br "));
+        assert_eq!(
+            joined_content_encoding(&headers).unwrap().as_deref(),
+            Some("gzip, br")
+        );
+    }
+
+    #[test]
+    fn joined_content_encoding_skips_empty_and_rejects_non_utf8() {
+        let mut headers = HeaderMap::new();
+        headers.append("content-encoding", HeaderValue::from_static(" "));
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        assert_eq!(
+            joined_content_encoding(&headers).unwrap().as_deref(),
+            Some("gzip")
+        );
+
+        let mut invalid = HeaderMap::new();
+        invalid.append(
+            "content-encoding",
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        let err = joined_content_encoding(&invalid).unwrap_err();
+        assert_eq!(err.kind(), "decompression");
+    }
 }

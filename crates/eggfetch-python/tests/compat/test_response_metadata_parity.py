@@ -1,4 +1,4 @@
-"""Phase 2 Track 3: Response protocol metadata parity tests."""
+"""Response protocol metadata parity tests."""
 
 import pytest
 
@@ -6,7 +6,7 @@ from eggfetch.compat.httpx import Response, Request, URL
 
 
 class TestHttpVersionFromExtensions:
-    """3.1 Treat response extensions as the source of protocol metadata."""
+    """Treat response extensions as the source of protocol metadata."""
 
     def test_http_version_from_bytes_extension(self):
         resp = Response(
@@ -54,7 +54,7 @@ class TestHttpVersionFromExtensions:
 
 
 class TestRequestAttachment:
-    """3.2 Preserve request and URL attachment."""
+    """Preserve request and URL attachment."""
 
     def test_request_attached(self):
         req = Request("GET", "https://example.com/path")
@@ -81,7 +81,7 @@ class TestRequestAttachment:
 
 
 class TestElapsedTiming:
-    """3.3 Measure elapsed time."""
+    """Measure elapsed time."""
 
     def test_elapsed_unavailable_before_read_streaming(self):
         def gen():

@@ -12,7 +12,6 @@ from eggfetch.compat.httpx import (
 )
 
 
-# ── Client params + request params ──────────────────────────────────────
 
 class TestParamsMerging:
     def test_client_params_used_when_no_request_params(self):
@@ -38,7 +37,6 @@ class TestParamsMerging:
         assert req.params["a"] == "1"
 
 
-# ── Client headers + request headers ────────────────────────────────────
 
 class TestHeadersMerging:
     def test_client_headers_used_when_no_request_headers(self):
@@ -68,8 +66,28 @@ class TestHeadersMerging:
         )
         assert req.headers["x-req"] == "val"
 
+    def test_request_headers_accept_pair_list(self):
+        client = Client(headers={"x-client": "val"})
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            headers=[("x-req", "one"), ("x-req", "two")],
+        )
+        assert req.headers["x-client"] == "val"
+        assert req.headers.get_list("x-req") == ["one", "two"]
 
-# ── Client cookies + request cookies ────────────────────────────────────
+    def test_request_headers_accept_mapping_subclass(self):
+        from types import MappingProxyType
+
+        client = Client()
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            headers=MappingProxyType({"x-req": "val"}),
+        )
+        assert req.headers["x-req"] == "val"
+
+
 
 class TestCookiesMerging:
     def test_client_cookies_used_when_no_request_cookies(self):
@@ -99,8 +117,44 @@ class TestCookiesMerging:
         )
         assert req.cookies["a"] == "1"
 
+    def test_request_cookies_accept_pair_list(self):
+        client = Client(cookies={"a": "1"})
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            cookies=[("b", "2"), ("c", "3")],
+        )
+        assert req.cookies["a"] == "1"
+        assert req.cookies["b"] == "2"
+        assert req.cookies["c"] == "3"
 
-# ── base_url + relative URL ────────────────────────────────────────────
+    def test_request_cookies_accept_mapping_subclass(self):
+        from types import MappingProxyType
+
+        client = Client()
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            cookies=MappingProxyType({"a": "1"}),
+        )
+        assert req.cookies["a"] == "1"
+
+    def test_async_client_merge_accepts_pairs(self):
+        from eggfetch.compat.httpx import AsyncClient
+
+        client = AsyncClient(headers={"x-client": "val"}, cookies={"a": "1"})
+        req = client.build_request(
+            "GET",
+            "https://example.com",
+            headers=[("x-req", "two")],
+            cookies=[("b", "2")],
+        )
+        assert req.headers["x-client"] == "val"
+        assert req.headers["x-req"] == "two"
+        assert req.cookies["a"] == "1"
+        assert req.cookies["b"] == "2"
+
+
 
 class TestBaseUrlMerging:
     def test_relative_url_joined(self):
@@ -126,7 +180,6 @@ class TestBaseUrlMerging:
         assert req.url.host == "example.com"
 
 
-# ── timeout override ────────────────────────────────────────────────────
 
 class TestTimeoutOverride:
     def test_client_timeout_used(self):
@@ -139,7 +192,6 @@ class TestTimeoutOverride:
         # The per-request timeout override happens at send() level
 
 
-# ── auth override ──────────────────────────────────────────────────────
 
 class TestAuthOverride:
     def test_client_auth(self):

@@ -1,23 +1,4 @@
-//! Response decompression.
-//!
-//! Provides streaming decompression of response bodies based on
-//! `Content-Encoding` headers. Supports gzip, deflate, brotli, and
-//! zstd via feature-gated `async-compression` decoders.
-//!
-//! # Policy
-//!
-//! When automatic decompression is enabled (the default when any
-//! compression feature is compiled in), the client:
-//!
-//! 1. Advertises supported encodings in `Accept-Encoding`.
-//! 2. Decodes compressed response bodies transparently.
-//! 3. Strips `Content-Encoding` and `Content-Length` from decoded
-//!    response headers.
-//!
-//! If the server responds with an unsupported encoding and automatic
-//! decompression is enabled, an `Error::UnsupportedContentEncoding`
-//! is returned. If decompression is disabled, the raw bytes pass
-//! through unchanged.
+//! Streaming and buffered response-body decompression for supported content codings.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -27,10 +8,6 @@ use crate::body::BoxBytesStream;
 use crate::error::{Error, Result};
 
 /// Limits applied during response body decompression.
-///
-/// Nested content encodings are additionally capped at 4 layers
-/// (`MAX_NESTING_DEPTH`); `max_decompression_ratio` remains the primary
-/// defense against large expansion ratios.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DecompressionLimit {
     /// Hard limit on total decoded bytes.
@@ -110,9 +87,7 @@ impl DecompressionLimit {
     }
 }
 
-/// Maximum number of nested content encodings we will attempt to
-/// decode. This prevents stack overflow or excessive resource use
-/// from adversarial multi-layer compression.
+/// Maximum nested content-encoding depth.
 const MAX_NESTING_DEPTH: usize = 4;
 
 /// A content coding identifier.
@@ -167,13 +142,8 @@ pub fn accept_encoding_value() -> Option<&'static str> {
 
     VALUE
         .get_or_init(|| {
-            // Order matches mainstream client defaults (most common first).
-            //
-            // Only advertise codings whose streaming decoder is compiled
-            // in; advertising an encoding without its decoder makes a
-            // compliant server produce responses we cannot decode.
-            // The pushes are feature-gated, so `vec![]` cannot express
-            // this sequence.
+            // Advertise only compiled-in decoders; otherwise a compliant server
+            // may send a response this client cannot decode.
             #[allow(
                 clippy::vec_init_then_push,
                 reason = "the advertised codings are pushed under per-codec feature gates, so a vec! literal cannot express the compiled-in subset"
@@ -200,20 +170,9 @@ pub fn accept_encoding_value() -> Option<&'static str> {
         .as_deref()
 }
 
-/// Parse a `Content-Encoding` header value into an ordered list of
-/// content codings. The list is in wire order (outermost first).
-///
-/// `identity` tokens (RFC 9110 §8.4, meaning "no encoding") are no-ops
-/// and are skipped.
-///
-/// Unknown tokens are silently dropped here: this function must only be
-/// called after [`validate_content_encodings`] has rejected unsupported
-/// codings (see `decompress_stream` / `finalize.rs`). Keep the two
-/// coupled — calling this alone on unvalidated input would silently
-/// ignore an encoding instead of erroring.
-///
-/// Returns `None` if the header is empty, contains only whitespace, or
-/// contains only no-op codings such as bare `identity`.
+/// Parse validated `Content-Encoding` values in wire order (outermost first).
+/// Skips `identity`; call [`validate_content_encodings`] first because unknown
+/// tokens are ignored here. Returns `None` when no decoding is needed.
 pub(crate) fn parse_content_encodings(header: &str) -> Option<Vec<ContentCoding>> {
     let encodings: Vec<ContentCoding> = header
         .split(',')
@@ -229,18 +188,11 @@ pub(crate) fn parse_content_encodings(header: &str) -> Option<Vec<ContentCoding>
     }
 }
 
-/// Check whether a `Content-Encoding` header value contains only
-/// supported encodings.
-///
-/// `identity` (RFC 9110 §8.4) is a valid no-op coding and is accepted.
-///
-/// Returns `Ok(())` if the header is absent, empty, or all encodings
-/// are supported.
+/// Check whether all `Content-Encoding` tokens are supported; `identity` is valid.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedContentEncoding`] if any encoding is
-/// unsupported.
+/// Returns [`Error::UnsupportedContentEncoding`] for an unsupported token.
 pub fn validate_content_encodings(header_value: &str) -> Result<()> {
     for token in header_value.split(',') {
         let token = token.trim();
@@ -254,25 +206,13 @@ pub fn validate_content_encodings(header_value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Wrap a byte stream in decompression decoders based on the
-/// `Content-Encoding` header.
-///
-/// Decoders are applied in reverse order (innermost encoding first).
-/// For example, `Content-Encoding: gzip, br` means decode brotli
-/// first, then gzip.
-///
-/// Returns the original stream unchanged if there are no encodings
-/// to decode or if decompression is disabled.
+/// Wrap a stream with decoders for its `Content-Encoding` values.
+/// Decoders run in reverse wire order; disabled or empty coding returns the stream.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Decompression`] if the nesting depth exceeds the
-/// maximum or if a decoder fails. Returns
-/// [`Error::UnsupportedContentEncoding`] if any encoding is not
-/// supported by the compiled-in features. Returns
-/// [`Error::DecodedBodyTooLarge`] or
-/// [`Error::DecompressionRatioExceeded`] if the decoded body exceeds
-/// the configured limits.
+/// Returns an error for unsupported codings, decoder failures, excessive nesting,
+/// or configured decoded-size and ratio limits.
 pub fn decompress_stream(
     stream: BoxBytesStream,
     content_encoding: Option<&str>,
@@ -288,14 +228,11 @@ pub fn decompress_stream(
         _ => return Ok(stream),
     };
 
-    // Centralized validation so buffered and streaming paths handle invalid
-    // ratios identically (previously buffered treated NaN/inf/negative as
-    // unlimited while streaming errored per poll).
+    // Validate limits before decoding so buffered and streaming paths agree.
     limit.validate()?;
 
-    // Validate the complete wire value before parsing recognized codings.
-    // This keeps unsupported encodings and nesting-depth errors ordered the
-    // same way for streaming and buffered bodies.
+    // Validate the full header before parsing so both paths reject unsupported
+    // codings before checking nesting depth.
     validate_content_encodings(header)?;
 
     let Some(encodings) = parse_content_encodings(header) else {
@@ -310,35 +247,19 @@ pub fn decompress_stream(
         )));
     }
 
-    // Apply decoders in reverse order (innermost encoding first).
-    //
-    // Threat model for stacked encodings (e.g., `gzip, gzip`):
-    // - Each layer's `CountingStream` measures that layer's compressed
-    //   input. The first decoder's counter is the wire size; inner
-    //   decoders' counters measure the outer layer's *decompressed* output.
-    // - Per-layer `LimitingStream`s enforce `max_decompression_ratio`
-    //   against each layer's own input (catches `gzip(gzip(huge))` where
-    //   inner expansion is huge but outer is small).
-    // - The final `LimitingStream` enforces both `max_decoded_body_size`
-    //   and `max_decompression_ratio` against the outermost wire size
-    //   (catches cumulative expansion that stays under per-layer limits).
-    // Both checks are required; removing either would let an attacker
-    // craft sizes that stay under the remaining threshold.
+    // Per-layer limits catch intermediate expansion; the final limit catches
+    // cumulative expansion against wire size. Both are needed for stacked codings.
     let mut current = stream;
     let mut outer_counter = None;
     for encoding in encodings.into_iter().rev() {
         let counting = CountingStream::new(current);
         let counter = counting.counter();
         current = make_decoder(Box::pin(counting), encoding)?;
-        // The first decoder consumes the wire stream, so its counter is the
-        // only one that measures the original compressed body size.
         if outer_counter.is_none() {
             outer_counter = Some(Arc::clone(&counter));
         }
 
-        // Check every decoder against the bytes consumed for its own input
-        // layer. Comparing only the final output with the outermost wire
-        // size lets stacked encodings hide a large intermediate expansion.
+        // Check each layer against its own input to catch hidden intermediate expansion.
         if let Some(max_ratio) = limit.max_decompression_ratio {
             current = Box::pin(LimitingStream::new(
                 current,
@@ -361,18 +282,11 @@ pub fn decompress_stream(
     Ok(Box::pin(LimitingStream::new(current, limit, outer_counter)))
 }
 
-/// Decompress a fully buffered byte slice using synchronous decoding.
-///
-/// Used for response bodies that have already been collected into memory.
-/// Supports gzip/deflate via `flate2` and, when the corresponding
-/// features are enabled, brotli (`brotli` crate) and zstd (`zstd` crate).
+/// Decompress a buffered body synchronously.
 ///
 /// # Errors
 ///
-/// Returns an error if the content encoding is unsupported or
-/// decompression fails. Returns [`Error::DecodedBodyTooLarge`] or
-/// [`Error::DecompressionRatioExceeded`] if the decoded body exceeds
-/// the configured limits.
+/// Returns an error for unsupported codings, decode failures, or exceeded limits.
 #[allow(
     clippy::too_many_lines,
     reason = "the buffered decoder keeps the limit validation, the per-coding decode branches and the final size/ratio verdicts in one linear pass"
@@ -382,18 +296,13 @@ pub fn decompress_buffered(
     content_encoding: &str,
     limit: DecompressionLimit,
 ) -> Result<bytes::Bytes> {
-    // Validate decompression limit first so invalid ratios (NaN/inf/negative)
-    // are handled identically to the streaming path (previously buffered
-    // treated them as unlimited).
+    // Validate limits before decoding so buffered and streaming paths agree.
     limit.validate()?;
     // Validate before the pass-through so unsupported codings still fail.
     validate_content_encodings(content_encoding)?;
 
     let encodings = parse_content_encodings(content_encoding);
     let Some(encodings) = encodings else {
-        // Validation accepted every token; reaching this arm means only
-        // no-op codings (e.g. bare `identity`) were present, so the body
-        // is served unchanged.
         return Ok(bytes::Bytes::copy_from_slice(data));
     };
 
@@ -405,8 +314,6 @@ pub fn decompress_buffered(
         )));
     }
 
-    // Preserve the existing empty-body behavior while still routing the
-    // body through the same validation path as non-empty buffered bodies.
     if data.is_empty() {
         return Ok(bytes::Bytes::new());
     }
@@ -461,18 +368,11 @@ pub fn decompress_buffered(
                     let layer_input_len = current.len();
                     current =
                         sync_decode_flate2(&current, encoding, output_limit, ratio_is_tighter)?;
-                    if let Some(max_ratio) = limit.max_decompression_ratio {
-                        if layer_input_len > 0 {
-                            #[allow(
-                                clippy::cast_precision_loss,
-                                reason = "the flate2 layer ratio only compares decoded against compressed bytes, where f64 rounding above 2^53 cannot flip the threshold"
-                            )]
-                            let layer_ratio = current.len() as f64 / layer_input_len as f64;
-                            if layer_ratio > max_ratio {
-                                return Err(Error::DecompressionRatioExceeded);
-                            }
-                        }
-                    }
+                    check_layer_ratio(
+                        current.len(),
+                        layer_input_len,
+                        limit.max_decompression_ratio,
+                    )?;
                 }
                 #[cfg(not(any(feature = "compression-gzip", feature = "compression-deflate")))]
                 {
@@ -484,18 +384,11 @@ pub fn decompress_buffered(
                 {
                     let layer_input_len = current.len();
                     current = sync_decode_brotli(&current, output_limit, ratio_is_tighter)?;
-                    if let Some(max_ratio) = limit.max_decompression_ratio {
-                        if layer_input_len > 0 {
-                            #[allow(
-                                clippy::cast_precision_loss,
-                                reason = "the brotli layer ratio only compares decoded against compressed bytes, where f64 rounding above 2^53 cannot flip the threshold"
-                            )]
-                            let layer_ratio = current.len() as f64 / layer_input_len as f64;
-                            if layer_ratio > max_ratio {
-                                return Err(Error::DecompressionRatioExceeded);
-                            }
-                        }
-                    }
+                    check_layer_ratio(
+                        current.len(),
+                        layer_input_len,
+                        limit.max_decompression_ratio,
+                    )?;
                 }
                 #[cfg(not(feature = "compression-brotli"))]
                 {
@@ -507,18 +400,11 @@ pub fn decompress_buffered(
                 {
                     let layer_input_len = current.len();
                     current = sync_decode_zstd(&current, output_limit, ratio_is_tighter)?;
-                    if let Some(max_ratio) = limit.max_decompression_ratio {
-                        if layer_input_len > 0 {
-                            #[allow(
-                                clippy::cast_precision_loss,
-                                reason = "the zstd layer ratio only compares decoded against compressed bytes, where f64 rounding above 2^53 cannot flip the threshold"
-                            )]
-                            let layer_ratio = current.len() as f64 / layer_input_len as f64;
-                            if layer_ratio > max_ratio {
-                                return Err(Error::DecompressionRatioExceeded);
-                            }
-                        }
-                    }
+                    check_layer_ratio(
+                        current.len(),
+                        layer_input_len,
+                        limit.max_decompression_ratio,
+                    )?;
                 }
                 #[cfg(not(feature = "compression-zstd"))]
                 {
@@ -528,12 +414,8 @@ pub fn decompress_buffered(
         }
     }
 
-    // Final wire-size checks are mutually exclusive with the per-layer
-    // `output_limit` enforcement to keep the error kind stable when both
-    // limits are tight. When `output_limit` was ratio-derived, the size
-    // check is redundant (ratio*compressed < size) and would otherwise
-    // flip the error kind from `DecompressionRatioExceeded` to
-    // `DecodedBodyTooLarge` for the same logical violation.
+    // Keep the final wire-size checks separate so a ratio violation retains
+    // its error kind when the size limit is also tight.
     let size_violated = limit
         .max_decoded_body_size
         .is_some_and(|max| current.len() > max);
@@ -563,12 +445,29 @@ pub fn decompress_buffered(
     Ok(current)
 }
 
-/// Incrementally drain a sync decoder, enforcing `output_limit` per chunk.
-///
-/// Replaces `take(limit+1)` + `read_to_end` so a large `output_limit` does
-/// not grow the output `Vec` to the full budget in one call: reads use a
-/// fixed 8 KiB stack buffer and fail fast once the cumulative output
-/// exceeds the limit.
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-deflate",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+fn check_layer_ratio(decoded_len: usize, input_len: usize, max_ratio: Option<f64>) -> Result<()> {
+    if let Some(max_ratio) = max_ratio {
+        if input_len > 0 {
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "layer ratio compares decoded against compressed bytes; f64 rounding above 2^53 cannot flip the threshold"
+            )]
+            let ratio = decoded_len as f64 / input_len as f64;
+            if ratio > max_ratio {
+                return Err(Error::DecompressionRatioExceeded);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Drain a synchronous decoder in fixed-size chunks up to `output_limit`.
 #[cfg(any(
     feature = "compression-gzip",
     feature = "compression-deflate",
@@ -615,10 +514,8 @@ fn sync_decode_flate2(
             sync_read_limited(decoder, output_limit, ratio_is_tighter)
         }
         ContentCoding::Deflate => {
-            // HTTP `deflate` (RFC 9110 §8.4.1.2) is the zlib wrapper
-            // (RFC 1950), but some servers send raw deflate (RFC 1951).
-            // Try the wrapper first, then fall back to the raw stream so
-            // lenient receivers decode both framings.
+            // HTTP `deflate` is zlib-wrapped (RFC 9110 §8.4.1.2), but some servers
+            // send raw deflate; try the standard wrapper before the lenient fallback.
             let zlib = flate2::read::ZlibDecoder::new(&data[..]);
             if let ok @ Ok(_) = sync_read_limited(zlib, output_limit, ratio_is_tighter) {
                 ok
@@ -654,11 +551,7 @@ fn sync_decode_zstd(
     sync_read_limited(decoder, output_limit, ratio_is_tighter)
 }
 
-/// Returns `true` when `prefix` looks like an RFC 1950 zlib wrapper
-/// header: compression method 8 (deflate) with a valid FCHECK checksum.
-/// A raw deflate stream can pass this check by coincidence, so the check
-/// only selects the first decoder tried on the streaming path (the
-/// buffered path tries the wrapper and falls back to raw on failure).
+/// Checks for the RFC 1950 zlib wrapper header; raw deflate can match by chance.
 #[cfg(feature = "compression-deflate")]
 fn is_zlib_header(prefix: &[u8]) -> bool {
     let [cmf, flg, ..] = prefix else {
@@ -669,13 +562,8 @@ fn is_zlib_header(prefix: &[u8]) -> bool {
     cmf & 0x0F == 8 && (cmf * 256 + flg) % 31 == 0
 }
 
-/// Build the streaming `deflate` decoder with lazy framing selection.
-///
-/// HTTP `deflate` (RFC 9110 §8.4.1.2) is the zlib wrapper (RFC 1950), but
-/// some servers send raw deflate (RFC 1951). The first two bytes are
-/// sniffed once they arrive ([`is_zlib_header`]) and the decoder is
-/// selected then, so streaming never buffers the whole body for a decode
-/// retry. Split out of [`make_decoder`] to keep that function small.
+/// Selects zlib-wrapped or raw deflate after the first two bytes arrive.
+/// This avoids buffering the full stream for a decode retry.
 #[cfg(feature = "compression-deflate")]
 fn make_deflate_decoder(stream: BoxBytesStream) -> BoxBytesStream {
     use async_compression::tokio::bufread::{DeflateDecoder, ZlibDecoder};
@@ -697,19 +585,31 @@ fn make_deflate_decoder(stream: BoxBytesStream) -> BoxBytesStream {
             loop {
                 match state {
                     DeflateState::Sniffing(mut reader) => {
-                        let is_zlib = match reader.fill_buf().await {
-                            Ok(buf) => {
-                                if buf.is_empty() {
-                                    return None;
-                                }
-                                is_zlib_header(buf)
+                        let mut prefix = Vec::with_capacity(2);
+                        while prefix.len() < 2 {
+                            let buf = match reader.fill_buf().await {
+                                Ok(buf) => buf,
+                                Err(e) => return Some((Err(e), DeflateState::Done)),
+                            };
+                            if buf.is_empty() {
+                                break;
                             }
-                            Err(e) => return Some((Err(e), DeflateState::Done)),
-                        };
+                            let take = (2 - prefix.len()).min(buf.len());
+                            prefix.extend_from_slice(&buf[..take]);
+                            reader.consume(take);
+                        }
+                        if prefix.is_empty() {
+                            return None;
+                        }
+                        let is_zlib = is_zlib_header(&prefix);
+                        let replay = BufReader::new(tokio::io::AsyncReadExt::chain(
+                            std::io::Cursor::new(prefix),
+                            reader,
+                        ));
                         let decoder: std::pin::Pin<Box<dyn AsyncRead + Send>> = if is_zlib {
-                            Box::pin(ZlibDecoder::new(reader))
+                            Box::pin(ZlibDecoder::new(replay))
                         } else {
-                            Box::pin(DeflateDecoder::new(reader))
+                            Box::pin(DeflateDecoder::new(replay))
                         };
                         state = DeflateState::Decoding(ReaderStream::new(decoder));
                     }
@@ -728,6 +628,36 @@ fn make_deflate_decoder(stream: BoxBytesStream) -> BoxBytesStream {
     Box::pin(stream)
 }
 
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+fn async_decoder_reader(stream: BoxBytesStream) -> impl tokio::io::AsyncBufRead + Send {
+    use futures_util::StreamExt;
+    use tokio::io::BufReader;
+    use tokio_util::io::StreamReader;
+
+    let mapped = stream.map(|r| r.map_err(|e| std::io::Error::other(e.to_string())));
+    BufReader::new(StreamReader::new(mapped))
+}
+
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+fn finish_decoder<D>(decoder: D) -> BoxBytesStream
+where
+    D: tokio::io::AsyncRead + Send + 'static,
+{
+    use futures_util::StreamExt;
+    use tokio_util::io::ReaderStream;
+
+    let stream = ReaderStream::new(decoder);
+    Box::pin(stream.map(|r| r.map_err(|e| Error::Decompression(e.to_string()))))
+}
+
 /// Create a decoder for a single content coding.
 #[allow(
     clippy::unnecessary_wraps,
@@ -741,19 +671,10 @@ fn make_decoder(stream: BoxBytesStream, encoding: ContentCoding) -> Result<BoxBy
             #[cfg(feature = "compression-gzip")]
             {
                 use async_compression::tokio::bufread::GzipDecoder;
-                use futures_util::StreamExt;
-                use tokio::io::BufReader;
-                use tokio_util::io::{ReaderStream, StreamReader};
 
-                // Map locally to keep the conversion private; the decoder
-                // boundary keeps its explicit `Error::Decompression` text.
-                let mapped = stream.map(|r| r.map_err(|e| std::io::Error::other(e.to_string())));
-                let reader = StreamReader::new(mapped);
-                let decoder = GzipDecoder::new(BufReader::new(reader));
-                let stream = ReaderStream::new(decoder);
-                Ok(Box::pin(stream.map(|r| {
-                    r.map_err(|e| Error::Decompression(e.to_string()))
-                })))
+                Ok(finish_decoder(GzipDecoder::new(async_decoder_reader(
+                    stream,
+                ))))
             }
             #[cfg(not(feature = "compression-gzip"))]
             {
@@ -774,17 +695,10 @@ fn make_decoder(stream: BoxBytesStream, encoding: ContentCoding) -> Result<BoxBy
             #[cfg(feature = "compression-brotli")]
             {
                 use async_compression::tokio::bufread::BrotliDecoder;
-                use futures_util::StreamExt;
-                use tokio::io::BufReader;
-                use tokio_util::io::{ReaderStream, StreamReader};
 
-                let mapped = stream.map(|r| r.map_err(|e| std::io::Error::other(e.to_string())));
-                let reader = StreamReader::new(mapped);
-                let decoder = BrotliDecoder::new(BufReader::new(reader));
-                let stream = ReaderStream::new(decoder);
-                Ok(Box::pin(stream.map(|r| {
-                    r.map_err(|e| Error::Decompression(e.to_string()))
-                })))
+                Ok(finish_decoder(BrotliDecoder::new(async_decoder_reader(
+                    stream,
+                ))))
             }
             #[cfg(not(feature = "compression-brotli"))]
             {
@@ -795,17 +709,10 @@ fn make_decoder(stream: BoxBytesStream, encoding: ContentCoding) -> Result<BoxBy
             #[cfg(feature = "compression-zstd")]
             {
                 use async_compression::tokio::bufread::ZstdDecoder;
-                use futures_util::StreamExt;
-                use tokio::io::BufReader;
-                use tokio_util::io::{ReaderStream, StreamReader};
 
-                let mapped = stream.map(|r| r.map_err(|e| std::io::Error::other(e.to_string())));
-                let reader = StreamReader::new(mapped);
-                let decoder = ZstdDecoder::new(BufReader::new(reader));
-                let stream = ReaderStream::new(decoder);
-                Ok(Box::pin(stream.map(|r| {
-                    r.map_err(|e| Error::Decompression(e.to_string()))
-                })))
+                Ok(finish_decoder(ZstdDecoder::new(async_decoder_reader(
+                    stream,
+                ))))
             }
             #[cfg(not(feature = "compression-zstd"))]
             {
@@ -815,16 +722,10 @@ fn make_decoder(stream: BoxBytesStream, encoding: ContentCoding) -> Result<BoxBy
     }
 }
 
-/// A stream wrapper that counts the compressed bytes yielded by the
-/// underlying stream. The count is exposed via a shared
-/// `Arc<AtomicUsize>` so that downstream limiters can read the
-/// compressed byte count without needing to see the raw stream.
+/// Counts input bytes so limiters can enforce per-layer and cumulative ratios.
 ///
-/// For stacked decoders the *outer* `CountingStream` (first in the chain)
-/// counts wire bytes; inner counters count the outer layer's decompressed
-/// output. The outer counter is used for the final cumulative ratio
-/// check, while each inner counter drives its own per-layer ratio check
-/// (see `decompress_stream` docs).
+/// For stacked decoders, the outer counter measures wire bytes; inner counters
+/// measure each preceding decoder's output.
 struct CountingStream {
     inner: BoxBytesStream,
     count: Arc<AtomicUsize>,
@@ -843,10 +744,7 @@ impl CountingStream {
     }
 }
 
-/// Atomically add `amount` to `counter`, saturating at `usize::MAX`
-/// instead of wrapping. A wrapped counter would under-report compressed
-/// bytes and silently disable a configured decompression-ratio limit
-/// mid-stream.
+/// Saturating addition prevents counter wrap from disabling ratio limits.
 fn saturating_fetch_add(counter: &AtomicUsize, amount: usize) {
     let mut current = counter.load(Ordering::Acquire);
     loop {
@@ -923,15 +821,12 @@ impl LimitingStream {
         }
         if let Some(max_ratio) = self.limit.max_decompression_ratio {
             if !max_ratio.is_finite() || max_ratio <= 0.0 {
-                // Invalid configuration surfaces as a decompression error;
-                // record it as a terminal ratio failure so we still fuse.
+                // Record invalid limits as terminal failures so the stream fuses.
                 return Err(LimitExceededKind::Ratio);
             }
             let compressed = self.compressed_counter.load(Ordering::Acquire);
             if compressed == 0 {
-                // No compressed bytes observed yet: any decoded output
-                // already exceeds any finite ratio, so fail closed instead
-                // of emitting an unbounded zip-bomb prefix up to the chunk size.
+                // Output without compressed input exceeds every finite ratio.
                 if self.decoded_bytes > 0 {
                     return Err(LimitExceededKind::Ratio);
                 }
@@ -949,8 +844,7 @@ impl LimitingStream {
         match kind {
             LimitExceededKind::Size => Error::DecodedBodyTooLarge,
             LimitExceededKind::Ratio => {
-                // Preserve the invalid-ratio configuration message; all
-                // genuine ratio violations map to `DecompressionRatioExceeded`.
+                // Preserve invalid-limit errors; ratio violations use their own kind.
                 if limit
                     .max_decompression_ratio
                     .is_some_and(|r| !r.is_finite() || r <= 0.0)
@@ -975,18 +869,14 @@ impl futures_core::Stream for LimitingStream {
     ) -> std::task::Poll<Option<Self::Item>> {
         use std::pin::Pin;
 
-        // Once the limit trips, fuse without polling inner again (see
-        // `LimitedResponseStream`: `None` keeps `collect` terminating;
-        // callers already observed the first error).
+        // Fuse after the first error so later polls do not consume the stream.
         if self.limit_exceeded.is_some() {
             return std::task::Poll::Ready(None);
         }
 
         match Pin::new(&mut self.inner).poll_next(cx) {
             std::task::Poll::Ready(Some(Ok(chunk))) => {
-                // Saturate instead of wrapping: a wrapped counter would
-                // permanently disable the limit mid-stream on targets
-                // where `usize` is narrower than the body size.
+                // Saturation prevents wraparound from disabling the limit.
                 self.decoded_bytes = self.decoded_bytes.saturating_add(chunk.len());
                 if let Err(kind) = self.check_limit() {
                     self.limit_exceeded = Some(kind);
@@ -1149,9 +1039,7 @@ mod tests {
 
     #[test]
     fn accept_encoding_advertises_only_supported_decoders() {
-        // Every coding advertised in Accept-Encoding must have a working
-        // streaming decoder for the compiled-in feature set; otherwise a
-        // compliant server can produce responses we cannot decode.
+        // Every advertised coding must have a compiled-in decoder.
         let Some(value) = accept_encoding_value() else {
             return;
         };
@@ -1192,8 +1080,7 @@ mod tests {
 
     #[test]
     fn decompress_buffered_identity_passthrough() {
-        // RFC 9110 §8.4: `identity` means "no encoding"; the body must be
-        // served unchanged instead of raising UnsupportedContentEncoding.
+        // RFC 9110 §8.4 defines `identity` as a no-op coding.
         assert_eq!(
             &decompress_buffered(b"plain body", "identity", DecompressionLimit::new()).unwrap()[..],
             b"plain body"
@@ -1253,6 +1140,29 @@ mod tests {
     }
 
     #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn deflate_stream_sniffs_single_byte_chunks() {
+        use std::io::Write;
+        let plain = b"hello deflate world, hello again";
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        zlib.write_all(plain).unwrap();
+        let zlib = zlib.finish().unwrap();
+
+        let chunks: Vec<Result<bytes::Bytes>> = zlib
+            .into_iter()
+            .map(|byte| Ok(bytes::Bytes::copy_from_slice(&[byte])))
+            .collect();
+        let input: BoxBytesStream = Box::pin(futures_util::stream::iter(chunks));
+        let mut decoded =
+            decompress_stream(input, Some("deflate"), true, DecompressionLimit::new()).unwrap();
+        let mut output = Vec::new();
+        while let Some(chunk) = futures_util::StreamExt::next(&mut decoded).await {
+            output.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(&output[..], &plain[..]);
+    }
+
+    #[cfg(feature = "compression-deflate")]
     #[test]
     fn zlib_header_sniff_classifies_framing() {
         assert!(!is_zlib_header(&[]));
@@ -1309,11 +1219,8 @@ mod tests {
     #[cfg(feature = "compression-gzip")]
     #[test]
     fn decompression_limit_ratio_enforced_per_layer() {
-        // Stacked encodings: the middle layer stores near-incompressible
-        // data, so the cumulative expansion measured against the wire size
-        // is *smaller* than the inner layer's own expansion. A per-layer
-        // limit between the two must reject even though the old
-        // final-size-vs-outermost-length check would have passed.
+        // The inner layer expands more than the cumulative wire ratio, so a
+        // limit between them must still reject the intermediate expansion.
         let payload = vec![b'a'; 5000];
         let inner = gzip_compress(&payload);
         let outer = gzip_compress(&inner);
@@ -1340,7 +1247,6 @@ mod tests {
         let err = decompress_buffered(&outer, "gzip, gzip", limit).unwrap_err();
         assert_eq!(err.kind(), "decompression_ratio_exceeded");
 
-        // With no ratio limit both layers decode fine.
         let ok = decompress_buffered(&outer, "gzip, gzip", DecompressionLimit::default()).unwrap();
         assert_eq!(&ok[..], &payload[..]);
     }
@@ -1377,9 +1283,7 @@ mod tests {
     #[cfg(feature = "compression-gzip")]
     #[tokio::test]
     async fn decompression_stream_enforces_ratio_against_wire_size() {
-        // Both individual layers stay below the limit, but their cumulative
-        // expansion exceeds it. The final check must use the original wire
-        // size rather than the inner layer's size.
+        // Cumulative expansion must be measured against the original wire size.
         let payload: Vec<u8> = (0usize..5000)
             .map(|i| u8::try_from((i * 73 + i / 17) % 251).expect("value is below 251"))
             .collect();
@@ -1475,7 +1379,6 @@ mod tests {
         assert_eq!(counter.load(Ordering::Relaxed), usize::MAX - 1);
         saturating_fetch_add(&counter, 5);
         assert_eq!(counter.load(Ordering::Relaxed), usize::MAX);
-        // Further adds stay pinned at the maximum.
         saturating_fetch_add(&counter, 5);
         assert_eq!(counter.load(Ordering::Relaxed), usize::MAX);
     }
@@ -1491,9 +1394,7 @@ mod tests {
         )]));
         let counter = Arc::new(AtomicUsize::new(0));
         let mut limited = LimitingStream::new(stream, limit, counter);
-        // Simulate a saturated counter (e.g. >4 GiB decoded on a 32-bit
-        // target): the size limit must still trip instead of wrapping to a
-        // small value and passing.
+        // A saturated counter must still trip the size limit.
         limited.decoded_bytes = usize::MAX;
         let err = futures_util::StreamExt::next(&mut limited)
             .now_or_never()

@@ -1,21 +1,10 @@
-"""``import httpx`` backed by eggfetch — the single source for both replacement packages.
+"""``import httpx`` backed by eggfetch — single source for both distributions.
 
-This module is the one place the eggfetch-backed ``httpx`` replacement code
-exists. Two distributions package this file; they differ only in their
-distribution metadata:
-
-- ``httpx-eggfetch-shim`` (``compat/httpx-shim/``) — the convenience
-  distribution for environments where downstream code imports ``httpx``
-  directly and cannot be modified.
-- ``httpx`` (``compat/httpx-controlled-replacement/``) — the controlled
-  replacement artifact consumed by the Stage C downstream qualification path.
-
-Neither distribution may be published to public PyPI as ``httpx``. The
-controlled replacement exists solely for qualification; the shim exists so
-that downstream consumers can be pointed at eggfetch's compatibility layer.
-
-Both builds package this file through setuptools' ``package-dir`` mapping, so
-the runtime code is not duplicated in either source tree.
+Packaged by ``compat/httpx-shim`` (convenience shim for downstream code that
+imports ``httpx`` directly) and ``compat/httpx-controlled-replacement`` (Stage C
+controlled replacement for qualification). Both use setuptools
+``package-dir``, so runtime code is not duplicated. Never publish either
+distribution to PyPI as ``httpx``.
 """
 
 from eggfetch.compat.httpx import *  # noqa: F401,F403

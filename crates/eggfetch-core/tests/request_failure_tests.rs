@@ -1,6 +1,4 @@
-// This target exercises the caller-supplied resolved-destination request option, which the lean profile compiles out.
-// It therefore requires `advanced-routing` and compiles to an empty
-// test binary under a profile that omits them.
+// Exercises resolved-destination options under advanced routing; empty without that feature.
 #![allow(missing_docs)]
 #![cfg(all(feature = "advanced-routing", feature = "high-level-url"))]
 

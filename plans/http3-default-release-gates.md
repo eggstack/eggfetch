@@ -123,3 +123,15 @@ owned tasks and bounded shutdown; runtime source, manifests, lockfile and
 package build configuration are unchanged. Artifact provenance remains the
 frozen commit above, not this fixture/documentation revision. A true
 IPv6-only network and remaining macOS release evidence are still outstanding.
+
+### Dec 27 reconciliation with current main
+
+Main advanced to `3476a81d373ab1796874eeda7e59c3517c9dfb2c` with
+core, proxy, transport, Python, CLI, and packaging fixes. The old native
+and package proof on `bba1046` and `e9804db` is retained only as historical
+evidence. The combined source must be frozen and independently rerun:
+ordinary CI, focused actual wire gates, Rust API oracle, Stage C
+facades/downstream/security and full installed wheel/sdist matrix.
+No package or native platform qualification transfers automatically.
+Preserve current main's compatibility and security fixes. Do not
+retry old missing macOS jobs to qualify this new combined source.

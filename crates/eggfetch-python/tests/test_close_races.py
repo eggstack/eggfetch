@@ -18,9 +18,6 @@ from conftest import _ThreadingHTTPServer
 import eggfetch
 
 
-# ---------------------------------------------------------------------------
-# Local test server with delayed response
-# ---------------------------------------------------------------------------
 
 
 class _SlowHandler(http.server.BaseHTTPRequestHandler):
@@ -50,9 +47,6 @@ def slow_server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Sync client: close during request
-# ---------------------------------------------------------------------------
 
 
 class TestSyncCloseDuringRequest:
@@ -144,9 +138,6 @@ class TestSyncCloseDuringRequest:
             assert results[0] in ("success", "closed")
 
 
-# ---------------------------------------------------------------------------
-# Async client: close during request
-# ---------------------------------------------------------------------------
 
 
 class TestAsyncCloseDuringRequest:
@@ -222,9 +213,6 @@ class TestAsyncCloseDuringRequest:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Context manager: close during request
-# ---------------------------------------------------------------------------
 
 
 class TestContextManagerCloseDuringRequest:

@@ -1,19 +1,7 @@
-//! Closure evidence for the core duplicate-helper consolidation (M010).
+//! Source-level checks that duplicated core rules live in one shared helper.
 //!
-//! The tests in this file are *source-level* evidence, not behavioral
-//! fixtures. Each cluster of the consolidation moved one rule into one
-//! shared helper; the tests below count how many places in `eggfetch-core`
-//! still spell that rule out, so a future edit that reintroduces a second
-//! copy fails here instead of silently drifting.
-//!
-//! The counts are made over the crate's `src/` tree only. The frozen
-//! diagnostic texts live in this file, which is not part of the scanned
-//! tree, so a test that pins a text does not look like a second copy of
-//! the rule.
-//!
-//! The file also carries the public-API evidence for cluster D (a
-//! non-HTTP(S) scheme never reaches the origin normalization) and cluster G
-//! (a non-UTF-8 wire target extension keeps its error kind and message).
+//! These tests count occurrences in the `eggfetch-core` `src/` tree and pin
+//! public error behavior for scheme validation and non-UTF-8 wire targets.
 #![cfg(feature = "high-level-url")]
 #![allow(
     clippy::missing_panics_doc,

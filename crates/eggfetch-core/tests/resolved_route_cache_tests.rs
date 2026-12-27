@@ -1,6 +1,4 @@
-// This target exercises the caller-supplied resolved-destination request option and the redirect-following client builder, which the lean profile compiles out.
-// It therefore requires `advanced-routing` and `redirects` and compiles to an empty
-// test binary under a profile that omits them.
+// Exercises resolved-destination routing and redirects; empty without those features.
 #![allow(
     missing_docs,
     dead_code,

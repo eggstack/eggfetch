@@ -1,4 +1,4 @@
-"""Executable HTTPX 0.28.1 timeout reference evidence for corrective closure."""
+"""Executable HTTPX 0.28.1 timeout reference evidence."""
 
 from __future__ import annotations
 

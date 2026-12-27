@@ -7,21 +7,11 @@ use pyo3::prelude::*;
 
 /// Python wrapper for an `eggfetch` retry policy.
 ///
-/// Controls which requests are retried, how many times, and with what
-/// backoff strategy.
-///
-/// Args:
-///     `max_attempts`: Maximum total attempts including the first request (default 1, meaning no retries).
-///     `backoff_factor`: Exponential backoff factor (default 0.5).
-///     `max_delay`: Maximum delay between retries in seconds (default 30.0).
-///     `initial_delay`: Initial delay before the first retry in seconds (default 0.5).
-///     `statuses`: Set of HTTP status codes that trigger a retry (default: {408, 429, 502, 503, 504}).
-///     `respect_retry_after`: Whether to respect Retry-After headers (default False).
-///     `allow_post`: Whether POST requests may be retried (default False).
-///     `allow_put`: Whether PUT requests may be retried (default False).
-///     `allow_delete`: Whether DELETE requests may be retried (default False).
-///     `allow_patch`: Whether PATCH requests may be retried (default False).
-///     `max_elapsed`: Maximum total elapsed time across all attempts in seconds (default None, no limit).
+/// Controls which requests are retried, how many attempts, and backoff.
+/// Defaults: `max_attempts=1`, `backoff_factor=0.5`, `max_delay=30.0`,
+/// `initial_delay=0.5`, `statuses={408, 429, 502, 503, 504}`,
+/// `respect_retry_after=False`, per-method retry flags `False`, and
+/// `max_elapsed=None`.
 #[pyclass(name = "Retry", frozen, from_py_object)]
 #[derive(Clone)]
 pub struct PyRetry {

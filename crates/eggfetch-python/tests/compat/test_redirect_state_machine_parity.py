@@ -1,4 +1,4 @@
-"""Phase 4 Track 2: Redirect state machine parity tests.
+"""Redirect state machine parity tests.
 
 Tests for Python-level redirect handling matching HTTPX 0.28.1 behavior:
 - Method rewriting (301/302/303/307/308)
@@ -23,11 +23,10 @@ from eggfetch.compat.httpx import (
 )
 
 
-# ── Redirect method rewriting ────────────────────────────────────────
 
 
 class TestRedirectMethodRewriting:
-    """2.1 Match reference method rewriting."""
+    """Match reference method rewriting."""
 
     def test_303_changes_post_to_get(self):
         """303 See Other: non-HEAD methods become GET."""
@@ -114,11 +113,10 @@ class TestRedirectMethodRewriting:
             assert resp.text == "method=GET"
 
 
-# ── Redirect URL resolution ──────────────────────────────────────────
 
 
 class TestRedirectURLResolution:
-    """2.2 Resolve redirect URLs correctly."""
+    """Resolve redirect URLs correctly."""
 
     def test_absolute_location(self):
         """Absolute Location header."""
@@ -201,11 +199,10 @@ class TestRedirectURLResolution:
         ]
 
 
-# ── Header stripping across origins ──────────────────────────────────
 
 
 class TestRedirectHeaderStripping:
-    """2.3 Strip sensitive headers across origins."""
+    """Strip sensitive headers across origins."""
 
     def test_cross_origin_strips_authorization(self):
         """Authorization header is stripped on cross-origin redirect."""
@@ -291,11 +288,10 @@ class TestRedirectHeaderStripping:
             assert "from_redirect=yes" in resp.text
 
 
-# ── Manual redirect behavior ─────────────────────────────────────────
 
 
 class TestManualRedirect:
-    """2.5 Manual redirect behavior."""
+    """Manual redirect behavior."""
 
     def test_follow_redirects_false_sets_next_request(self):
         """With follow_redirects=False, next_request is set."""
@@ -335,7 +331,6 @@ class TestManualRedirect:
             assert resp.next_request is not None
 
 
-# ── Redirect history ─────────────────────────────────────────────────
 
 
 class TestRedirectHistory:
@@ -378,11 +373,10 @@ class TestRedirectHistory:
             assert len(resp.history) == 0
 
 
-# ── max_redirects enforcement ────────────────────────────────────────
 
 
 class TestMaxRedirects:
-    """2.6 Enforce max_redirects."""
+    """Enforce max_redirects."""
 
     def test_too_many_redirects(self):
         """Raises TooManyRedirects when limit exceeded."""
@@ -426,7 +420,6 @@ class TestMaxRedirects:
             assert resp.status_code == 200
 
 
-# ── Async variants ───────────────────────────────────────────────────
 
 
 class TestAsyncRedirects:

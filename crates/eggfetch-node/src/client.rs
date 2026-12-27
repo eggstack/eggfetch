@@ -16,9 +16,8 @@ struct ClientHandleInner {
     ptr: std::sync::Mutex<*mut eggfetch_ffi::ClientHandle>,
 }
 
-// SAFETY: the pointee is `Send + Sync` per eggfetch-ffi; the raw pointer is
-// only accessed under the mutex and is freed exactly once by
-// `Drop for ClientHandleInner`.
+// SAFETY: the pointee is `Send + Sync`; the raw pointer is accessed only
+// under the mutex and freed once by `Drop for ClientHandleInner`.
 unsafe impl Send for ClientHandleInner {}
 unsafe impl Sync for ClientHandleInner {}
 
@@ -40,24 +39,12 @@ impl Drop for ClientHandleInner {
 
 /// HTTP client wrapping eggfetch-ffi.
 ///
-/// The underlying `ClientHandle` is shared via `Arc<ClientHandleInner>` so
-/// in-flight `spawn_blocking` requests extend its lifetime independently of
-/// napi-rs finalization order. The raw pointer preserves provenance (no
-/// `usize ↔ *mut` round-trip); the underlying `ClientHandle` is `Send + Sync`
-/// per eggfetch-ffi documentation.
-///
-/// # Lifetime safety for in-flight requests
-///
-/// Each request clones the `Arc` into its `'static` future before entering
-/// `spawn_blocking`. `Drop for ClientHandleInner` frees the FFI handle only
-/// when the last clone (client plus all in-flight requests) is dropped, so
-/// a JS garbage-collection of the client object cannot free the handle
-/// underneath a running request. Do not replace this with a pattern that
-/// frees the handle from `Drop for EggfetchClient` directly without holding
-/// the shared `Arc` alive in the future.
-///
-/// This remains an experimental prototype (see `lib.rs`): requests execute
-/// through the synchronous C ABI inside `spawn_blocking`.
+/// The handle is shared via `Arc<ClientHandleInner>` so in-flight
+/// `spawn_blocking` requests keep it alive independently of napi-rs
+/// finalization order; the raw pointer preserves provenance (no `usize`
+/// round-trip). Each request clones the `Arc` into its `'static` future, and
+/// `Drop for ClientHandleInner` frees the FFI handle only on the last clone:
+/// do not free it from `Drop for EggfetchClient` directly.
 #[napi]
 pub struct EggfetchClient {
     inner: std::sync::Arc<ClientHandleInner>,
@@ -167,11 +154,8 @@ impl EggfetchClient {
         self.send_request("OPTIONS", &url, None).await
     }
 
-    /// Send a request with a custom method.
-    ///
-    /// The optional body is UTF-8 text only; arbitrary binary payloads
-    /// (interior NUL) are rejected with an error. Use a byte-oriented
-    /// API for binary uploads.
+    /// Send a request with a custom method; the optional body is UTF-8 text
+    /// only (interior NUL rejected).
     ///
     /// # Errors
     ///

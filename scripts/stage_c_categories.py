@@ -1,16 +1,9 @@
 """Shared Stage C category registry for qualification.
 
-This is the single source of truth for all eight required Stage C
-downstream categories. Every qualification script, manifest validator,
-matrix generator, result aggregator, evidence validator, and status
-generator must import or parse this registry.
-
-Do not duplicate category sets in multiple scripts.
-
-Per plan §8.1:
-  The manifest validator, matrix generator, result aggregator,
-  evidence validator, and status generator must import or parse the
-  same registry.
+Single source of truth for the eight required Stage C downstream categories;
+every qualification script, manifest validator, matrix generator, result
+aggregator, evidence validator, and status generator imports or parses this
+registry. Do not duplicate category sets in other scripts.
 """
 
 from __future__ import annotations

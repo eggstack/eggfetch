@@ -190,4 +190,3 @@ else:
     asyncio.run(main())
 print("FIXTURE main and event loop shutdown completed", flush=True)
 faulthandler.cancel_dump_traceback_later()
-

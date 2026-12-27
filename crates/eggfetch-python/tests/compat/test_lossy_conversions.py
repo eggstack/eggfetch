@@ -1,6 +1,6 @@
 """Adjacent lossy conversion audit tests.
 
-Track 6.4: Verify that cookies with same name but different domain/path,
+Verify that cookies with same name but different domain/path,
 URL userinfo and percent encoding, multipart per-part headers, and
 response history request attachment are not lossy.
 """

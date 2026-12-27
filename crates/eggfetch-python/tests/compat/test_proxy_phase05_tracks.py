@@ -1,9 +1,8 @@
-"""Phase 05 remaining track verification tests.
+"""Proxy behavior verification tests.
 
-Track 3: proxy-auth vs explicit-header precedence
-Track 8: default HTTPS-proxy trust behavior
-Track 9: SOCKS reference-bounded behavior (headers/ssl_context not forwarded)
-Track 10: NO_PROXY bypass header leakage, redirect/retry proxy metadata
+Covers proxy-auth vs explicit-header precedence, default HTTPS-proxy trust,
+SOCKS reference-bounded behavior (headers/ssl_context not forwarded), and
+NO_PROXY bypass header leakage plus redirect/retry proxy metadata.
 """
 import base64
 import os
@@ -33,9 +32,6 @@ from native_fixtures import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Track 3 — proxy-auth precedence
-# ---------------------------------------------------------------------------
 
 
 class TestProxyAuthPrecedence:
@@ -170,9 +166,6 @@ class TestProxyAuthPrecedence:
                         )
 
 
-# ---------------------------------------------------------------------------
-# Track 8 — default HTTPS-proxy trust behavior
-# ---------------------------------------------------------------------------
 
 
 class TestDefaultHttpsProxyTrust:
@@ -213,10 +206,9 @@ class TestDefaultHttpsProxyTrust:
                 assert resp.status_code == 200
 
                 handler.recorded_requests.clear()
-                # eggfetch: proxy endpoint TLS is governed by the
-                # Proxy itself.  The proxy CA is supplied through
-                # ``Proxy(ssl_context=...)`` so the origin ``verify=``
-                # is not reused as a fallback for the proxy handshake.
+                # Proxy TLS is governed by the Proxy itself: pass the proxy CA
+                # via ``Proxy(ssl_context=...)`` so origin ``verify=`` is never
+                # reused for the proxy handshake.
                 proxy_ssl_ctx = ssl.create_default_context(
                     cafile=proxy_ca_cert or proxy_server_cert
                 )
@@ -264,9 +256,6 @@ class TestDefaultHttpsProxyTrust:
                             )
 
 
-# ---------------------------------------------------------------------------
-# Track 9 — SOCKS reference-bounded behavior
-# ---------------------------------------------------------------------------
 
 
 class TestSocksReferenceBounded:
@@ -317,9 +306,6 @@ class TestSocksReferenceBounded:
                 assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Track 10 — NO_PROXY bypass header leakage
-# ---------------------------------------------------------------------------
 
 
 class TestNoProxyBypassNoLeakage:
@@ -372,14 +358,11 @@ class TestNoProxyBypassNoLeakage:
                         assert req["headers"].get("x-proxy-test") == "redirect-test"
 
 
-# ---------------------------------------------------------------------------
-# SOCKS fixture helper
-# ---------------------------------------------------------------------------
 
 
 @contextmanager
 def _socks_server(*, selected_method=0, reject_auth=False):
-    """Minimal SOCKS5 server fixture for Track 9."""
+    """Minimal SOCKS5 server fixture."""
     import struct
     import select as _select
     import socket as _socket

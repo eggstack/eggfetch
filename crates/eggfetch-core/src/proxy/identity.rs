@@ -7,15 +7,7 @@ pub(super) fn connection_identity(config: &ProxyConfig) -> Vec<u8> {
     identity.extend_from_slice(config.uri.as_str().as_bytes());
     identity.push(0);
     if let Some(auth) = config.auth.as_ref() {
-        // Hash credential bytes instead of retaining them in the
-        // long-lived route key. The hash preserves cache separation
-        // without storing key material for the entry lifetime. This is
-        // a cache-separation heuristic, not a security boundary: two
-        // domain-separated `DefaultHasher` (SipHash, random per-process
-        // keys) outputs give a 128-bit separator, so an accidental
-        // alias between different credentials is negligible. Keys are
-        // little-endian by construction; the identity is in-process
-        // only, never persisted or compared across endian targets.
+        // Hash credentials for cache separation without retaining secrets.
         use std::hash::{Hash, Hasher};
         let header = auth.header_value();
         let mut first = std::collections::hash_map::DefaultHasher::new();

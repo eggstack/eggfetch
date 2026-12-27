@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """Validate that the assembled wheel set covers the expected matrix.
 
-Expected coverage:
-  - 4 platforms: Linux x86_64 + aarch64, macOS arm64, Windows x86_64
-  - 6 GIL-enabled Python versions: 3.10, 3.11, 3.12, 3.13, 3.14, 3.15
-  - 2 free-threaded Python versions: 3.14t, 3.15t
-  - 32 total wheels
+Expected: 4 platforms (Linux x86_64/aarch64, macOS arm64, Windows x86_64),
+6 GIL-enabled Python versions (3.10-3.15), and 2 free-threaded versions
+(3.14t, 3.15t) — 32 wheels total.
 
-Coverage is keyed by (platform, Python tag, ABI tag). A GIL-enabled wheel and
-a free-threaded wheel for the same Python version are different artifacts
-(cp314-cp314 versus cp314-cp314t), so they are counted separately. A wheel is
-accepted only when its ABI tag matches its Python tag, or is that tag with a
-"t" suffix for one of the free-threaded targets. The Stable ABI is rejected:
-the ABI tag is what carries "abi3", and it is checked.
-
-Parses wheel filenames (PEP 427) to extract tags. No third-party dependencies.
+Coverage is keyed by (platform, Python tag, ABI tag); GIL and free-threaded
+wheels for the same Python differ by the ``t`` ABI suffix. ABI must match the
+Python tag (optionally with ``t``); Stable ABI (``abi3``) is rejected.
+Parses PEP 427 wheel filenames with stdlib re.
 """
 
 import re
@@ -101,36 +95,43 @@ def parse_wheel_filename(filename: str) -> dict | None:
     return m.groupdict()
 
 
-def normalize_platform(platform_tag: str) -> str:
-    """Normalize a platform tag to our expected set."""
-    # Handle compound tags like manylinux_2_17_x86_64.manylinux2014_x86_64
+EXPECTED_DISTRIBUTION = "eggfetch"
+
+
+def normalize_distribution(name: str) -> str:
+    """Normalize a wheel distribution name per PEP 503."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _single_platform_tag(part: str) -> str | None:
+    """Normalize one platform tag component, or return None if unrecognized."""
+    manylinux = re.fullmatch(
+        r"manylinux(?:(?:_\d+_\d+)|(?:1|2010|2014))?_(x86_64|aarch64)", part
+    )
+    if manylinux:
+        return f"linux_{manylinux.group(1)}"
+    if part in ("linux_x86_64", "linux_aarch64"):
+        return part
+    macos = re.fullmatch(r"macosx_\d+(?:_\d+)?_(arm64|x86_64)", part)
+    if macos:
+        return f"macosx_{macos.group(1)}"
+    if part == "win_amd64":
+        return "win_amd64"
+    return None
+
+
+def normalize_platform(platform_tag: str) -> tuple[str | None, str | None]:
+    """Normalize a compound platform tag set, rejecting mismatches."""
     parts = platform_tag.split(".")
+    normalized: list[str] = []
     for part in parts:
-        # manylinux tags
-        if "manylinux" in part and "x86_64" in part:
-            return "linux_x86_64"
-        if "manylinux" in part and "aarch64" in part:
-            return "linux_aarch64"
-        # macosx tags with deployment target (e.g., macosx_10_9_x86_64)
-        if part.startswith("macosx_"):
-            if "x86_64" in part:
-                return "macosx_x86_64"
-            if "arm64" in part:
-                return "macosx_arm64"
-        # windows tags
-        if part == "win_amd64":
-            return "win_amd64"
-    # Direct match
-    return platform_tag
-
-
-def normalize_python(py_tag: str) -> str:
-    """Normalize a Python tag to our expected set."""
-    # Handle compound tags like cp312.cp313
-    for part in py_tag.split("."):
-        if re.fullmatch(r"cp\d{3}", part):
-            return part
-    return py_tag
+        value = _single_platform_tag(part)
+        if value is None:
+            return None, f"Unrecognized platform tag component {part!r} in {platform_tag!r}"
+        normalized.append(value)
+    if len(set(normalized)) != 1:
+        return None, f"Conflicting compound platform tags {platform_tag!r}"
+    return normalized[0], None
 
 
 def classify_wheel(name: str) -> tuple[str | None, str | None, str | None, list[str]]:
@@ -145,13 +146,23 @@ def classify_wheel(name: str) -> tuple[str | None, str | None, str | None, list[
     if info is None:
         return None, None, None, [f"Could not parse wheel filename: {name}"]
 
-    py = normalize_python(info["py"])
-    abi = info["abi"]
-    platform = normalize_platform(info["platform"])
+    if normalize_distribution(info["name"]) != EXPECTED_DISTRIBUTION:
+        errors.append(
+            f"Unexpected distribution name {info['name']!r} in {name} "
+            f"(expected {EXPECTED_DISTRIBUTION!r})"
+        )
 
-    # The Stable ABI lives in the ABI tag, so it is checked there. A
-    # free-threaded wheel carries cpXYt, never "abi3".
-    if "abi3" in abi:
+    py = info["py"]
+    abi = info["abi"]
+    platform, platform_error = normalize_platform(info["platform"])
+    if platform_error is not None:
+        errors.append(f"{platform_error} in {name}")
+
+    if "." in py:
+        errors.append(f"Compound Python tag {py!r} is not allowed in {name}")
+    elif "." in abi:
+        errors.append(f"Compound ABI tag {abi!r} is not allowed in {name}")
+    elif "abi3" in abi:
         errors.append(
             "ABI3 wheels found (not allowed without explicit configuration): " + name
         )
@@ -160,7 +171,7 @@ def classify_wheel(name: str) -> tuple[str | None, str | None, str | None, list[
     elif (py, abi) not in EXPECTED_PAIRS:
         errors.append(f"Unexpected Python/ABI combination {py}-{abi} in {name}")
 
-    if platform not in EXPECTED_PLATFORMS:
+    if platform is not None and platform not in EXPECTED_PLATFORMS:
         errors.append(f"Unexpected platform {platform!r} in {name}")
 
     return platform, py, abi, errors
@@ -268,6 +279,34 @@ def self_test() -> int:
         f"eggfetch-{version}-cp314-cp314t-macosx_10_9_x86_64.whl",
         "Unexpected platform",
     )
+
+    # Wrong distribution, compound/mismatched tags, and unknown tag components.
+    expect_rejected(
+        f"other-{version}-cp310-cp310-manylinux2014_x86_64.whl",
+        "Unexpected distribution",
+    )
+    expect_rejected(
+        f"eggfetch-{version}-cp310.cp311-cp310-manylinux2014_x86_64.whl",
+        "Compound Python tag",
+    )
+    expect_rejected(
+        f"eggfetch-{version}-cp310-cp310.cp311-manylinux2014_x86_64.whl",
+        "Compound ABI tag",
+    )
+    expect_rejected(
+        f"eggfetch-{version}-cp310-cp310-manylinux2014_x86_64.manylinux2014_aarch64.whl",
+        "Conflicting compound platform tags",
+    )
+    expect_rejected(
+        f"eggfetch-{version}-cp310-cp310-manylinux2014_x86_64.linux_riscv64.whl",
+        "Unrecognized platform tag component",
+    )
+
+    # A compatible manylinux alias compound stays accepted.
+    _, _, _, errors = classify_wheel(
+        f"eggfetch-{version}-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+    )
+    expect(not errors, f"expected compound manylinux alias to be accepted, got {errors}")
 
     # A complete set passes; a set missing one free-threaded wheel fails.
     complete = _complete_wheel_set()

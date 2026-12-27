@@ -37,7 +37,6 @@ from eggfetch.compat.httpx import (
 )
 
 
-# ── MRO / hierarchy ────────────────────────────────────────────────────
 
 class TestExceptionHierarchy:
     def test_httperror_is_exception(self):
@@ -184,7 +183,6 @@ class TestStreamExceptionConstructors:
             RequestNotRead("bad")
 
 
-# ── Constructor signatures ─────────────────────────────────────────────
 
 class TestExceptionConstructors:
     def test_http_error_with_request(self):
@@ -234,7 +232,6 @@ class TestExceptionConstructors:
         assert "conflict" in str(exc)
 
 
-# ── raise_for_status ───────────────────────────────────────────────────
 
 class TestRaiseForStatus:
     def test_success_returns_self(self):

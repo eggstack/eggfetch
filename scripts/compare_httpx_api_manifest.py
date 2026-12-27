@@ -109,6 +109,31 @@ def _norm_default(val):
     return _KNOWN_SENTINELS.get(s, s)
 
 
+def _requiredness(param):
+    return "optional" if "default" in param else "required"
+
+
+def _compare_requiredness(ref_params, cand_params, symbol, member_prefix=""):
+    """Compare requiredness for parameters shared by name across two signatures."""
+    diffs = []
+    cand_by_name = {p["name"]: p for p in cand_params}
+    for rp in ref_params:
+        cp = cand_by_name.get(rp["name"])
+        if cp is None:
+            continue
+        rp_requiredness = _requiredness(rp)
+        cp_requiredness = _requiredness(cp)
+        if rp_requiredness != cp_requiredness:
+            diffs.append({
+                "symbol": symbol,
+                "difference_type": "parameter-requiredness",
+                "member": f"{member_prefix}{rp['name']}",
+                "reference": rp_requiredness,
+                "candidate": cp_requiredness,
+            })
+    return diffs
+
+
 def _compare_signatures(ref_sig, cand_sig, symbol):
     """Compare two signature dicts, return list of typed difference records."""
     diffs = []
@@ -137,6 +162,8 @@ def _compare_signatures(ref_sig, cand_sig, symbol):
             "candidate": str(cand_names),
         })
 
+    diffs.extend(_compare_requiredness(ref_params, cand_params, symbol))
+
     for rp, cp in zip(ref_params, cand_params):
         rp_kind = rp.get("kind", "")
         cp_kind = cp.get("kind", "")
@@ -149,6 +176,8 @@ def _compare_signatures(ref_sig, cand_sig, symbol):
                 "candidate": cp_kind,
             })
 
+        if rp["name"] == cp["name"] and _requiredness(rp) != _requiredness(cp):
+            continue
         rp_default = _norm_default(rp.get("default"))
         cp_default = _norm_default(cp.get("default"))
         rp_default_str = str(rp_default)
@@ -178,14 +207,9 @@ def _compare_signatures(ref_sig, cand_sig, symbol):
 def _match_allowed(symbol, diff, allowed_entry):
     """Match an allowed entry against a difference record by exact tuple.
 
-    An allowed entry matches only when all applicable fields match:
-    - symbol
-    - difference type
-    - member
-    - canonical reference value
-    - canonical candidate value
-
-    No wildcard, regex, glob, prefix, suffix, or symbol-only matching is allowed.
+    All applicable fields must match exactly: symbol, difference type, member,
+    canonical reference value, and canonical candidate value. No wildcard,
+    regex, glob, prefix, suffix, or symbol-only matching is allowed.
     """
     if symbol != allowed_entry.get("symbol", ""):
         return False
@@ -284,9 +308,9 @@ def compare(reference, candidate, allowed_diffs):
                 "candidate": "present",
             })
 
-        ref_methods = {m["name"] for m in ref.get("methods", [])}
-        cand_methods = {m["name"] for m in cand.get("methods", [])}
-        for method in sorted(ref_methods - cand_methods):
+        ref_methods = {m["name"]: m for m in ref.get("methods", [])}
+        cand_methods = {m["name"]: m for m in cand.get("methods", [])}
+        for method in sorted(set(ref_methods) - set(cand_methods)):
             results["differences"].append({
                 "symbol": name,
                 "difference_type": "missing-method",
@@ -294,7 +318,7 @@ def compare(reference, candidate, allowed_diffs):
                 "reference": "present",
                 "candidate": "absent",
             })
-        for method in sorted(cand_methods - ref_methods):
+        for method in sorted(set(cand_methods) - set(ref_methods)):
             results["differences"].append({
                 "symbol": name,
                 "difference_type": "extra-method",
@@ -302,6 +326,16 @@ def compare(reference, candidate, allowed_diffs):
                 "reference": "absent",
                 "candidate": "present",
             })
+        for method in sorted(set(ref_methods) & set(cand_methods)):
+            ref_sig = ref_methods[method].get("signature")
+            cand_sig = cand_methods[method].get("signature")
+            if ref_sig and cand_sig:
+                results["differences"].extend(_compare_requiredness(
+                    ref_sig.get("parameters", []),
+                    cand_sig.get("parameters", []),
+                    name,
+                    f"{method}.",
+                ))
 
     allowed_by_id = {d.get("id"): d for d in allowed_diffs}
     unexplained = []
@@ -334,9 +368,8 @@ def compare(reference, candidate, allowed_diffs):
             })
         if ad_id in used_ids:
             continue
-        # Per plan: resolved entries must not waive current differences.
-        # They may remain only as historical records in a separate resolved
-        # ledger or must fail as stale if present in the active allowed file.
+        # Resolved entries must not waive current differences; they survive
+        # only in the separate resolved ledger or fail as stale in the active file.
         symbol = ad.get("symbol", "")
         if symbol in ref_map and symbol in cand_map:
             ref_s = ref_map[symbol]
@@ -361,17 +394,10 @@ def compare(reference, candidate, allowed_diffs):
 def validate_allowed_diffs(path):
     """Validate allowed-differences.toml schema. Returns list of errors.
 
-    Non-resolved entries that carry a ``difference-type`` field must also
-    provide ``member``, ``reference``, and ``candidate`` (exact typed tuple).
-    Entries without ``difference-type`` are behavioral descriptions and are
-    not matched against API manifest differences.
-
-    Enforced rules:
-    - ``resolved`` category entries in the active file are flagged as errors.
-    - ``expiry`` field is validated when present.
-    - Duplicate IDs fail validation.
-    - Duplicate tuples (symbol, difference-type, member, reference, candidate) fail.
-    - Wildcard entries (``*``) are rejected.
+    Entries with ``difference-type`` must provide ``member``, ``reference``, and
+    ``candidate`` (exact typed tuple); entries without it are behavioral
+    descriptions. Errors cover active ``resolved`` entries, invalid or stale
+    ``expiry``, duplicate IDs, duplicate tuples, and wildcard (``*``) entries.
     """
     entries = _load_toml(path)
     errors = []

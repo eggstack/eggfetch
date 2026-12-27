@@ -81,25 +81,14 @@ pub fn basic_auth_value(username: &str, password: &str) -> Result<String, Connec
     }
 }
 
-/// Serialize a CONNECT request head.
-///
-/// Wire shape:
-///
-/// ```text
-/// CONNECT host:port HTTP/1.1\r\n
-/// Host: host:port\r\n
-/// [Proxy-Authorization: ...\r\n]
-/// [proxy-only headers...]
-/// \r\n
-/// ```
+/// Serialize a CONNECT request head (`CONNECT host:port HTTP/1.1`, `Host`,
+/// optional `Proxy-Authorization` and extra headers, blank line).
 ///
 /// # Errors
 ///
-/// Returns [`ConnectError`] when a header name/value is unsafe, when a
-/// reserved header (`Host`) would override the generated authority, when
-/// two `Proxy-Authorization` values would be emitted, or when the
-/// serialized head exceeds `max_head_bytes`. No credentials or header
-/// bytes are echoed in errors.
+/// Returns [`ConnectError`] on unsafe header names/values, a reserved `Host`,
+/// duplicate `Proxy-Authorization`, or a head exceeding `max_head_bytes`;
+/// error messages never echo credentials or header bytes.
 pub fn encode_connect_request(request: &ConnectRequest<'_>) -> Result<Vec<u8>, ConnectError> {
     let authority = request.target.authority();
 

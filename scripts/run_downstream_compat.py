@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
 """Validate downstream compatibility by running actual downstream test suites.
 
-Reads compat/downstream/manifest.toml, validates each entry structure,
-runs downstream package tests in isolated environments against the eggfetch
-wheel, and reports results as JSON.
-
-Usage:
-    run_downstream_compat.py --artifact-manifest <manifest.json> [--packages pkg1,pkg2] [--timeout <seconds>]
-
-Exit codes:
-    0 — all required packages passed
-    1 — one or more required packages failed
-    2 — argument or manifest error
-    3 — structured diagnostic error
+Reads compat/downstream/manifest.toml, validates entry structure, runs package
+tests in isolated environments against the eggfetch wheel, and reports JSON.
+Usage: run_downstream_compat.py --artifact-manifest <manifest.json>
+    [--packages pkg1,pkg2] [--timeout <seconds>]
+Exit codes: 0 all required passed, 1 failure, 2 argument/manifest error,
+3 structured diagnostic error.
 """
 
 from __future__ import annotations
@@ -21,6 +15,7 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -89,7 +84,12 @@ def validate_manifest(path: Path) -> dict:
     errors = []
 
     if not path.exists():
-        return {"status": "error", "errors": [f"Manifest not found: {path}"], "packages": []}
+        return {
+            "status": "error",
+            "errors": [f"Manifest not found: {path}"],
+            "packages": [],
+            "schema_version": "",
+        }
 
     with open(path, "rb") as f:
         data = tomllib.load(f)
@@ -113,11 +113,13 @@ def validate_manifest(path: Path) -> dict:
     if not packages:
         errors.append("No [[package]] entries found")
 
-    # For schema v2, require behavioral test fixtures directory
-    if schema_version == "2":
+    # Schema v2 and v3 require the behavioral fixtures directory.
+    if schema_version in ("2", "3"):
         fixtures_dir = path.parent / "behavioral_fixtures"
         if not fixtures_dir.exists():
-            errors.append(f"Schema v2 requires behavioral_fixtures directory: {fixtures_dir}")
+            errors.append(
+                f"Schema v{schema_version} requires behavioral_fixtures directory: {fixtures_dir}"
+            )
 
     seen_names = set()
     for pkg in packages:
@@ -183,6 +185,7 @@ def validate_manifest(path: Path) -> dict:
         "status": "valid" if not errors else "invalid",
         "errors": errors,
         "packages": packages,
+        "schema_version": schema_version,
     }
 
 
@@ -279,12 +282,97 @@ def run_downstream_test(package_name: str, artifact_manifest_path: Path, timeout
         }
 
 
+def self_test() -> int:
+    """Check schema-version fixture requirements and schema metadata."""
+    failures: list[str] = []
+
+    def expect(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+
+    def manifest_toml(schema: str, status: str) -> str:
+        return f"""\
+[portfolio]
+schema-version = "{schema}"
+status = "{status}"
+
+[[package]]
+name = "demo"
+version = "1.0.0"
+license = "MIT"
+category = "sdk-sync-client"
+rationale = "Fixture"
+usage = "informational"
+test-subset = "all"
+expected-network-isolation = "disabled"
+optional-dependencies = []
+known-incompatibilities = []
+update-owner = "fixture"
+review-cadence = "none"
+min-tests = 0
+test-command = "pytest tests"
+source-type = "pypi"
+source-locator = "demo==1.0.0"
+source-hash = "{"a" * 64}"
+python-versions = ["3.10"]
+public-httpx-api = []
+install-command = "pip install demo"
+test-working-dir = "."
+test-result-format = "exit-code"
+min-collected = 0
+max-skipped = 0
+max-xfailed = 0
+timeout = 30
+network-policy = "disabled"
+category-ids = []
+release-blocking = false
+"""
+
+    cases = [
+        ("v2-fixtures", "2", "phase-6", True, "valid"),
+        ("v2-missing", "2", "phase-6", False, "invalid"),
+        ("v3-fixtures", "3", "phase-8", True, "valid"),
+        ("v3-missing", "3", "phase-8", False, "invalid"),
+        ("v1-missing", "1", "phase-5", False, "valid"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="eggfetch-downstream-compat-") as raw:
+        root = Path(raw)
+        for name, schema, status, with_fixtures, expected_status in cases:
+            case_dir = root / name
+            case_dir.mkdir()
+            path = case_dir / "manifest.toml"
+            path.write_text(manifest_toml(schema, status), encoding="utf-8")
+            if with_fixtures:
+                (case_dir / "behavioral_fixtures").mkdir()
+            result = validate_manifest(path)
+            expect(
+                result["status"] == expected_status,
+                f"{name}: status {result['status']} != {expected_status} ({result['errors']})",
+            )
+            expect(
+                result.get("schema_version") == schema,
+                f"{name}: schema_version {result.get('schema_version')} != {schema}",
+            )
+            if schema in ("2", "3") and not with_fixtures:
+                expect(
+                    any("behavioral_fixtures" in error for error in result["errors"]),
+                    f"{name}: missing fixtures error not reported: {result['errors']}",
+                )
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1
+    print("Downstream compat manifest self-test passed")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run downstream compatibility tests against eggfetch wheel",
     )
     parser.add_argument(
-        "--artifact-manifest", required=True,
+        "--artifact-manifest", default=None,
         help="Path to artifact-manifest.json listing built wheels with hashes",
     )
     parser.add_argument(
@@ -307,7 +395,15 @@ def main() -> int:
         "--output", default=None,
         help="Path to write aggregate result JSON (default: stdout)",
     )
+    parser.add_argument(
+        "--self-test", action="store_true",
+        help="Run manifest schema self-tests and exit",
+    )
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.artifact_manifest:
+        parser.error("--artifact-manifest is required")
 
     artifact_manifest_path = Path(args.artifact_manifest).resolve()
     if not artifact_manifest_path.exists():
@@ -472,7 +568,7 @@ def main() -> int:
 
     summary = {
         "manifest_status": manifest_result["status"],
-        "schema_version": manifest_result["packages"][0].get("source-type", "") if manifest_result["packages"] else "",
+        "schema_version": manifest_result.get("schema_version", ""),
         "artifact_manifest": str(artifact_manifest_path),
         "candidate_identity": str(candidate_identity_path) if candidate_identity_path else None,
         "total_packages": len(results),

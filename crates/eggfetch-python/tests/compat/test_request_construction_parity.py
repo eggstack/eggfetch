@@ -1,4 +1,4 @@
-"""Phase 2 Track 1: Request URL and body construction parity tests."""
+"""Request URL and body construction parity tests."""
 
 import json
 
@@ -8,7 +8,7 @@ from eggfetch.compat.httpx import Request, QueryParams, URL
 
 
 class TestParamsAppliedToUrl:
-    """1.1 Apply params to the Request URL."""
+    """Apply params to the Request URL."""
 
     def test_simple_params_in_url(self):
         req = Request("GET", "https://example.test/path", params=[("a", "1")])
@@ -59,7 +59,7 @@ class TestParamsAppliedToUrl:
 
 
 class TestBodySourceExclusion:
-    """1.2 Replace body-source mutual exclusion with HTTPX encoding rules."""
+    """Replace body-source mutual exclusion with HTTPX encoding rules."""
 
     def test_data_plus_files_valid(self):
         req = Request(
@@ -109,7 +109,7 @@ class TestBodySourceExclusion:
 
 
 class TestJsonSerialization:
-    """1.3 Use HTTPX-compatible JSON serialization."""
+    """Use HTTPX-compatible JSON serialization."""
 
     def test_compact_json_no_spaces(self):
         req = Request("POST", "https://example.test", json={"key": "value"})
@@ -144,7 +144,7 @@ class TestJsonSerialization:
 
 
 class TestMultipartForm:
-    """1.4 Preserve multipart form and file metadata."""
+    """Preserve multipart form and file metadata."""
 
     def test_files_only(self):
         req = Request(

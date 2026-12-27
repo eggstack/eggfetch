@@ -6,7 +6,7 @@
     clippy::expect_used
 )]
 #![cfg(feature = "high-level-url")]
-//! Trailer lifecycle integration tests (plan: native-protocol-observability).
+//! Trailer lifecycle integration tests.
 //!
 //! - H1 chunked trailers preserve duplicate/multi-value headers.
 //! - Ordinary responses without trailers behave unchanged.
@@ -37,10 +37,9 @@ async fn start_raw_server(raw_response: &'static [u8]) -> (String, tokio::task::
 
 #[tokio::test]
 async fn h1_chunked_trailers_surface() {
-    // Note: hyper's H1 trailer decoder uses `HeaderMap::insert`, so
-    // duplicate same-name H1 trailers collapse to the last value upstream.
-    // Our store preserves whatever hyper exposes (including H2 duplicates
-    // via `get_all`); this fixture pins distinct H1 trailers end-to-end.
+    // Hyper's H1 trailer decoder collapses duplicate names to the last value;
+    // the store preserves what hyper exposes (H2 keeps duplicates via
+    // `get_all`), and this fixture pins distinct H1 trailers end-to-end.
     let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Trailer-1, X-Trailer-2\r\n\r\n5\r\nhello\r\n0\r\nX-Trailer-1: value1\r\nX-Trailer-2: value2\r\n\r\n";
     let (url, server) = start_raw_server(raw).await;
     let client = Client::builder().build();

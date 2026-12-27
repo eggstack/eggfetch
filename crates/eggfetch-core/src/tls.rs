@@ -1,32 +1,6 @@
-//! TLS configuration for the eggfetch client.
-//!
-//! Provides [`TlsConfig`] and [`TlsConfigBuilder`] for controlling TLS
-//! behavior: trust stores, custom CA bundles, client certificates,
-//! verification policy, TLS version bounds, and SNI.
-//!
-//! # Defaults
-//!
-//! - Hostname verification is enabled.
-//! - Certificate-chain verification is enabled.
-//! - When `tls-native-roots` is enabled, native system roots are preferred and
-//!   packaged `WebPKI` roots are used as a construction fallback when native
-//!   roots are unavailable. Without that feature, packaged `WebPKI` roots are
-//!   the default.
-//! - TLS 1.2 and 1.3 are supported.
-//! - SNI is enabled by default.
-//!
-//! # Custom CA bundles
-//!
-//! A custom CA bundle replaces the default root store (it does not
-//! augment). The bundle is loaded at construction time; malformed or
-//! empty bundles are rejected immediately.
-//!
-//! # Safety
-//!
-//! Disabling certificate verification (`verify = false`) weakens TLS
-//! guarantees. It should only be used for testing or against known
-//! trusted targets. The Python binding documents this in the `verify`
-//! parameter docstring.
+//! TLS configuration, trust stores, client identities, and verification policy.
+//! Custom CA roots replace the base store unless added through an `additional_ca_*` method.
+//! Disabling certificate verification weakens TLS security and is intended for testing.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,18 +11,11 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::error::{Error, Result};
 
-/// Monotonic source for opaque TLS connection-policy tokens.
-///
-/// Each independently built `TlsConfig` mints a fresh token; `Clone` shares
-/// the token. The value is never rendered in diagnostics and carries no key
-/// material — it is only an equality token for reusable-client caches. `0`
-/// is reserved for "no TLS config" in route keys, so issuance starts at `1`.
+/// Opaque TLS policy identities; zero is reserved for configurations without TLS.
 static TLS_POLICY_TOKEN_NEXT: AtomicU64 = AtomicU64::new(1);
 
-/// Mint a fresh opaque policy token for a newly built or mutated `TlsConfig`.
 fn mint_tls_policy_token() -> Arc<u64> {
-    // Skip `0` (reserved for "no TLS config"). Each `fetch_add` return value
-    // is distinct, so retrying on `0` cannot collide with a concurrent minter.
+    // Skip reserved zero; each atomic fetch returns a unique value.
     loop {
         let id = TLS_POLICY_TOKEN_NEXT.fetch_add(1, Ordering::Relaxed);
         if id != 0 {
@@ -60,25 +27,15 @@ fn mint_tls_policy_token() -> Arc<u64> {
 /// Trust store source for certificate verification.
 #[derive(Debug, Clone, Default)]
 pub enum TrustStore {
-    /// Use native system roots with packaged `WebPKI` roots as a construction
-    /// fallback when `tls-native-roots` is enabled. Without that feature, the
-    /// default builder uses packaged `WebPKI` roots directly.
-    ///
-    /// When native loading fails, construction succeeds on `WebPKI` roots.
-    /// Per-path causes are emitted only via `tracing::warn` with feature
-    /// `tracing`; without it the substitution is silent. Callers who must
-    /// detect the fallback should build with [`TrustStore::NativeOnly`],
-    /// which fails closed, or enable `tracing`.
+    /// Prefer native roots, falling back to packaged `WebPKI` roots when unavailable.
+    /// Use [`TrustStore::NativeOnly`] to fail closed if native roots cannot load.
     #[default]
     NativeWithWebPkiFallback,
-    /// Use only native system roots. Fails at construction if the
-    /// platform root store is unavailable.
+    /// Use native roots only; fail if the platform store is unavailable.
     NativeOnly,
-    /// Use only packaged Mozilla/WebPKI roots. Does not consult the
-    /// operating system trust store.
+    /// Use packaged Mozilla/WebPKI roots only.
     WebPkiOnly,
-    /// Use the provided CA certificates as the sole trust anchor.
-    /// These replace all other roots.
+    /// Use only the provided CA certificates as trust anchors.
     Custom(Vec<CertificateDer<'static>>),
 }
 
@@ -91,7 +48,7 @@ pub enum ClientIdentity {
         cert_chain: Vec<CertificateDer<'static>>,
         /// The private key, as raw DER bytes.
         private_key_der: Vec<u8>,
-        /// The label from the PEM block (e.g., "PRIVATE KEY", "RSA PRIVATE KEY").
+        /// The PEM key label.
         key_label: String,
     },
 }
@@ -140,9 +97,7 @@ pub enum PqcPolicy {
     RequireHybrid,
 }
 
-/// Immutable shared TLS configuration for a client.
-///
-/// Construct via [`TlsConfig::builder()`] or [`TlsConfig::builder_with_defaults()`].
+/// Immutable, cloneable TLS configuration for a client.
 #[derive(Clone)]
 pub struct TlsConfig {
     trust_store: TrustStore,
@@ -158,13 +113,7 @@ pub struct TlsConfig {
     max_version: Option<TlsVersion>,
     sni_enabled: bool,
     root_store: Arc<OnceLock<Result<rustls::RootCertStore>>>,
-    /// Opaque connection-policy identity shared by unchanged clones.
-    ///
-    /// Any operation that creates a `TlsConfig` with changed
-    /// connection-affecting semantics mints a new token. The token is
-    /// crate-private, never rendered, and carries no key material. The
-    /// lazily built `root_store` cache is an implementation cache only and
-    /// never participates in identity on its own.
+    /// Cache identity shared by clones and refreshed when TLS policy changes.
     policy_token: Arc<u64>,
 }
 
@@ -195,21 +144,8 @@ impl Default for TlsConfig {
 }
 
 impl TlsConfig {
-    /// Return an opaque identity for internal connection-client caches.
-    ///
-    /// Cloned configurations share this identity; separately constructed
-    /// configurations do not pool together even when their visible settings
-    /// happen to match, and any consuming mutator that changes
-    /// connection-affecting policy mints a new token. The value is never
-    /// exposed in diagnostics and carries no key material.
-    ///
-    /// Field/mutator inventory (all connection-affecting): trust-store
-    /// selection and custom/additional CA roots, explicit crypto provider,
-    /// mTLS client identity, `verify_hostname` / `verify_certificate`
-    /// (including `danger_accept_invalid_certs`), min/max TLS versions, and
-    /// SNI enablement. The lazily built `root_store` cache is explicitly
-    /// excluded: clones share it, but sharing it no longer implies
-    /// compatibility.
+    /// Return the opaque identity used by reusable connection-client caches.
+    /// Clones share it; separately built or mutated configurations receive new identities.
     #[cfg(all(feature = "proxy", feature = "tls-rustls"))]
     pub(crate) fn connection_identity(&self) -> u64 {
         *self.policy_token
@@ -222,21 +158,14 @@ impl TlsConfig {
         TlsConfigBuilder::new()
     }
 
-    /// Create a builder from the default configuration.
-    ///
-    /// This is identical to [`TlsConfig::builder()`] and exists for
-    /// discoverability.
+    /// Create a builder with default TLS settings.
     #[must_use]
     pub fn builder_with_defaults() -> TlsConfigBuilder {
         Self::builder()
     }
 
-    /// Enable or disable certificate and hostname verification while
-    /// retaining the rest of this configuration.
-    ///
-    /// This mints a fresh opaque connection identity: a clone modified this
-    /// way must never compare as cache-compatible with its parent, even
-    /// though both share the same lazily built root-store cache.
+    /// Enable or disable certificate and hostname verification.
+    /// Disabling verification is unsafe; use only for testing.
     #[must_use]
     pub fn danger_accept_invalid_certs(mut self, accept: bool) -> Self {
         self.verify_certificate = !accept;
@@ -245,66 +174,36 @@ impl TlsConfig {
         self
     }
 
-    /// Build a `tokio_rustls::TlsConnector` from this TLS configuration.
-    ///
-    /// This is the convenience entry point for
-    /// [`crate::network_stream::UpgradedStream::start_tls`] and other
-    /// contexts where a generic TLS upgrade must reflect the full
-    /// configured policy (custom CA, verification, SNI, version bounds,
-    /// client identity).
+    /// Build a `tokio_rustls::TlsConnector` with this configuration.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the underlying rustls configuration cannot be
-    /// built (see [`Self::build_rustls_config`]).
+    /// Returns an error if the Rustls configuration cannot be built.
     pub fn tls_connector(&self) -> Result<tokio_rustls::TlsConnector> {
         let config = self.build_rustls_config()?;
         Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
     }
 
-    /// Build a `rustls::ClientConfig` from this TLS configuration.
+    /// Build a Rustls client configuration.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the trust store, client certificates, or
-    /// protocol versions cannot be configured.
+    /// Returns an error if trust roots, identity, or protocol versions are invalid.
     pub fn build_rustls_config(&self) -> Result<rustls::ClientConfig> {
         let root_store = self.build_root_store()?;
 
-        let mut protocol_versions = Vec::new();
-        match (self.min_version, self.max_version) {
-            (Some(min), Some(max)) => {
-                if min > max {
-                    return Err(Error::TlsConfig(format!(
-                        "invalid TLS version range: min ({min:?}) > max ({max:?})"
-                    )));
-                }
-                for v in Self::supported_versions() {
-                    if v >= min && v <= max {
-                        protocol_versions.push(v.to_rustls());
-                    }
-                }
-            }
-            (Some(min), None) => {
-                for v in Self::supported_versions() {
-                    if v >= min {
-                        protocol_versions.push(v.to_rustls());
-                    }
-                }
-            }
-            (None, Some(max)) => {
-                for v in Self::supported_versions() {
-                    if v <= max {
-                        protocol_versions.push(v.to_rustls());
-                    }
-                }
-            }
-            (None, None) => {
-                for v in Self::supported_versions() {
-                    protocol_versions.push(v.to_rustls());
-                }
+        if let (Some(min), Some(max)) = (self.min_version, self.max_version) {
+            if min > max {
+                return Err(Error::TlsConfig(format!(
+                    "invalid TLS version range: min ({min:?}) > max ({max:?})"
+                )));
             }
         }
+        let protocol_versions: Vec<_> = Self::supported_versions()
+            .filter(|v| self.min_version.is_none_or(|min| *v >= min))
+            .filter(|v| self.max_version.is_none_or(|max| *v <= max))
+            .map(TlsVersion::to_rustls)
+            .collect();
+        #[cfg(feature = "tls-aws-lc-pqc")]
+        let mut protocol_versions = protocol_versions;
 
         #[cfg(feature = "tls-aws-lc-pqc")]
         if self.pqc_policy == Some(PqcPolicy::RequireHybrid) {
@@ -345,12 +244,7 @@ impl TlsConfig {
                 .with_no_client_auth()
         };
 
-        // Default ALPN advertises both protocols when HTTP/2 is compiled in.
-        // Callers enforcing `HttpVersionPolicy` must override via
-        // `crate::client::configure_tls_alpn` (used by all client paths).
-        // Direct use of `build_rustls_config` without override intentionally
-        // retains this default; an empty default would silently downgrade
-        // `tls_connector`/`start_tls` users to HTTP/1.1.
+        // Keep a useful direct-connector ALPN default; client paths override by policy.
         #[cfg(feature = "transport-http2")]
         {
             config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -385,10 +279,7 @@ impl TlsConfig {
 
     fn build_root_store_uncached(&self) -> Result<rustls::RootCertStore> {
         let mut roots = match &self.trust_store {
-            // Explicit opt-in fallback: `NativeWithWebPkiFallback` silently
-            // uses WebPKI roots when native loading fails or yields empty
-            // (silent without the `tracing` feature). Fail-closed callers
-            // must select `NativeOnly` instead.
+            // This policy explicitly falls back; `NativeOnly` is fail-closed.
             TrustStore::NativeWithWebPkiFallback => match Self::try_native_roots() {
                 Ok(store) if !store.is_empty() => Ok(store),
                 _ => Ok(Self::webpki_roots()),
@@ -454,9 +345,7 @@ impl TlsConfig {
                     }
                 }
                 Err(e) => {
-                    // A missing or unreadable system bundle silently falls
-                    // back toward WebPKI roots below; log it so operators
-                    // have a signal instead of a silent trust change.
+                    // Signal native-root fallback when tracing is enabled.
                     #[cfg(feature = "tracing")]
                     tracing::warn!("eggfetch: failed to load native CA bundle {path}: {e}");
                     #[cfg(not(feature = "tracing"))]
@@ -513,15 +402,13 @@ impl TlsConfig {
         self.sni_enabled
     }
 
-    /// Returns whether this configuration carries an explicitly selected
-    /// Rustls crypto provider.
+    /// Return whether this configuration has an explicit crypto provider.
     #[must_use]
     pub fn has_explicit_crypto_provider(&self) -> bool {
         self.crypto_provider.is_some()
     }
 
-    /// Build the provider used by this configuration without changing the
-    /// process-wide Rustls provider.
+    /// Resolve this configuration's crypto provider without changing the process default.
     fn resolve_crypto_provider(&self) -> Result<Arc<rustls::crypto::CryptoProvider>> {
         #[cfg(feature = "tls-aws-lc-pqc")]
         if let Some(policy) = self.pqc_policy {
@@ -542,9 +429,7 @@ impl TlsConfig {
         if let Some(provider) = &self.crypto_provider {
             return Ok(provider.clone());
         }
-        // Default builds prefer hybrid without mutating or consulting a
-        // process-wide provider. Embedded clients can still select their own
-        // provider explicitly; reduced builds retain the legacy fallback.
+        // Resolve per-config providers without changing process-wide state.
         #[cfg(feature = "tls-aws-lc-pqc")]
         {
             Ok(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
@@ -555,15 +440,10 @@ impl TlsConfig {
         }
     }
 
-    /// Build a `rustls::ClientConfig` for QUIC (TLS 1.3 only, ALPN `h3`).
-    ///
-    /// This differs from [`build_rustls_config`](Self::build_rustls_config)
-    /// by restricting to TLS 1.3 and using the `h3` ALPN.
+    /// Build a TLS 1.3 Rustls configuration for QUIC with ALPN `h3`.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the trust store, client certificates, or
-    /// protocol versions cannot be configured.
+    /// Returns an error if trust roots or client identity are invalid.
     #[allow(
         dead_code,
         reason = "the QUIC client config is only built by the HTTP/3 transport, which is compiled out when the http3 feature is disabled"
@@ -668,18 +548,14 @@ impl TlsConfigBuilder {
         self
     }
 
-    /// Load CA certificates from a PEM file, replacing any existing trust
-    /// store configuration.
+    /// Load a PEM CA file as the sole trust store.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the file cannot be read or the PEM data is
-    /// malformed.
+    /// Returns an error if the file cannot be read or contains malformed PEM.
     pub fn ca_certificate_path(mut self, path: impl AsRef<Path>) -> Result<Self> {
         let certs = load_pem_certs_from_path(path.as_ref())?;
         if certs.is_empty() {
-            // Fail closed for the replace variant: a typo'd empty directory
-            // must not silently leave the previous trust store in place.
+            // An empty replacement must not retain the previous trust store.
             return Err(Error::CaBundle(format!(
                 "no certificates found in {}",
                 path.as_ref().display()
@@ -690,17 +566,11 @@ impl TlsConfigBuilder {
         Ok(self)
     }
 
-    /// Add CA certificates from a PEM file or certificate directory to the
-    /// configured custom trust store, replacing the default trust store if
-    /// this is the first custom source.
-    ///
-    /// Duplicate certificates are ignored. This is useful when multiple
-    /// environment-provided CA sources are combined.
+    /// Add PEM certificates to the custom trust store, replacing defaults on the first call.
+    /// Duplicate certificates are ignored; empty directories are accepted.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the path cannot be read or contains no PEM
-    /// certificates. Empty directories are ignored.
+    /// Returns an error if the path cannot be read or contains no certificates.
     pub fn add_ca_certificate_path(mut self, path: impl AsRef<Path>) -> Result<Self> {
         let certs = load_pem_certs_from_path(path.as_ref())?;
         if certs.is_empty() {
@@ -728,18 +598,11 @@ impl TlsConfigBuilder {
         Ok(self)
     }
 
-    /// Load additional CA certificates from a PEM file or certificate
-    /// directory. Additional roots augment the selected base trust store;
-    /// unlike [`Self::ca_certificate_path`], they do not replace it.
-    ///
-    /// Existing [`Self::add_ca_certificate_path`] behavior is intentionally
-    /// unchanged: that method continues to build a replacement custom set.
+    /// Add PEM certificates to the selected trust store without replacing its roots.
+    /// Empty directories are accepted.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the path cannot be read or contains malformed
-    /// certificate data. Empty directories are ignored, matching the
-    /// existing path-based CA API.
+    /// Returns an error if the path cannot be read or contains malformed certificates.
     pub fn additional_ca_certificate_path(mut self, path: impl AsRef<Path>) -> Result<Self> {
         let certs = load_pem_certs_from_path(path.as_ref())?;
         if certs.is_empty() {
@@ -755,12 +618,10 @@ impl TlsConfigBuilder {
         Ok(self)
     }
 
-    /// Load CA certificates from PEM bytes, replacing any existing trust
-    /// store configuration.
+    /// Load PEM bytes as the sole trust store.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the PEM data is malformed or empty.
+    /// Returns an error if the data is malformed or empty.
     pub fn ca_certificate_pem(mut self, pem_bytes: &[u8]) -> Result<Self> {
         let certs = parse_pem_certificates(pem_bytes)?;
         if certs.is_empty() {
@@ -771,14 +632,9 @@ impl TlsConfigBuilder {
         Ok(self)
     }
 
-    /// Load CA certificates from DER bytes, replacing any existing trust
-    /// store configuration.
-    ///
-    /// Each certificate is expected as raw DER-encoded X.509 data
-    /// (without PEM framing).
+    /// Load raw DER certificates as the sole trust store.
     ///
     /// # Errors
-    ///
     /// Returns an error if no certificates are provided.
     pub fn ca_certificate_der(mut self, der_certs: Vec<Vec<u8>>) -> Result<Self> {
         let certs: Vec<CertificateDer<'static>> =
@@ -791,13 +647,10 @@ impl TlsConfigBuilder {
         Ok(self)
     }
 
-    /// Load additional CA certificates from PEM bytes. The certificates are
-    /// added to the selected base trust store rather than replacing it.
+    /// Add PEM certificates to the selected trust store.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the PEM data is malformed or contains no
-    /// certificates.
+    /// Returns an error if the data is malformed or empty.
     pub fn additional_ca_certificate_pem(mut self, pem_bytes: &[u8]) -> Result<Self> {
         let certs = parse_pem_certificates(pem_bytes)?;
         if certs.is_empty() {
@@ -809,11 +662,9 @@ impl TlsConfigBuilder {
         Ok(self)
     }
 
-    /// Load additional CA certificates from raw DER values. The certificates
-    /// are added to the selected base trust store rather than replacing it.
+    /// Add raw DER certificates to the selected trust store.
     ///
     /// # Errors
-    ///
     /// Returns an error if no certificates are supplied.
     pub fn additional_ca_certificate_der(mut self, der_certs: Vec<Vec<u8>>) -> Result<Self> {
         if der_certs.is_empty() {
@@ -828,9 +679,7 @@ impl TlsConfigBuilder {
         Ok(self)
     }
 
-    /// Use an explicitly supplied Rustls crypto provider for this
-    /// configuration. The provider is local to the resulting [`TlsConfig`]
-    /// and is never installed as the process-wide default.
+    /// Use a crypto provider local to this configuration.
     #[must_use]
     pub fn crypto_provider(mut self, provider: Arc<rustls::crypto::CryptoProvider>) -> Self {
         self.crypto_provider = Some(provider);
@@ -847,9 +696,7 @@ impl TlsConfigBuilder {
     /// Load a client certificate and private key from PEM files.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the files cannot be read or the PEM data is
-    /// malformed.
+    /// Returns an error if files cannot be read or contain malformed PEM.
     pub fn client_cert_path(
         self,
         cert_path: impl AsRef<Path>,
@@ -878,23 +725,14 @@ impl TlsConfigBuilder {
         }))
     }
 
-    /// Enable or disable hostname verification.
-    ///
-    /// When disabled, the client does not verify that the server's
-    /// certificate matches the requested hostname. This is insecure
-    /// and should only be used for testing.
+    /// Enable or disable hostname verification; disabling it is insecure.
     #[must_use]
     pub fn verify_hostname(mut self, enabled: bool) -> Self {
         self.verify_hostname = enabled;
         self
     }
 
-    /// Enable or disable certificate verification.
-    ///
-    /// When disabled (`danger_accept_invalid_certs(true)`), the client
-    /// does not verify the server's certificate chain or hostname.
-    /// This is **insecure** and should only be used for testing against
-    /// known self-signed certificates.
+    /// Enable or disable certificate and hostname verification; disabling it is insecure.
     #[must_use]
     pub fn danger_accept_invalid_certs(mut self, accept: bool) -> Self {
         self.verify_certificate = !accept;
@@ -916,20 +754,14 @@ impl TlsConfigBuilder {
         self
     }
 
-    /// Enable or disable SNI (Server Name Indication).
-    ///
-    /// Disabling SNI can break hostname verification and virtual-host
-    /// routing. It should rarely be necessary.
+    /// Enable or disable SNI; disabling it may break verification or virtual-host routing.
     #[must_use]
     pub fn sni(mut self, enabled: bool) -> Self {
         self.sni_enabled = enabled;
         self
     }
 
-    /// Select the built-in policy for post-quantum TLS key exchange.
-    ///
-    /// A custom provider and this policy cannot be combined. This selects
-    /// key exchange only; it does not change the configured trust policy.
+    /// Select a post-quantum key-exchange policy; cannot combine with a custom provider.
     #[cfg(feature = "tls-aws-lc-pqc")]
     #[must_use]
     pub fn pqc_policy(mut self, policy: PqcPolicy) -> Self {
@@ -937,11 +769,7 @@ impl TlsConfigBuilder {
         self
     }
 
-    /// Build the [`TlsConfig`].
-    ///
-    /// Each call mints a fresh opaque connection identity, even for
-    /// structurally identical policy. Unchanged `Clone`s share identity;
-    /// separate builds never pool together implicitly.
+    /// Build the TLS configuration with a fresh connection-cache identity.
     #[must_use]
     pub fn build(self) -> TlsConfig {
         TlsConfig {
@@ -963,7 +791,7 @@ impl TlsConfigBuilder {
     }
 }
 
-/// A certificate verifier that accepts all certificates (unsafe).
+/// A certificate verifier that accepts all certificates.
 #[derive(Debug)]
 struct NoVerifier {
     supported_schemes: Vec<rustls::SignatureScheme>,
@@ -975,34 +803,23 @@ pub(crate) fn process_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProv
         return Ok(provider.clone());
     }
 
-    // Explicitly install the provider implied by the selected crate features.
-    // Relying on `ClientConfig::builder()` to install the provider as a side
-    // effect is fragile: a future rustls change or a pre-installed custom
-    // provider could leave `get_default()` as `None` or mismatched.
+    // Install the feature-selected provider explicitly before building custom verifiers.
     #[cfg(feature = "tls-rustls")]
     {
-        // `CryptoProvider::get_default` was None above, so no provider is
-        // installed yet. Try to install the feature-selected provider
-        // explicitly before falling back to the builder side-effect.
         let provider = rustls::crypto::ring::default_provider();
         let _ = provider.install_default();
         if let Some(provider) = rustls::crypto::CryptoProvider::get_default() {
             return Ok(provider.clone());
         }
     }
-    // Fallback: ask rustls to install the provider selected by its crate
-    // features, then use that same process-level provider for all custom
-    // verifiers.
+    // Ask Rustls to initialize its feature-selected provider as a fallback.
     let _ = rustls::ClientConfig::builder();
     rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .ok_or_else(|| Error::TlsConfig("no default TLS crypto provider".into()))
 }
 
-/// Verify a certificate chain while intentionally skipping hostname matching.
-///
-/// This preserves certificate and signature validation for callers that need
-/// to use a trusted certificate whose name is not the request hostname.
+/// Verify the chain and signatures while skipping hostname matching.
 #[derive(Debug)]
 struct NoHostnameVerifier {
     roots: Arc<rustls::RootCertStore>,
@@ -1184,14 +1001,10 @@ fn append_unique_certs(
     }
 }
 
-// PEM parsing utilities.
-
-/// Byte sequence opening a PEM section (`-----BEGIN `).
 const PEM_BEGIN: &[u8] = b"-----BEGIN ";
-/// Byte sequence closing a PEM section (`-----END `).
+
 const PEM_END: &[u8] = b"-----END ";
 
-/// Load PEM-encoded certificates from a file.
 fn load_pem_certs_from_path(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
     if path.is_dir() {
         let mut entries = std::fs::read_dir(path)
@@ -1217,20 +1030,13 @@ fn load_pem_certs_from_path(path: &Path) -> Result<Vec<CertificateDer<'static>>>
     parse_pem_certificates(&data)
 }
 
-/// Parse PEM-encoded certificate data into DER certificates.
-///
-/// Iterates over every `-----BEGIN`/`-----END` section in the input.
-/// Non-PEM content between sections is skipped. Malformed or unterminated
-/// PEM sections return an error instead of silently producing a partial trust
-/// store. Sections other than `CERTIFICATE` (keys, etc.) are ignored.
+/// Parse all PEM certificate sections, ignoring other section labels.
 fn parse_pem_certificates(pem_bytes: &[u8]) -> Result<Vec<CertificateDer<'static>>> {
     let mut certs = Vec::new();
     let mut rest = pem_bytes;
 
     while let Some(pos) = find_pem_start(rest) {
-        // Feed `decode_vec` exactly one section: it rejects input with
-        // trailing content after the END marker, so handing it the whole
-        // remaining bundle would fail on multi-certificate files.
+        // Decode one section at a time; the decoder rejects trailing content.
         let section = &rest[pos..];
         let section_len = pem_section_len(section)
             .ok_or_else(|| Error::CaBundle("unterminated PEM block in certificate data".into()))?;
@@ -1239,10 +1045,7 @@ fn parse_pem_certificates(pem_bytes: &[u8]) -> Result<Vec<CertificateDer<'static
         if label == "CERTIFICATE" {
             certs.push(CertificateDer::from(data));
         } else {
-            // CA bundles should contain only certificates; a key block here
-            // likely means the user passed a private-key file as a CA path,
-            // which would otherwise yield a confusing "no certificates found"
-            // error. Emit a diagnostic to aid troubleshooting.
+            // Warn when a CA bundle contains a private-key section.
             #[cfg(feature = "tracing")]
             tracing::warn!("eggfetch: ignoring non-certificate PEM block `{label}` in CA bundle");
             #[cfg(not(feature = "tracing"))]
@@ -1254,7 +1057,6 @@ fn parse_pem_certificates(pem_bytes: &[u8]) -> Result<Vec<CertificateDer<'static
     Ok(certs)
 }
 
-/// Find the offset of the next `-----BEGIN ` marker in the input.
 fn find_pem_start(data: &[u8]) -> Option<usize> {
     if data.len() < PEM_BEGIN.len() {
         return None;
@@ -1262,13 +1064,7 @@ fn find_pem_start(data: &[u8]) -> Option<usize> {
     data.windows(PEM_BEGIN.len()).position(|w| w == PEM_BEGIN)
 }
 
-/// Length of the PEM section starting at the beginning of `data` (which
-/// must start with a BEGIN marker): from that marker through the end of
-/// the first following END-marker line.
-///
-/// Returns `None` when no END marker exists (truncated block). The base64
-/// body cannot contain the `-----END ` byte sequence, so the first match
-/// after BEGIN closes the section.
+/// Return the first PEM section length, or `None` if its end marker is missing.
 fn pem_section_len(data: &[u8]) -> Option<usize> {
     let after_begin = &data[PEM_BEGIN.len()..];
     let end_marker = after_begin
@@ -1282,10 +1078,7 @@ fn pem_section_len(data: &[u8]) -> Option<usize> {
     Some(line_end)
 }
 
-/// Parse a PEM-encoded private key, returning raw DER bytes and the PEM label.
-///
-/// Like [`parse_pem_certificates`], skips non-PEM sections between valid
-/// blocks but rejects malformed or unterminated PEM sections.
+/// Parse the first PEM private key into DER bytes and its label.
 fn parse_private_key(key_bytes: &[u8]) -> Result<(Vec<u8>, String)> {
     let mut rest = key_bytes;
 
@@ -1304,6 +1097,25 @@ fn parse_private_key(key_bytes: &[u8]) -> Result<(Vec<u8>, String)> {
     }
 
     Err(Error::PrivateKey("no private key found in PEM data".into()))
+}
+
+/// Build the Rustls client configuration for an optional TLS policy.
+pub(crate) fn rustls_config_for(tls_config: Option<&TlsConfig>) -> Result<rustls::ClientConfig> {
+    tls_config
+        .cloned()
+        .unwrap_or_default()
+        .build_rustls_config()
+}
+
+/// Build the Rustls client configuration and apply the HTTP version ALPN policy.
+pub(crate) fn rustls_config_with_alpn(
+    tls_config: Option<&TlsConfig>,
+    enabler: crate::http_version::HttpVersionPolicyEnabler,
+    context: &str,
+) -> Result<rustls::ClientConfig> {
+    let config =
+        rustls_config_for(tls_config).map_err(|error| Error::Tls(format!("{context}: {error}")))?;
+    Ok(crate::client::configure_tls_alpn(config, enabler))
 }
 
 #[cfg(test)]
@@ -1542,15 +1354,12 @@ mod tests {
 
     #[test]
     fn parse_pem_certificates_skip_garbage_between_blocks() {
-        // A corrupted/comment section between two certificates must not
-        // silently discard the rest of the bundle.
         let valid_block = |body: &[u8]| -> Vec<u8> {
             let mut block = b"-----BEGIN CERTIFICATE-----\n".to_vec();
             block.extend_from_slice(body);
             block.extend_from_slice(b"\n-----END CERTIFICATE-----\n");
             block
         };
-        // Valid base64 bodies (pem_rfc7468 validates base64 content).
         let first = valid_block(b"AAAA");
         let second = valid_block(b"BBBB");
         let mut pem = first;
@@ -1563,8 +1372,6 @@ mod tests {
 
     #[test]
     fn parse_pem_certificates_multi_block_bundle() {
-        // A plain concatenated bundle (the standard CA-bundle shape)
-        // must yield every certificate.
         let mut pem = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n".to_vec();
         pem.extend_from_slice(b"-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n");
         pem.extend_from_slice(b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n");
@@ -1581,7 +1388,6 @@ mod tests {
 
         let (der, label) = parse_private_key(&pem).unwrap();
         assert_eq!(label, "PRIVATE KEY");
-        // Base64 "AAAA" decodes to three NUL bytes.
         assert_eq!(der, vec![0u8, 0, 0]);
     }
 
@@ -1637,9 +1443,6 @@ mod tests {
     #[cfg(all(feature = "proxy", feature = "tls-rustls"))]
     #[test]
     fn danger_mutation_mints_new_connection_identity() {
-        // Baseline-red regression for the proxy-TLS aliasing defect: a clone
-        // modified with `danger_accept_invalid_certs(true)` previously shared
-        // the root-store pointer identity with its strict parent.
         let base = TlsConfig::builder().build();
         let strict = base.clone();
         let weak = base.clone().danger_accept_invalid_certs(true);
@@ -1665,10 +1468,6 @@ mod tests {
     #[cfg(all(feature = "proxy", feature = "tls-rustls"))]
     #[test]
     fn connection_identity_covers_policy_dimensions() {
-        // Each dimension builds an independent config; all must differ from
-        // the base because every build mints a fresh opaque token. The
-        // assertions document the connection-affecting surface, not structural
-        // equality: false misses are acceptable, false hits are not.
         let base = TlsConfig::builder().build();
         let base_id = base.connection_identity();
 
@@ -1757,7 +1556,6 @@ mod tests {
 
         #[test]
         fn parse_pem_certificates_garbage(input in ".{0,200}") {
-            // Must not panic
             let _ = parse_pem_certificates(input.as_bytes());
         }
 
@@ -1767,7 +1565,6 @@ mod tests {
                 .sni(sni)
                 .build();
             prop_assert_eq!(config.sni_enabled(), sni);
-            // Defaults are always true
             prop_assert!(config.verify_hostname());
             prop_assert!(config.verify_certificate());
         }

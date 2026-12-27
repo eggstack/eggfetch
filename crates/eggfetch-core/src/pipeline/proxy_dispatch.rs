@@ -1,11 +1,4 @@
-//! Proxy dispatch: proxy-specific preparation after the common prepared
-//! request exists.
-//!
-//! Owns SOCKS/forward/CONNECT cached client acquisition, the proxy auth
-//! conflict check, `ProxyRequestContext` construction, and the legacy
-//! multi-target fallback route selection (inside the transport layer). The
-//! current request's shrinking total budget stays authoritative at the outer
-//! dispatch boundary and is never stored in the reusable route caches.
+//! Proxy-specific client acquisition, policy checks, and dispatch.
 
 use std::time::Duration;
 
@@ -45,10 +38,7 @@ pub(super) async fn send_proxy_route(
     let proxy_config = effective_proxy
         .as_ref()
         .ok_or_else(|| Error::Unsupported("proxy configuration not available".into()))?;
-    // Fail closed when both a manual `proxy-authorization` header and
-    // configured proxy auth are present (applies to HTTP and SOCKS proxy
-    // paths: SOCKS auth is a handshake, so a manual header alongside it is
-    // always a misconfiguration, never a valid override).
+    // A manual proxy-auth header cannot override configured HTTP or SOCKS auth.
     if headers.contains("proxy-authorization") && proxy_config.auth().is_some() {
         return Err(Error::ConflictingAuth(
             "conflict: both request Proxy-Authorization header and proxy auth are configured; remove one".into(),
@@ -103,18 +93,14 @@ pub(super) async fn send_proxy_route(
         remaining_total,
         deadline,
         connect_timeout: hop_timeout.connect,
-        // `Timeout` carries no proxy-specific fields; proxy
-        // connect/TLS phases intentionally reuse the connect budget
-        // and surface `TimeoutPhase::ProxyConnect/ProxyTls` on expiry.
+        // Proxy connect and TLS phases reuse the connect budget.
         proxy_connect_timeout: hop_timeout.connect,
         proxy_tls_timeout: hop_timeout.connect,
         write_timeout: hop_timeout.write,
         read_timeout: hop_timeout.read,
         http_version_policy: inner.config.http_version_policy,
         origin_tls_config: inner.config.tls_config.as_ref(),
-        // Proxy TLS config is independent from origin TLS
-        // config. When the proxy endpoint has no explicit TLS
-        // configuration we use its own default trust roots.
+        // Proxy TLS uses independent settings and trust roots.
         proxy_tls_config: proxy_config.proxy_tls_config(),
         proxied_target,
         socks_client,

@@ -191,11 +191,6 @@ pub(crate) fn build_json_response(
     obj
 }
 
-// Reduce a server-supplied filename to a safe single path component.
-//
-// Strips any directory components (`/` and `\`, including Windows
-// separators), then rejects empty names, `.`, and `..` so a hostile
-
 pub(crate) fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut result = String::with_capacity(data.len().div_ceil(3) * 4);

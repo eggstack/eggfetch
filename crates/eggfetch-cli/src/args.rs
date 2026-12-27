@@ -191,7 +191,7 @@ pub(crate) struct Cli {
     pub(crate) max_body_size: Option<usize>,
 
     /// Maximum decompression ratio.
-    #[arg(long = "max-decompression-ratio")]
+    #[arg(long = "max-decompression-ratio", value_parser = parse_positive_ratio)]
     pub(crate) max_decompression_ratio: Option<f64>,
 
     /// Check HTTP status for errors (exit 6 on 4xx/5xx).
@@ -230,6 +230,18 @@ impl std::fmt::Debug for Cli {
             )
             .finish_non_exhaustive()
     }
+}
+
+fn parse_positive_ratio(raw: &str) -> Result<f64, String> {
+    let ratio: f64 = raw
+        .parse()
+        .map_err(|_| format!("invalid decompression ratio '{raw}': expected a finite number"))?;
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return Err(format!(
+            "invalid decompression ratio '{raw}': must be finite and greater than 0"
+        ));
+    }
+    Ok(ratio)
 }
 
 #[derive(clap::ValueEnum, Clone, Debug)]

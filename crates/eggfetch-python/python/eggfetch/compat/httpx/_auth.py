@@ -74,13 +74,13 @@ class BasicAuth(Auth):
 
     def __init__(
         self,
-        username: str | None = None,
-        password: str | None = None,
+        username: str,
+        password: str,
         *,
         encoding: str = "latin-1",
     ) -> None:
-        self._username = username or ""
-        self._password = password or ""
+        self._username = username
+        self._password = password
         self._encoding = encoding
 
     @property
@@ -108,9 +108,6 @@ class BasicAuth(Auth):
         return "BasicAuth(<redacted>)"
 
 
-# ---------------------------------------------------------------------------
-# Digest auth helpers
-# ---------------------------------------------------------------------------
 
 def _parse_challenge(header_value: str) -> dict[str, str]:
     """Parse a ``WWW-Authenticate: Digest …`` header into a dict.

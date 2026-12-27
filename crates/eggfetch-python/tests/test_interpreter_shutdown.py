@@ -28,9 +28,6 @@ def run_subprocess(script: str, timeout: int = 10) -> subprocess.CompletedProces
     )
 
 
-# ---------------------------------------------------------------------------
-# Client not explicitly closed
-# ---------------------------------------------------------------------------
 
 
 class TestInterpreterShutdown:

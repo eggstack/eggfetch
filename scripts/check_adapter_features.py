@@ -39,11 +39,9 @@ def main() -> None:
     assert ffi_core["uses_default_features"] is False, (
         "eggfetch-ffi must not inherit eggfetch-core default features"
     )
-    # The FFI's C ABI exports these setters unconditionally, so the capability
-    # they drive must always be present. They used to arrive by accident
-    # through `proxy = ["http1", ...]`, which core's `proxy` no longer selects;
-    # an FFI build with `--no-default-features --features proxy` then failed to
-    # compile. Keep the requirement explicit rather than transitive.
+    # The FFI C ABI exports these setters unconditionally, so the capabilities
+    # must always be present; keep the requirement explicit rather than
+    # relying on transitive feature selection.
     unconditional_abi_capabilities = {"redirects", "basic-auth"}
     missing = unconditional_abi_capabilities - set(ffi_core["features"])
     assert not missing, (

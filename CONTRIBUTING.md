@@ -33,19 +33,19 @@ The workspace sets `unsafe_code = "forbid"`. The sole exceptions are the
 for their checked FFI/N-API boundaries. Do not add new `unsafe` without
 explicit discussion and a strong justification.
 
-## Documentation
+## Documentation and comments
 
-The workspace sets `missing_docs = "warn"`. Public items (structs, enums, traits, functions, modules) should have doc comments. This is enforced by both the lint and `.clippy.toml` (`missing-docs-in-crate-items = true`).
+The workspace sets `missing_docs = "warn"`. Public items (structs, enums, traits, functions, modules) need doc comments; this is enforced by the lint and `.clippy.toml` (`missing-docs-in-crate-items = true`).
 
-For new public types, write a brief doc comment that describes the type's purpose and behavior. Reference the relevant architecture doc if applicable:
+Follow the comment house rules in `.skills/code-style.md`:
 
-```rust
-/// Phase-aware timeout configuration for HTTP requests.
-///
-/// See `docs/architecture/core-timeout-pool.md` for implementation details.
-```
+- Keep comments minimal and current; explain non-obvious why, invariants, or protocol constraints, not line-by-line behavior.
+- Keep doc comments short (one or two lines). Link documentation sparingly: one short link plus a one-line explainer.
+- Never reference planning documents (`plans/...`) or planning artifacts (milestones, phases, corrective passes, closure records, baseline SHAs).
+- Never append a second comment to an old one. Delete stale comments and commented-out code instead.
+- No section banner comments.
 
-The goal is to make the gap between current state and final implementation obvious to future readers.
+`scripts/check_comment_style.py` enforces the mechanical limits (block lengths, Rust comment width, Python docstring length, planning references, banners) in Tier 1, alongside its `--self-test`.
 
 ## Testing
 

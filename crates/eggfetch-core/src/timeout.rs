@@ -1,73 +1,7 @@
-//! Phase-aware timeout configuration.
+//! Per-phase request timeouts.
 //!
-//! Timeouts are applied per-phase during the request lifecycle. Each phase
-//! measures a specific segment of the request:
-//!
-//! - **Pool**: time waiting for a connection slot from the pool.
-//! - **Connect**: time to establish the TCP connection and TLS handshake
-//!   (including DNS resolution).
-//! - **`ProxyConnect`**: TCP connection to the proxy server. Only applies
-//!   when a proxy is configured.
-//! - **`ProxyTls`**: TLS handshake over a CONNECT tunnel to the proxy.
-//!   Only applies to HTTPS targets routed through an HTTP proxy.
-//! - **Write**: time for the request body producer to yield each chunk.
-//!   Only applies to streamed request bodies; buffered bodies complete
-//!   synchronously.
-//! - **Read**: after the request body producer completes, time to wait for
-//!   response headers, then each response body chunk. The deadline resets on
-//!   each chunk. Early responses do not charge upload time to the read budget.
-//! - **Total**: absolute wall-clock deadline across the entire request
-//!   lifecycle, from logical request start through response-body EOF (or
-//!   terminal body error), including pool acquisition, transport setup,
-//!   response headers, body chunks, decompression, and trailers. It never
-//!   resets on chunk arrival, decoding selection, or first body poll. A body
-//!   that is first polled after the deadline reports `Total` without
-//!   accepting a ready inner chunk.
-//!
-//! # Proxy timeout phases
-//!
-//! When a request is routed through a proxy, the connect phase splits
-//! into two sub-phases:
-//!
-//! 1. `ProxyConnect` — the TCP connection from the client to the proxy.
-//! 2. `ProxyTls` — the TLS handshake over the CONNECT tunnel (HTTPS
-//!    targets only).
-//!
-//! After the tunnel is established, regular `Connect`, `Send`, and
-//! `Receive` semantics apply to the destination.
-//!
-//! # Enforcement
-//!
-//! - **Pool** and **Total** are enforced with `tokio::time::timeout`.
-//! - **Read** is enforced while waiting for response headers after request
-//!   body completion on Hyper and UDS routes, then by a per-chunk wrapper
-//!   stream. The body deadline starts on first body poll and resets on every
-//!   chunk. Experimental HTTP/3 currently applies this field to response-body
-//!   progress only; its header wait remains total-bounded.
-//! - **Total** is enforced in two stages: `tokio::time::timeout` bounds the
-//!   transport future up to response headers, and a crate-private absolute
-//!   response-body deadline (`ResponseDeadline`) bounds body streaming
-//!   through EOF/trailers. The absolute instant never resets; an
-//!   already-expired deadline wins before polling the inner body, and when
-//!   both read and total are observably expired at the same poll boundary
-//!   `Total` is preferred as the outer lifecycle cap.
-//! - **Write** is enforced by a per-chunk wrapper stream that fires
-//!   `Error::Timeout { phase: Write }` if the producer does not yield
-//!   the next chunk within the configured duration. The deadline resets
-//!   on every chunk.
-//! - **Connect** is enforced by wrapping the underlying connector with a
-//!   timeout that bounds the entire connection-establishment phase (DNS
-//!   resolution, TCP connect, and TLS handshake). Fires
-//!   `Error::Timeout { phase: Connect }` if the connection is not
-//!   established within the configured duration.
-//!
-//! When a scalar timeout is provided (e.g. `Timeout::from_secs(5)`), it
-//! applies to pool, connect, write, and read phases. The total timeout is
-//! not set by scalar constructors unless explicitly specified.
-//!
-//! Request-level timeout overrides client-level timeout on a per-field
-//! basis: only the fields present in the request-level timeout replace
-//! the corresponding client-level fields.
+//! Read and write deadlines reset per chunk; the total deadline spans the
+//! request lifecycle without resetting.
 
 use std::time::Duration;
 
@@ -104,53 +38,9 @@ impl std::fmt::Display for TimeoutPhase {
     }
 }
 
-/// Phase-aware timeout configuration for a request.
+/// Optional timeout budgets for request lifecycle phases.
 ///
-/// Each field is optional. When `None`, the corresponding phase has no
-/// timeout. When a field is `Some(duration)`, the phase will fail with
-/// [`crate::Error::Timeout`] if it exceeds the given duration.
-///
-/// # Enforcement
-///
-/// - `pool`: enforced via `tokio::time::timeout` around the pool acquire.
-/// - `read`: on Hyper/UDS routes, response-header waiting is bounded after
-///   request-body completion; response-body progress is enforced per chunk by
-///   a wrapper stream and resets on each arrival. Experimental HTTP/3 currently
-///   applies this field to response-body chunks only.
-/// - `write`: enforced per chunk by a wrapper stream that fires
-///   `Error::Timeout { phase: Write }` when the request body producer
-///   does not yield a chunk within the configured duration. Resets on
-///   every chunk delivery. Only applies to streamed request bodies;
-///   buffered bodies complete synchronously.
-/// - `total`: absolute wall-clock deadline from logical request start
-///   through response-body EOF/trailers. Enforced around the transport
-///   future and retained on the response body; never restarted per chunk,
-///   decode selection, redirect hop, retry attempt, or first body poll.
-/// - `connect`: enforced by wrapping the underlying connector with a
-///   timeout that bounds DNS resolution, TCP connect, and TLS handshake.
-///   Fires `Error::Timeout { phase: Connect }` if the connection is not
-///   established within the configured duration.
-///
-/// # Default
-///
-/// The default `Timeout` has all phases disabled (all `None`).
-///
-/// # Examples
-///
-/// ```
-/// use std::time::Duration;
-/// use eggfetch_core::Timeout;
-///
-/// // All phases get 5 seconds.
-/// let t = Timeout::from_secs(5);
-///
-/// // Only read and total are configured.
-/// let t = Timeout {
-///     read: Some(Duration::from_secs(30)),
-///     total: Some(Duration::from_secs(60)),
-///     ..Timeout::default()
-/// };
-/// ```
+/// `None` disables a phase; request-level `Some` values override client defaults.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Timeout {
     /// Time allowed to wait for a connection slot from the pool.
@@ -174,31 +64,14 @@ pub struct Timeout {
 
 impl Timeout {
     /// Create a timeout with all phases disabled.
-    ///
-    /// This is the same as `Timeout::default()`.
     #[must_use]
     pub fn disabled() -> Self {
         Self::default()
     }
 
-    /// Create a timeout where pool, connect, write, and read each get the
-    /// given duration.
+    /// Set the pool, connect, write, and read budgets to the same duration.
     ///
-    /// The total timeout is not set. Use [`Timeout::builder`] or the
-    /// struct literal syntax to set it explicitly.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use eggfetch_core::Timeout;
-    ///
-    /// let t = Timeout::from_secs(5);
-    /// assert_eq!(t.pool, Some(std::time::Duration::from_secs(5)));
-    /// assert_eq!(t.connect, Some(std::time::Duration::from_secs(5)));
-    /// assert_eq!(t.write, Some(std::time::Duration::from_secs(5)));
-    /// assert_eq!(t.read, Some(std::time::Duration::from_secs(5)));
-    /// assert!(t.total.is_none());
-    /// ```
+    /// The total timeout remains unset.
     #[must_use]
     pub fn from_secs(secs: u64) -> Self {
         let d = Duration::from_secs(secs);
@@ -211,26 +84,7 @@ impl Timeout {
         }
     }
 
-    /// Create an HTTPX-compatible timeout configuration.
-    ///
-    /// HTTPX 0.28.1 uses 5 seconds for each operational phase. It does not
-    /// define a request-wide wall-clock timeout, so `total` remains unset.
-    /// Set `total` explicitly when an EggFetch-native outer deadline is
-    /// desired.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use eggfetch_core::Timeout;
-    ///
-    /// let t = Timeout::compat();
-    /// assert_eq!(t.pool, Some(Duration::from_secs(5)));
-    /// assert_eq!(t.connect, Some(Duration::from_secs(5)));
-    /// assert_eq!(t.write, Some(Duration::from_secs(5)));
-    /// assert_eq!(t.read, Some(Duration::from_secs(5)));
-    /// assert!(t.total.is_none());
-    /// ```
+    /// Create HTTPX-compatible phase budgets with no total timeout.
     #[must_use]
     pub fn compat() -> Self {
         let d = Duration::from_secs(5);
@@ -243,25 +97,7 @@ impl Timeout {
         }
     }
 
-    /// Create eggfetch-native timeout defaults.
-    ///
-    /// Uses 30 seconds for pool, connect, write, and read phases with
-    /// no total timeout. This is appropriate for general-purpose use
-    /// where the caller controls overall deadlines.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::time::Duration;
-    /// use eggfetch_core::Timeout;
-    ///
-    /// let t = Timeout::native();
-    /// assert_eq!(t.pool, Some(Duration::from_secs(30)));
-    /// assert_eq!(t.connect, Some(Duration::from_secs(30)));
-    /// assert_eq!(t.write, Some(Duration::from_secs(30)));
-    /// assert_eq!(t.read, Some(Duration::from_secs(30)));
-    /// assert!(t.total.is_none());
-    /// ```
+    /// Create 30-second phase budgets with no total timeout.
     #[must_use]
     pub fn native() -> Self {
         let d = Duration::from_secs(30);
@@ -286,15 +122,7 @@ impl Timeout {
         }
     }
 
-    /// Merge request-level overrides into client-level defaults.
-    ///
-    /// For each phase, if the request-level value is `Some`, it replaces
-    /// the client-level value. If `None`, the client-level value is kept.
-    ///
-    /// Note: there is intentionally no way to *clear* a client-level timeout
-    /// for a single request (`None` means "inherit"). Callers needing no
-    /// timeout for one phase must set an explicit large value or use a
-    /// client without that phase configured.
+    /// Merge request overrides with client defaults; `None` inherits.
     #[must_use]
     pub(crate) fn merge(self, override_timeout: Option<Self>) -> Self {
         match override_timeout {
@@ -320,22 +148,9 @@ impl Timeout {
     }
 }
 
-/// Crate-private absolute response-body deadline for the native `total`
-/// timeout.
+/// Absolute total-timeout deadline retained by a response body.
 ///
-/// The instant is computed once during request preparation
-/// (`started + total`) and never changes afterwards: it does not start on
-/// first body poll, reset on chunk/frame arrival, restart on decode
-/// selection, or restart across redirect/retry hops. The owning stream
-/// retains only this `std::time::Instant` plus the hop total used for
-/// `Error::Timeout` elapsed reporting; Tokio timers are created lazily on
-/// first body poll in the consuming runtime so a response handed to another
-/// runtime (e.g. the synchronous Python adapter) never carries a
-/// runtime-bound sleep across the boundary.
-///
-/// Dropping a response before EOF remains ordinary cancellation and never
-/// manufactures a timeout; the deadline only surfaces as
-/// `TimeoutPhase::Total` when the body is polled at or after expiry.
+/// It is fixed at request start; timers are created on first body poll.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResponseDeadline {
     deadline: std::time::Instant,
@@ -372,16 +187,12 @@ impl ResponseDeadline {
             .deadline
             .checked_sub(self.total)
             .unwrap_or(self.deadline);
-        // `started` may be in the future when the deadline was saturated
-        // (e.g. `Duration::MAX` total); never panic on `duration_since`.
-        // Recompute as now - started saturating: Instant::elapsed() panics
-        // when `started` is in the future, so use the saturating form.
+        // Saturation can place `started` in the future; use a non-panicking subtraction.
         std::time::Instant::now().saturating_duration_since(started)
     }
 }
 
-/// Saturating `Instant + Duration`: on overflow (e.g. `Duration::MAX` as a
-/// total timeout) fall back to ~10 years out instead of panicking.
+/// Add a duration to an instant without panicking on overflow.
 #[must_use]
 pub(crate) fn saturating_add_instant(
     base: std::time::Instant,
@@ -393,10 +204,7 @@ pub(crate) fn saturating_add_instant(
     })
 }
 
-/// Saturating `tokio::time::Instant::now() + duration`: on overflow (e.g.
-/// absurd per-chunk budgets) fall back to ~10 years out instead of
-/// panicking. The ultimate fallback is `now` (immediate expiry,
-/// fail-closed), which cannot overflow.
+/// Add a duration to Tokio's current instant without panicking on overflow.
 #[must_use]
 pub(crate) fn saturating_tokio_now_plus(duration: Duration) -> tokio::time::Instant {
     let now = tokio::time::Instant::now();

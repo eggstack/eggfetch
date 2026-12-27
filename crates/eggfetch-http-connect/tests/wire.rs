@@ -1,12 +1,10 @@
-//! CONNECT wire primitive tests (plan workstream 6.1-6.3).
+//! CONNECT wire primitive tests.
 
 use eggfetch_http_connect::{
     basic_auth_value, encode_connect_request, read_connect_response_head, ConnectRequest,
     ConnectResponseLimits, ConnectTarget,
 };
 use tokio::io::{AsyncWriteExt, BufReader};
-
-// ── Target ───────────────────────────────────────────────────────────────
 
 #[test]
 fn target_domain_authority() {
@@ -69,8 +67,6 @@ fn target_request_delimiters_rejected() {
     assert!(ConnectTarget::new("user@host", 443).is_err());
     assert!(ConnectTarget::new("[::1]/path", 443).is_err());
 }
-
-// ── Request ──────────────────────────────────────────────────────────────
 
 fn encode(
     host: &str,
@@ -169,8 +165,6 @@ fn request_header_injection_rejected() {
     assert!(encode("example.com", 443, None, &bad_value, 65_536).is_err());
 }
 
-// ── Response ─────────────────────────────────────────────────────────────
-
 async fn parse(
     raw: &[u8],
     limits: &ConnectResponseLimits,
@@ -234,6 +228,57 @@ async fn response_malformed_status_rejected() {
     assert!(parse(b"\r\n\r\n", &ConnectResponseLimits::default())
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn response_status_requires_three_digits() {
+    for raw in [
+        b"HTTP/1.1 +200 OK\r\n\r\n".as_slice(),
+        b"HTTP/1.1 20 OK\r\n\r\n",
+        b"HTTP/1.1 2000 OK\r\n\r\n",
+        b"HTTP/1.1 2x0 OK\r\n\r\n",
+        b"HTTP/1.1  200 OK\r\n\r\n",
+    ] {
+        assert!(
+            parse(raw, &ConnectResponseLimits::default()).await.is_err(),
+            "expected malformed status for {raw:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn response_status_requires_http11_or_http10() {
+    for raw in [
+        b"HTTP/2.0 200 OK\r\n\r\n".as_slice(),
+        b"HTTP/1.2 200 OK\r\n\r\n",
+        b"HTTX/1.1 200 OK\r\n\r\n",
+    ] {
+        assert!(
+            parse(raw, &ConnectResponseLimits::default()).await.is_err(),
+            "expected invalid version for {raw:?}"
+        );
+    }
+    let head = parse(
+        b"HTTP/1.0 200 Connection Established\r\n\r\n",
+        &ConnectResponseLimits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(head.status, 200);
+}
+
+#[tokio::test]
+async fn response_requires_strict_crlf() {
+    for raw in [
+        b"HTTP/1.1 200 OK\n\r\n".as_slice(),
+        b"HTTP/1.1 200 OK\r\nX-A: value\n\r\n",
+        b"HTTP/1.1 200 OK\r\nX-A: va\rlue\r\n\r\n",
+    ] {
+        assert!(
+            parse(raw, &ConnectResponseLimits::default()).await.is_err(),
+            "expected strict CRLF failure for {raw:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -355,8 +400,6 @@ async fn response_readahead_preserved() {
     }
     let _ = client;
 }
-
-// ── Secrets ──────────────────────────────────────────────────────────────
 
 #[test]
 fn auth_debug_redacted() {

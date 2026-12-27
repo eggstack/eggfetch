@@ -33,8 +33,7 @@ pub enum TransportIoDirection {
 /// Opt-in cap on live Hyper transport connections.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PhysicalConnectionPolicy {
-    /// Maximum number of live established Hyper connections for this client.
-    /// Idle pooled connections retain their permit.
+    /// Maximum live Hyper connections, including idle pooled connections.
     pub max_live: Option<usize>,
     /// Maximum time to wait for a physical connection permit.
     pub admission_timeout: Option<Duration>,
@@ -277,11 +276,8 @@ where
             return Pin::new(&mut self.inner).poll_read(cx, buf);
         }
 
-        // Hyper's ReadBufCursor is intentionally one-way: once passed to the
-        // inner reader it cannot report how far it advanced. Read into a
-        // temporary initialized buffer when the opt-in guard is enabled so
-        // the wrapper can distinguish byte progress from EOF/zero progress
-        // without unsafe pointer inspection.
+        // Read into initialized storage because ReadBufCursor cannot report
+        // how far the inner reader advanced.
         let mut scratch = vec![0_u8; capacity];
         let mut read_buf = hyper::rt::ReadBuf::new(&mut scratch);
         let result = Pin::new(&mut self.inner).poll_read(cx, read_buf.unfilled());
@@ -293,9 +289,7 @@ where
                 Poll::Ready(Ok(()))
             }
             Poll::Ready(Ok(())) => {
-                // Preserve an already-running deadline across zero-progress
-                // reads. A first zero-progress read is treated as EOF by
-                // Hyper and therefore does not need to manufacture a timer.
+                // Zero-progress reads do not reset an active deadline.
                 if self.read_timer.is_some() {
                     match Self::poll_timer(
                         &mut self.read_timer,
@@ -326,9 +320,6 @@ where
     }
 }
 
-// Hyper's upgrade downcast requires Tokio's IO traits in addition to Hyper's
-// runtime traits. This forwarding implementation is used only when an
-// established connection is handed to an application-owned 101 stream.
 impl<C> tokio::io::AsyncRead for LifecycleConnection<C>
 where
     C: tokio::io::AsyncRead + Unpin,
@@ -467,12 +458,8 @@ impl<C> tokio::io::AsyncWrite for LifecycleConnection<C>
 where
     C: tokio::io::AsyncWrite + Unpin,
 {
-    // Intentionally untimed: this impl serves app-owned upgraded (101)
-    // streams (WS/SSE over Tokio I/O), where the application — not the
-    // Hyper dispatch path — owns write pacing. The `hyper::rt::Write`
-    // impl above enforces `io_timeout.write` for protocol writes; routing
-    // upgraded-stream writes through the same inactivity timer here would
-    // time out legitimate application idle periods.
+    // Upgraded streams are application-paced; protocol writes are timed by
+    // the `hyper::rt::Write` implementation above.
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

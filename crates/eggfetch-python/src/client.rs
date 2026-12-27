@@ -46,10 +46,9 @@ impl RuntimeState {
         if Arc::strong_count(self) != 1 {
             return;
         }
-        // Re-check after acquiring the runtime lock to narrow the race where
-        // another thread clones the Arc between the count check and the lock.
-        // The flag is re-checked under the lock so a concurrent `close()`
-        // cannot interleave a new shutdown decision mid-take.
+        // Re-check after acquiring the runtime lock: another thread may have
+        // cloned the Arc, and a concurrent `close()` may have changed the
+        // shutdown decision while the lock was being acquired.
         let mut guard = self
             .runtime
             .lock()
@@ -95,16 +94,11 @@ pub struct PyClient {
 impl PyClient {
     /// Create a new client.
     ///
-    /// Args:
-    ///     headers: Default headers dict or sequence of pairs (optional).
-    ///     timeout: Default timeout in seconds, or Timeout object (optional).
-    ///     `follow_redirects`: Whether to follow redirects (default False).
-    ///     `max_redirects`: Maximum redirects to follow (default 20).
-    ///     `proxy_env`: Rule set used to interpret proxy configuration.
-    ///         `"native"` (default) applies eggfetch's own `NO_PROXY` rules
-    ///         and leaves a `socks5://` proxy scheme unchanged; `"httpx"`
-    ///         applies HTTPX 0.28.1's `NO_PROXY` rules and normalizes
-    ///         `socks5://` to `socks5h://`.
+    /// Args: `headers` (dict or pairs), `timeout` (seconds or `Timeout`),
+    /// `follow_redirects` (default false), `max_redirects` (default 20), and
+    /// `proxy_env`: `"native"` (default) applies eggfetch's `NO_PROXY` rules
+    /// and keeps `socks5://` unchanged; `"httpx"` applies HTTPX 0.28.1 rules
+    /// and normalizes `socks5://` to `socks5h://`.
     #[allow(
         clippy::too_many_arguments,
         reason = "the parameters are the public `Client(...)` keyword surface, normalized one-for-one while the GIL is held"
@@ -272,10 +266,9 @@ impl PyClient {
         let result = py.detach(|| {
             runtime_handle.block_on(async {
                 let mut response = Box::pin(builder.send()).await.map_err(map_err)?;
-                // Consume the body on the client's persistent runtime.  The
-                // response owns transport state (including the pool lease),
-                // so moving it to a short-lived runtime after `send()` can
-                // strand the next pooled HTTP/1 connection.
+                // Consume the body on the client's persistent runtime: the
+                // response owns transport state (including the pool lease), so
+                // a short-lived runtime could strand the next pooled HTTP/1 conn.
                 let content = response.bytes().await.map_err(map_err)?;
                 Ok::<_, PyErr>((response, content))
             })

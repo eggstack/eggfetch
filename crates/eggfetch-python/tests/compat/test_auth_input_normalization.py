@@ -1,4 +1,4 @@
-"""Track 3: Auth input normalization.
+"""Auth input normalization.
 
 Tests that auth inputs are properly normalized: tuples become BasicAuth,
 callables become _FunctionAuth, invalid inputs raise TypeError, URL
@@ -16,9 +16,6 @@ from eggfetch.compat.httpx import Client, AsyncClient, Auth, BasicAuth
 from eggfetch.compat.httpx._client import _build_auth, _FunctionAuth
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _AuthHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -55,9 +52,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# _build_auth normalization
-# ---------------------------------------------------------------------------
 
 class TestBuildAuth:
     def test_none_returns_none(self):
@@ -92,9 +86,6 @@ class TestBuildAuth:
             _build_auth(("user", "pass", "extra"))
 
 
-# ---------------------------------------------------------------------------
-# Constructor auth normalization
-# ---------------------------------------------------------------------------
 
 class TestClientAuthNormalization:
     def test_tuple_auth_normalized(self):
@@ -129,9 +120,6 @@ class TestClientAuthNormalization:
         assert client.auth is None
 
 
-# ---------------------------------------------------------------------------
-# Auth application in requests
-# ---------------------------------------------------------------------------
 
 class TestAuthApplication:
     def test_basic_auth_sends_header(self, server):
@@ -160,9 +148,6 @@ class TestAuthApplication:
             assert data["auth"] == ""
 
 
-# ---------------------------------------------------------------------------
-# AsyncClient auth normalization
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientAuthNormalization:
     @pytest.mark.asyncio

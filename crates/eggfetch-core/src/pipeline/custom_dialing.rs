@@ -1,20 +1,4 @@
-//! The custom-dialing incompatibility ladder.
-//!
-//! A client that installs a custom [`Dialer`](crate::transport::dialer::Dialer)
-//! owns connection establishment itself, so several other routing choices
-//! cannot be honored at the same time. The engine rejects those combinations
-//! with one shared rule instead of letting each dispatch path spell the
-//! combinations out again.
-//!
-//! The rule is evaluated by two different paths:
-//!
-//! * the high-level preparation path, before the pool is acquired, and
-//! * the native dispatch path, before the route is selected.
-//!
-//! Both paths evaluate the same arms in the same order, so a request that
-//! violates more than one combination always produces the same first error.
-//! Each arm keeps its own diagnostic: the messages are what operators match
-//! on, and the ladder deliberately does not homogenize them.
+//! Shared incompatibility checks for custom dialing and other routes.
 
 use crate::error::Error;
 
@@ -57,10 +41,7 @@ impl CustomDialingConflict {
     }
 }
 
-/// The conditions the custom-dialing ladder tests.
-///
-/// The arms are independent routing facts, so they stay named here rather
-/// than becoming positional flags at the call site.
+/// Independent routing conditions checked for custom-dialer conflicts.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "the ladder arms are independent routing facts; named fields keep the call sites readable"
@@ -75,30 +56,36 @@ pub(super) struct CustomDialingState {
     pub(super) has_uds: bool,
     /// The client policy is HTTP/3-only.
     pub(super) is_http3_only: bool,
-    /// Whether the built-in proxy route applies to this path.
-    ///
-    /// `None` marks a path that has no built-in-proxy arm at all: the native
-    /// dispatch path rejects native proxy frames with its own diagnostic
-    /// before the ladder is reached. `Some(false)` marks a path that has the
-    /// arm but does not currently use it.
+    /// Whether the built-in proxy route applies.
+    /// `None` means no arm exists; `Some(false)` means the arm is inactive.
     pub(super) has_built_in_proxy: Option<bool>,
 }
 
-/// Evaluate the custom-dialing incompatibility ladder.
-///
-/// The arms are evaluated in one fixed order, so the first incompatible
-/// combination is the one the caller sees:
-///
-/// 1. caller-supplied resolved destinations
-/// 2. local-address or socket-option routing
-/// 3. Unix-domain routing
-/// 4. HTTP/3
-/// 5. built-in proxy routing
-///
-/// The built-in-proxy arm comes last because the high-level preparation phase
-/// evaluates arms 1-4 before the pool is acquired, while the built-in-proxy
-/// arm is evaluated at the dispatch boundary, after preparation. The native
-/// dispatch path has no built-in-proxy arm.
+impl CustomDialingState {
+    /// Build the state from a client and request hints.
+    pub(super) fn for_client(
+        inner: &crate::client::ClientInner,
+        transport_hints: &crate::transport_hints::TransportHints,
+        has_built_in_proxy: Option<bool>,
+    ) -> Self {
+        Self {
+            has_resolved_target: transport_hints.resolved_target.is_some(),
+            has_local_address_or_socket_options: inner.direct_connector_config.is_some(),
+            has_uds: inner.config.uds_configured,
+            #[cfg(feature = "http3")]
+            is_http3_only: matches!(
+                inner.config.http_version_policy,
+                crate::HttpVersionPolicy::Http3Only
+            ),
+            #[cfg(not(feature = "http3"))]
+            is_http3_only: false,
+            has_built_in_proxy,
+        }
+    }
+}
+
+/// Return the first conflict in fixed routing precedence order.
+/// The proxy check is last because it is evaluated after preparation.
 pub(super) fn custom_dialing_conflict(state: CustomDialingState) -> Option<CustomDialingConflict> {
     if state.has_resolved_target {
         return Some(CustomDialingConflict::ResolvedDestinations);
@@ -207,8 +194,6 @@ mod tests {
 
     #[test]
     fn every_arm_keeps_its_own_message() {
-        // The exact texts are frozen by the closure-evidence fixture; here
-        // the property under test is that no two arms share a diagnostic.
         let messages = [
             CustomDialingConflict::ResolvedDestinations.message(),
             CustomDialingConflict::LocalAddressOrSocketOptions.message(),

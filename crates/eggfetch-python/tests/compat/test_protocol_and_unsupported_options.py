@@ -1,7 +1,7 @@
-"""Track 5: Protocol validation and transport option acceptance.
+"""Protocol validation and transport option acceptance.
 
 Tests that protocol combinations are validated and transport options
-are now accepted (previously raised NotImplementedError).
+are accepted.
 """
 
 import pytest
@@ -15,9 +15,6 @@ from eggfetch.compat.httpx._client import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Protocol validation
-# ---------------------------------------------------------------------------
 
 class TestProtocolValidation:
     def test_http1_true_http2_false_ok(self):
@@ -72,9 +69,6 @@ class TestProtocolValidation:
         assert transport._http2 is True
 
 
-# ---------------------------------------------------------------------------
-# Transport option acceptance (formerly rejected)
-# ---------------------------------------------------------------------------
 
 class TestTransportOptionsAccepted:
     def test_socket_option_bytearray_is_losslessly_converted(self):

@@ -12,9 +12,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Local test server (HTTP/1.1 only)
-# ---------------------------------------------------------------------------
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     """Minimal test server that echoes request details."""
@@ -63,9 +60,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Sync client http2 option
-# ---------------------------------------------------------------------------
 
 class TestSyncClientHttp2:
     def test_client_rejects_no_protocols(self):
@@ -106,9 +100,6 @@ class TestSyncClientHttp2:
             assert r.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Native http3 exclusivity (B1)
-# ---------------------------------------------------------------------------
 
 class TestHttp3ProtocolConflict:
     def test_client_rejects_http1_and_http3(self):
@@ -144,9 +135,6 @@ class TestHttp3ProtocolConflict:
         assert client is not None
 
 
-# ---------------------------------------------------------------------------
-# Async client http2 option
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientHttp2:
     def test_async_client_rejects_no_protocols(self):

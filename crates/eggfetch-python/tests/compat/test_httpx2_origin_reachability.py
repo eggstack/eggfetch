@@ -1,10 +1,9 @@
-"""HTTPX2 origin reachability (milestone 004).
+"""HTTPX2 origin reachability across facade surfaces.
 
-Every URL a user can observe through the httpx2 facade must be an httpx2
-``URL``, so the httpx2 ``origin`` delta is reachable from requests,
-responses, clients and redirects — not only from a directly constructed
-``httpx2.URL``.  The 0.28.1 facade must stay untouched: it has no
-``origin`` and no ``Origin``.
+Every user-observable URL through the httpx2 facade must be an httpx2 ``URL``,
+so ``origin`` is reachable from requests, responses, clients, and redirects —
+not only from a directly constructed ``httpx2.URL``. The 0.28.1 facade stays
+untouched: it has no ``origin`` or ``Origin``.
 """
 
 import json
@@ -27,7 +26,6 @@ def server():
     srv.shutdown()
 
 
-# ── Observable httpx2 paths carry httpx2 URLs ─────────────────────────
 
 
 def test_request_url_is_httpx2_url_with_origin():
@@ -133,7 +131,6 @@ def test_client_base_url_merge_keeps_httpx2_url(server):
         assert request.url.origin == httpx2.Origin(server)
 
 
-# ── Origin normalization is retained ───────────────────────────────────
 
 
 def test_url_origin_normalization_retained():
@@ -169,7 +166,6 @@ def test_origin_accepts_base_and_httpx2_url():
     assert httpx2.Origin(httpx2_url).host == "example.com"
 
 
-# ── httpx2 URL stays a drop-in replacement for the base URL ───────────
 
 
 def test_httpx2_url_is_drop_in_for_base_url():
@@ -216,7 +212,6 @@ def test_httpx2_url_constructed_from_a_base_url_stays_an_httpx2_url():
     assert not hasattr(httpx1.URL, "origin")
 
 
-# ── Identity change is intentional, subclassing is preserved ──────────
 
 
 def test_httpx2_request_response_are_subclasses_with_distinct_identity():
@@ -232,7 +227,6 @@ def test_httpx2_request_response_are_subclasses_with_distinct_identity():
     assert isinstance(response, httpx1.Response)
 
 
-# ── 0.28.1 isolation ──────────────────────────────────────────────────
 
 
 def test_zero_281_facade_has_no_origin_delta():

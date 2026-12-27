@@ -1508,6 +1508,97 @@ async fn manual_authorization_survives_same_origin_redirect() {
 
 #[tokio::test]
 #[cfg(all(feature = "cookies", feature = "redirects"))]
+async fn cookies_restored_after_cross_origin_round_trip() {
+    let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_port = origin_listener.local_addr().unwrap().port();
+    let bounce_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bounce_port = bounce_listener.local_addr().unwrap().port();
+
+    let origin_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = origin_listener.accept().await {
+            tokio::spawn(serve_round_trip_origin(stream, bounce_port));
+        }
+    });
+    let bounce_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = bounce_listener.accept().await {
+            tokio::spawn(serve_round_trip_bounce(stream, origin_port));
+        }
+    });
+
+    let client = Client::builder()
+        .follow_redirects(true)
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let url = format!("http://127.0.0.1:{origin_port}/start");
+    let mut resp = client.get(&url).unwrap().send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.history().len(), 2);
+    let body = resp.text().await.unwrap();
+    assert!(
+        body.to_lowercase().contains("cookie: session=abc"),
+        "jar cookie must be restored when returning to the original origin, body={body}"
+    );
+
+    origin_task.abort();
+    bounce_task.abort();
+}
+
+#[cfg(all(feature = "cookies", feature = "redirects"))]
+async fn read_round_trip_headers(stream: &mut TcpStream) -> (String, String) {
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).await.is_err() {
+        return (String::new(), String::new());
+    }
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .to_owned();
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) if line.trim().is_empty() => break,
+            Ok(_) => headers.push_str(&line),
+        }
+    }
+    (path, headers)
+}
+
+#[cfg(all(feature = "cookies", feature = "redirects"))]
+async fn serve_round_trip_origin(mut stream: TcpStream, bounce_port: u16) {
+    let (path, headers) = read_round_trip_headers(&mut stream).await;
+    let response = if path == "/start" {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{bounce_port}/bounce\r\nSet-Cookie: session=abc; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    } else {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{headers}",
+            headers.len()
+        )
+    };
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.flush().await;
+}
+
+#[cfg(all(feature = "cookies", feature = "redirects"))]
+async fn serve_round_trip_bounce(mut stream: TcpStream, origin_port: u16) {
+    let _ = read_round_trip_headers(&mut stream).await;
+    let response = format!(
+        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{origin_port}/echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.flush().await;
+}
+
+#[tokio::test]
+#[cfg(all(feature = "cookies", feature = "redirects"))]
 async fn cookies_set_on_proxy_redirect_hop() {
     let redirect_server = RedirectServer::start(None).await;
     let proxy = HttpProxyServer::start(HttpProxyConfig::default()).await;

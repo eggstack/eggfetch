@@ -1,7 +1,7 @@
 """Timeout configuration integration tests for the HTTPX compatibility layer.
 
-Track 10.1: Verify that proxy CONNECT stalls and TLS handshake stalls
-produce deterministic timeout classifications.
+Verify that proxy CONNECT stalls and TLS handshake stalls produce
+deterministic timeout classifications.
 """
 
 import asyncio
@@ -48,7 +48,7 @@ class _StallHandler(http.server.BaseHTTPRequestHandler):
 
 
 class TestProxyTimeoutClassification:
-    """Track 10.1: Proxy CONNECT stall timeout classification."""
+    """Proxy CONNECT stall timeout classification."""
 
     def test_mock_proxy_connect_timeout(self):
         """A mock transport that simulates proxy CONNECT stall raises ConnectTimeout."""
@@ -121,7 +121,7 @@ class TestProxyTimeoutClassification:
 
 
 class TestAsyncProxyTimeoutClassification:
-    """Track 10.1: Async proxy CONNECT stall timeout classification."""
+    """Async proxy CONNECT stall timeout classification."""
 
     @pytest.mark.asyncio
     async def test_async_mock_connect_timeout(self):

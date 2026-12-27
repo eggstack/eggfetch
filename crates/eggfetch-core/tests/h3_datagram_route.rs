@@ -29,20 +29,6 @@
 #![cfg(all(feature = "http3", feature = "tls-rustls"))]
 
 //! Caller-owned fixed-target datagram routing for HTTP/3.
-//!
-//! Covers `plans/implementation/tls-proxy-protocols/004-caller-owned-h3-datagram-routing.md`
-//! at the public client level, using deterministic local fixtures only. The
-//! carrier under test is a loopback UDP socket standing in for a future
-//! CONNECT-UDP datagram stream: the library itself owns no concrete carrier,
-//! so the carrier lives here in the harness.
-//!
-//! The control for "did this really use the caller's route?" is always the same
-//! shape: the same QUIC server is reachable directly, so a request that
-//! *succeeds* proves a direct socket was never opened on its behalf.
-//!
-//! Alt-Svc discovery only learns from a TLS-authenticated hop, so the Alt-Svc
-//! case needs a real certificate authority rather than the
-//! `danger_accept_invalid_certs` shortcut the other cases use.
 
 mod tls_fixtures;
 
@@ -63,18 +49,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::watch;
 
-// ---------------------------------------------------------------------------
-// QUIC (H3) server
-// ---------------------------------------------------------------------------
-
-/// A minimal QUIC server that answers every request with a fixed body.
 struct QuicTestServer {
     addr: SocketAddr,
     shutdown: watch::Sender<bool>,
 }
 
 impl QuicTestServer {
-    /// Synchronous: binding a loopback QUIC endpoint needs no await.
     fn start(body: Vec<u8>) -> Self {
         let cert_key =
             rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("rcgen cert");
@@ -84,8 +64,6 @@ impl QuicTestServer {
         Self::start_with_tls(cert_der, key_der, body)
     }
 
-    /// Starts a server presenting a CA-signed certificate, required whenever a
-    /// hop must count as TLS-authenticated for Alt-Svc learning.
     fn start_signed(
         cert: CertificateDer<'static>,
         key: PrivateKeyDer<'static>,
@@ -94,8 +72,6 @@ impl QuicTestServer {
         Self::start_with_tls(cert, key, body)
     }
 
-    /// Synchronous: every fixture variant shares this constructor and none of
-    /// them needs to await while binding.
     fn start_with_tls(
         cert_der: CertificateDer<'static>,
         key_der: PrivateKeyDer<'static>,
@@ -180,12 +156,6 @@ impl Drop for QuicTestServer {
     }
 }
 
-// ---------------------------------------------------------------------------
-// HTTPS (H1) server that advertises Alt-Svc
-// ---------------------------------------------------------------------------
-
-/// HTTPS server that answers every request with `body` plus an optional
-/// `Alt-Svc` header.
 struct AltSvcH1Server {
     addr: SocketAddr,
     shutdown: watch::Sender<bool>,
@@ -248,8 +218,6 @@ impl AltSvcH1Server {
         Self { addr, shutdown }
     }
 
-    /// Uses the certificate's name rather than the literal address, because a
-    /// name is what a verifying client can validate.
     fn url(&self) -> String {
         format!("https://localhost:{}/", self.addr.port())
     }
@@ -261,16 +229,10 @@ impl Drop for AltSvcH1Server {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Caller-owned carrier route + dialer
-// ---------------------------------------------------------------------------
-
-/// Observable state shared between the harness and its routes.
 struct CarrierProbe {
     dials: AtomicUsize,
     live_routes: AtomicUsize,
     observed_targets: Mutex<Vec<(String, u16)>>,
-    /// Broadcasts the route id whose receive side should terminate, or 0 for none.
     kill_route: watch::Sender<usize>,
 }
 
@@ -307,17 +269,13 @@ impl CarrierProbe {
     }
 }
 
-/// How a carrier route should misbehave, if at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CarrierFault {
     None,
-    /// Refuse to carry datagrams larger than this many bytes.
     RejectOversize(usize),
-    /// Delay every receive, to exercise bounded-queue back-pressure.
     SlowRecv,
 }
 
-/// One origin's physical carrier configuration.
 #[derive(Clone, Copy, Debug)]
 struct RoutePlan {
     peer: SocketAddr,
@@ -333,16 +291,10 @@ impl RoutePlan {
     }
 }
 
-/// A loopback UDP carrier standing in for a CONNECT-UDP datagram stream.
-///
-/// The library owns no concrete carrier by design, so the seam's test double is
-/// deliberately dumb: one fixed peer, one datagram per call, and no QUIC
-/// awareness at all.
 struct CarrierRoute {
     socket: UdpSocket,
     peer: SocketAddr,
     fault: CarrierFault,
-    /// Distinguishes this route from later replacements of the same origin.
     route_id: usize,
     kill_route: watch::Receiver<usize>,
     probe: Arc<CarrierProbe>,
@@ -371,8 +323,7 @@ impl Drop for CarrierRoute {
 
 impl std::fmt::Debug for CarrierRoute {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Deliberately "leaks" a marker so tests can prove the bridge never
-        // renders a provider's Debug output.
+        // Deliberately leaks a marker to test error redaction.
         f.debug_struct("CarrierRoute")
             .field("carrier_secret_marker", &"SHOULD-NEVER-ESCAPE")
             .finish()
@@ -405,10 +356,7 @@ impl DatagramRoute for CarrierRoute {
             if let CarrierFault::SlowRecv = self.fault {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
-            // Watch the socket and route-specific shutdown together. Checking
-            // an atomic before `recv_from` alone is racy: a blocked receive
-            // would never observe a later kill signal until another packet
-            // happened to arrive.
+            // Select on socket readiness and shutdown to avoid a blocked receive racing shutdown.
             let mut kill_route = self.kill_route.clone();
             loop {
                 if *kill_route.borrow_and_update() == self.route_id {
@@ -422,8 +370,7 @@ impl DatagramRoute for CarrierRoute {
                         let (len, source) = result.map_err(|e| {
                             DialError::new(DialErrorKind::Connection, format!("carrier recv: {e}"))
                         })?;
-                        // Report the observed source; the bridge drops anything
-                        // that is not the fixed peer before feeding Quinn.
+                        // Drop datagrams from peers other than the fixed address.
                         return Ok((len, source));
                     }
                     changed = kill_route.changed() => {
@@ -448,22 +395,15 @@ impl DatagramRoute for CarrierRoute {
     }
 }
 
-/// The client-scoped dialer under test.
-///
-/// Carrier selection is keyed on the *origin* port, which is what lets one test
-/// prove that a connection-level failure evicts only its own generation.
 struct CarrierDialer {
     plans: HashMap<u16, RoutePlan>,
     default_plan: Option<RoutePlan>,
     probe: Arc<CarrierProbe>,
-    /// When set, `connect` fails with this kind instead of returning a route.
     fail_with: Option<(DialErrorKind, String)>,
-    /// When true, `connect` never resolves, so only the deadline can end it.
     stall: bool,
 }
 
 impl CarrierDialer {
-    /// Every origin port routes to the same peer.
     fn new(peer: SocketAddr, probe: Arc<CarrierProbe>) -> Self {
         Self {
             plans: HashMap::new(),
@@ -474,7 +414,6 @@ impl CarrierDialer {
         }
     }
 
-    /// Per-origin carrier selection.
     fn per_origin(probe: Arc<CarrierProbe>) -> Self {
         Self {
             plans: HashMap::new(),
@@ -552,10 +491,6 @@ impl DatagramDialer for CarrierDialer {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Client helpers
-// ---------------------------------------------------------------------------
-
 fn tls_config() -> TlsConfig {
     TlsConfig::builder()
         .danger_accept_invalid_certs(true)
@@ -579,8 +514,6 @@ fn direct_client() -> Client {
         .build()
 }
 
-/// Asserts the error is connect-class, which is what makes a pre-commit route
-/// failure safe for `Auto` fallback and Alt-Svc suppression.
 fn assert_connect_class(error: &Error) {
     let rendered = format!("{error}");
     assert!(
@@ -592,18 +525,12 @@ fn assert_connect_class(error: &Error) {
     );
 }
 
-/// Recovers the caller's broad [`DialErrorKind`] from a preserved
-/// custom-transport error. Matched structurally, never parsed from text.
 fn broad_kind(error: &Error) -> Option<DialErrorKind> {
     match error {
         Error::CustomTransport(dial_error) => Some(dial_error.kind()),
         _ => None,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests: the seam works and reuses generations
-// ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn explicit_h3_request_completes_over_a_caller_route() {
@@ -696,10 +623,6 @@ async fn alt_svc_h3_uses_the_same_caller_route_seam() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Tests: failure classification and the absence of a direct fallback
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_route_never_falls_back_to_a_direct_socket() {
     let server = QuicTestServer::start(b"never-used".to_vec());
@@ -714,8 +637,7 @@ async fn a_refused_route_never_falls_back_to_a_direct_socket() {
         .await
         .expect_err("a refused route must not succeed");
 
-    // The control: the very same URL is reachable over a direct socket. If the
-    // client had silently opened one, this request would have succeeded.
+    // A reachable origin exposes any unintended direct-socket fallback.
     let mut control = direct_client();
     let mut control_resp = control
         .get(&server.url())
@@ -832,8 +754,7 @@ async fn a_route_that_cannot_carry_quic_payloads_fails_establishment() {
         .tls_config(tls_config())
         .automatic_decompression(false)
         .timeout(Timeout::builder().connect(Duration::from_secs(5)).build())
-        // A QUIC Initial is far larger than this, so the very first handshake
-        // datagram is refused and the generation never opens a stream.
+        // Rejecting the QUIC Initial keeps the route from opening a stream.
         .datagram_dialer(
             CarrierDialer::new(server.addr, probe).with_fault(CarrierFault::RejectOversize(200)),
         )
@@ -883,13 +804,9 @@ async fn terminal_route_io_evicts_only_the_current_generation() {
     assert_eq!(probe.dials(), 2, "one route per origin");
     let first_route_id = 1;
 
-    // Terminate the receive side of the *first* origin's live route only.
+    // Lazy route errors evict only the generation whose request observes them.
     probe.terminate_route(first_route_id);
 
-    // A terminal route I/O error is discovered lazily: the request riding the
-    // doomed generation is the one that observes the failure, and that
-    // observation is what evicts it. So the origin needs at most one further
-    // attempt, which must succeed over a freshly dialed route.
     let mut recovered = None;
     for _ in 0..3 {
         match client.get(&first.url()).unwrap().send().await {
@@ -911,8 +828,7 @@ async fn terminal_route_io_evicts_only_the_current_generation() {
         "a connection-level route failure evicts its own generation exactly once"
     );
 
-    // The unrelated origin's generation was never touched, so it still reuses
-    // its existing route instead of dialing again.
+    // The other origin should retain its route after the first origin is evicted.
     let mut untouched = client.get(&second.url()).unwrap().send().await.expect("H3");
     assert_eq!(untouched.text().await.expect("body"), "second");
     assert_eq!(
@@ -968,8 +884,6 @@ async fn repeated_route_failures_suppress_the_broken_alt_svc_route() {
     let mut first = client.get(&h1.url()).unwrap().send().await.expect("H1");
     assert_eq!(first.text().await.expect("body"), "alt h1");
 
-    // A pre-commit route failure is connect-class, so the pipeline may fall
-    // back to H1 within the same logical attempt.
     let before = client.transport_metrics().snapshot();
     let mut second = client
         .get(&h1.url())
@@ -984,8 +898,6 @@ async fn repeated_route_failures_suppress_the_broken_alt_svc_route() {
         "the broken route must be attempted before it is judged"
     );
 
-    // The same failure again must not keep paying for the attempt: the broken
-    // alternative is suppressed and the request goes straight to H1.
     let mut third = client
         .get(&h1.url())
         .unwrap()
@@ -1033,10 +945,6 @@ async fn http3_only_never_selects_a_tcp_fallback_for_a_route_failure() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Tests: ownership, lifetime, back-pressure, and redaction
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn dropping_the_client_releases_every_route() {
     let server = QuicTestServer::start(b"drop-accounting".to_vec());
@@ -1048,8 +956,6 @@ async fn dropping_the_client_releases_every_route() {
         assert_eq!(probe.live_routes(), 1);
     }
 
-    // The route (and through it the bridge workers) must not outlive the
-    // client that owns the generation.
     for _ in 0..200 {
         if probe.live_routes() == 0 {
             break;
@@ -1065,8 +971,7 @@ async fn dropping_the_client_releases_every_route() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_carrier_backpressures_instead_of_dropping_datagrams() {
-    // 512 KiB is far more than either bridge queue can hold, so a lossy
-    // receive queue would corrupt or truncate the body here.
+    // The payload exceeds bridge queue capacity to exercise back-pressure.
     let body: Vec<u8> = (0..(512 * 1024u32)).map(|i| (i % 251) as u8).collect();
     let expected = Bytes::from(body.clone());
     let server = QuicTestServer::start(body);

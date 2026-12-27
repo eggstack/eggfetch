@@ -25,9 +25,6 @@
 #![cfg(feature = "http3")]
 
 //! Real HTTP/3 integration tests.
-//!
-//! These tests start a local QUIC server and complete actual HTTP/3
-//! request/response cycles, verifying the full Quinn + h3 stack.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -38,22 +35,12 @@ use futures_util::StreamExt;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::sync::watch;
 
-// ---------------------------------------------------------------------------
-// QUIC test server
-// ---------------------------------------------------------------------------
-
-/// A minimal QUIC test server backed by Quinn + h3.
-///
-/// The server generates a self-signed certificate, binds to a random
-/// local port, and serves HTTP/3 requests in a background tokio task.
-/// Dropping the server shuts down the accept loop.
 struct QuicTestServer {
     addr: SocketAddr,
     shutdown: watch::Sender<bool>,
 }
 
 impl QuicTestServer {
-    /// Start a server that responds to every request with `body`.
     #[allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn start(body: Vec<u8>) -> Self {
         let cert_key =
@@ -107,8 +94,7 @@ impl QuicTestServer {
                                     Ok(c) => c,
                                     Err(_) => return,
                                 };
-                            // Accept requests in a loop to handle multiple
-                            // h3 connections on the same QUIC connection.
+                            // Serve sequential requests over the same QUIC connection.
                             loop {
                                 let resolver = match server_conn.accept().await {
                                     Ok(Some(r)) => r,
@@ -169,10 +155,6 @@ fn build_h3_client() -> Client {
         .build()
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_simple_get_request() {
     let server = QuicTestServer::start(b"hello h3".to_vec()).await;
@@ -190,7 +172,7 @@ async fn h3_simple_get_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_large_response_body() {
-    let payload = vec![0xAB_u8; 1_048_576]; // 1 MB
+    let payload = vec![0xAB_u8; 1_048_576];
     let server = QuicTestServer::start(payload.clone()).await;
     let client = build_h3_client();
     let mut resp = client
@@ -284,7 +266,7 @@ async fn h3_connection_reuse() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_streaming_response() {
-    let payload = vec![0x42_u8; 256 * 1024]; // 256 KB
+    let payload = vec![0x42_u8; 256 * 1024];
     let server = QuicTestServer::start(payload.clone()).await;
     let client = build_h3_client();
     let mut resp = client

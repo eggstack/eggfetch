@@ -6,10 +6,8 @@
     clippy::items_after_statements,
     clippy::manual_let_else
 )]
-// Every test in this target is gated on a compression codec feature. Under a
-// profile that compiles none of them out — for example the lean profile — the
-// file would otherwise compile with an entirely dead body. The file-level gate
-// names the codecs the target actually needs.
+// Every test is codec-gated; name the codecs here so profiles without them
+// still compile an empty target.
 #![cfg(any(
     feature = "compression-gzip",
     feature = "compression-brotli",
@@ -17,14 +15,12 @@
     feature = "compression-deflate"
 ))]
 
-//! Streaming decompression chunk-boundary regressions (issue #24).
+//! Streaming decompression chunk-boundary regressions.
 //!
-//! The private stream-to-`AsyncRead` adapter below decompression must not
-//! re-emit already-consumed compressed bytes when the source yields multiple
-//! items, and empty source items must not surface as EOF. These tests feed
-//! the same compressed bytes as one item (control) and as multiple items
-//! (fragmented) through `decompress_stream`, plus high-level HTTP/1.1
-//! `Content-Length` vs `Transfer-Encoding: chunked` loopback shapes.
+//! The stream-to-`AsyncRead` adapter below decompression must not re-emit
+//! consumed compressed bytes when the source yields multiple items, and empty
+//! items must not surface as EOF. The same bytes are fed whole and fragmented
+//! through `decompress_stream` and HTTP/1.1 loopback framing.
 
 use bytes::Bytes;
 use eggfetch_core::compression::{decompress_buffered, decompress_stream, DecompressionLimit};
@@ -130,8 +126,6 @@ async fn decode_streaming(
     collect_decoded(decoded).await
 }
 
-// ---- Part A: baseline defect proof (gzip + brotli, 3-way split) ----
-
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
 async fn gzip_buffered_control_decodes() {
@@ -202,8 +196,6 @@ async fn brotli_fragmented_three_chunks_matches_plaintext() {
         .expect("fragmented brotli streaming must decode");
     assert_eq!(fragmented, plain, "fragmented brotli must equal plaintext");
 }
-
-// ---- Part C: codec matrix ----
 
 #[cfg(feature = "compression-deflate")]
 #[tokio::test]
@@ -411,8 +403,6 @@ async fn unsupported_encoding_stays_unsupported_on_stream() {
     assert_eq!(err.kind(), "unsupported_content_encoding");
 }
 
-// ---- Part D: high-level transfer shapes ----
-
 async fn serve_shapes_and_collect(
     compressed: Vec<u8>,
     encoding: &str,
@@ -524,8 +514,6 @@ async fn high_level_chunked_raw_mode_returns_exact_bytes() {
     let (raw, _, _) = serve_shapes_and_collect(compressed.clone(), "gzip", true, true).await;
     assert_eq!(raw, compressed, "raw chunked bytes must be exact");
 }
-
-// ---- Part E: metadata / error compat ----
 
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]

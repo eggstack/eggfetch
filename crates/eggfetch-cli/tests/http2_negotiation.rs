@@ -8,17 +8,10 @@
 
 //! End-to-end assertion of the CLI's `--http2` negotiation-success path.
 //!
-//! `protocol_capability.rs` covers the rejection half: a `--http2` flag in a
-//! build without the `http2` capability must fail closed before any
-//! connection is attempted. This file covers the other half — a build that
-//! *has* the capability must actually negotiate HTTP/2 with the server, and
-//! the request must complete over that negotiated protocol rather than being
-//! silently downgraded to HTTP/1.1.
-//!
-//! The fixture is a TLS server that advertises `h2` as its only ALPN
-//! protocol and speaks HTTP/2 over it. It records the negotiated ALPN
-//! protocol and the requests it served, so the test asserts the protocol
-//! that was actually used instead of inferring it from the exit code.
+//! A build with the `http2` capability must negotiate HTTP/2 rather than
+//! silently downgrading to HTTP/1.1. The fixture advertises `h2` as its only
+//! ALPN protocol and records the negotiated protocol and served requests, so
+//! the test asserts actual wire behavior instead of the exit code.
 
 use std::io::Write;
 use std::path::PathBuf;

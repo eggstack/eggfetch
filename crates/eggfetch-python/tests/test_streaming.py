@@ -13,9 +13,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _StreamingHandler(http.server.BaseHTTPRequestHandler):
     """Test server that supports streaming endpoints."""
@@ -160,9 +157,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
 
 class TestStreamingResponseBasics:
     def test_import(self):
@@ -220,6 +214,20 @@ class TestSyncIterBytes:
             resp = client.stream("GET", f"{server}/stream-bytes")
             for chunk in resp.iter_bytes():
                 assert isinstance(chunk, bytes)
+
+    def test_iter_bytes_rejects_zero_chunk_size_without_consuming(self, server):
+        with eggfetch.Client() as client:
+            resp = client.stream("GET", f"{server}/stream-bytes")
+            with pytest.raises(ValueError):
+                resp.iter_bytes(chunk_size=0)
+            assert b"".join(resp.iter_bytes(chunk_size=4)) == b"hello world"
+
+    def test_iter_raw_rejects_zero_chunk_size_without_consuming(self, server):
+        with eggfetch.Client() as client:
+            resp = client.stream("GET", f"{server}/stream-bytes")
+            with pytest.raises(ValueError):
+                resp.iter_raw(chunk_size=0)
+            assert b"".join(resp.iter_raw(chunk_size=4)) == b"hello world"
 
 
 class TestSyncIterText:
@@ -315,9 +323,6 @@ class TestStreamMethod:
             assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Async streaming tests
-# ---------------------------------------------------------------------------
 
 
 class TestAsyncStreamingResponseBasics:
@@ -511,9 +516,6 @@ class TestAsyncStreamingErrors:
             await client.stream("GET", f"{server}/status")
 
 
-# ---------------------------------------------------------------------------
-# Sync-only error tests
-# ---------------------------------------------------------------------------
 
 
 class TestStreamingErrors:
@@ -531,13 +533,10 @@ class TestStreamingErrors:
             client.stream("GET", f"{server}/status")
 
 
-# ---------------------------------------------------------------------------
-# Required streaming behavior tests
-# ---------------------------------------------------------------------------
 
 
 class TestRequiredStreamingBehaviors:
-    """The 9 required streaming tests from the corrective-pass plan."""
+    """Core streaming behavior tests."""
 
     def test_first_chunk_before_complete_body(self, server):
         with eggfetch.Client() as client:
@@ -714,3 +713,19 @@ class TestAsyncRequiredStreamingBehaviors:
         client.close()
         assert await resp.aread() == b"hello world"
         await resp.aclose()
+
+    async def test_aiter_bytes_rejects_zero_chunk_size_without_consuming(self, server):
+        async with eggfetch.AsyncClient() as client:
+            resp = await client.stream("GET", f"{server}/stream-bytes")
+            with pytest.raises(ValueError):
+                resp.aiter_bytes(chunk_size=0)
+            chunks = [c async for c in resp.aiter_bytes(chunk_size=4)]
+            assert b"".join(chunks) == b"hello world"
+
+    async def test_aiter_raw_rejects_zero_chunk_size_without_consuming(self, server):
+        async with eggfetch.AsyncClient() as client:
+            resp = await client.stream("GET", f"{server}/stream-bytes")
+            with pytest.raises(ValueError):
+                resp.aiter_raw(chunk_size=0)
+            chunks = [c async for c in resp.aiter_raw(chunk_size=4)]
+            assert b"".join(chunks) == b"hello world"

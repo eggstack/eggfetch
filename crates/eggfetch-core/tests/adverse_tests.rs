@@ -1,6 +1,4 @@
-// This target exercises the redirect-method rewrite table and the retry policy builder, which the lean profile compiles out.
-// It therefore requires `redirects` and `logical-retry` and compiles to an empty
-// test binary under a profile that omits them.
+// Exercises redirects and retry; compiles to an empty test binary without those features.
 #![allow(
     missing_docs,
     dead_code,
@@ -947,10 +945,6 @@ fn retry_after_negative_number_returns_none() {
     assert!(policy.retry_after_delay("-1").is_none());
 }
 
-// ---------------------------------------------------------------------------
-// Proxy CONNECT response parsing edge cases
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "proxy")]
 #[test]
 fn parse_proxy_response_empty_input_errors() {
@@ -1084,10 +1078,6 @@ fn hidden_connect_adapter_uses_wire_default_bounds() {
     assert_eq!(limits.max_headers_bytes, 65_536);
     assert_eq!(limits.max_header_count, 100);
 }
-
-// ---------------------------------------------------------------------------
-// Python streaming drop/shutdown paths — exercised via core Rust API
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn streaming_response_close_before_read_releases_lease() {

@@ -1,6 +1,6 @@
 """Resource assertion tests for the HTTPX compatibility layer.
 
-Track 10.3: Verify platform-appropriate measurements (FD, task/thread, RSS, socket state)
+Verify platform-appropriate measurements (FD, task/thread, RSS, socket state)
 and that repeated early exits remain within committed thresholds.
 """
 
@@ -21,7 +21,7 @@ from native_fixtures import local_http_server
 def _load_resource_thresholds():
     """Load platform thresholds from compat/httpx/0.28.1/resource-thresholds.toml.
 
-    Per plan §10.6: missing platform profile or unparsed policy is a failure.
+    Missing platform profile or unparsed policy is a failure.
     """
     try:
         import tomllib
@@ -52,7 +52,7 @@ def _load_resource_thresholds():
 def _get_fd_count():
     """Get current file descriptor count (Linux/macOS).
 
-    Per plan §10.6: missing platform support is a failure, not a skip.
+    Missing platform support is a failure, not a skip.
     """
     if platform.system() == "Linux":
         fd_dir = f"/proc/{os.getpid()}/fd"

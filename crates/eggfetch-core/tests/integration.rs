@@ -36,10 +36,6 @@ use eggfetch_core::{Client, Error, Headers, Method, RequestBody};
 use futures_util::StreamExt;
 use test_server::{TestServer, TestServerConfig};
 
-// ---------------------------------------------------------------------------
-// 1. URL handling tests (no network)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn valid_http_url() {
     let client = Client::new();
@@ -127,10 +123,6 @@ fn unsupported_scheme_rejected_file() {
     let result = client.get("file:///tmp/test");
     assert!(result.is_err());
 }
-
-// ---------------------------------------------------------------------------
-// 2. Header handling tests (no network)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn insert_and_get_header() {
@@ -222,10 +214,6 @@ fn headers_into_inner() {
     assert_eq!(inner.get("x").unwrap().to_str().unwrap(), "val");
 }
 
-// ---------------------------------------------------------------------------
-// 3. Body tests (no network)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn request_body_from_string() {
     let body: RequestBody = "hello".to_string().into();
@@ -267,10 +255,6 @@ fn request_body_empty_default() {
     assert!(body.is_empty());
     assert_eq!(body.len(), 0);
 }
-
-// ---------------------------------------------------------------------------
-// 4. Request builder tests (no network)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn build_request_with_method_url_headers_body() {
@@ -341,10 +325,6 @@ fn builder_set_headers_replaces() {
 
     assert!(req.headers().contains("x-from-set"));
 }
-
-// ---------------------------------------------------------------------------
-// 5. Error tests (no network)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn error_display_invalid_url() {
@@ -471,10 +451,6 @@ fn error_is_std_error() {
     assert!(e.to_string().contains("invalid URL"));
 }
 
-// ---------------------------------------------------------------------------
-// 6. Client construction tests (no network)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn client_new() {
     let _client = Client::new();
@@ -590,10 +566,6 @@ fn client_clone() {
     let req = client2.get("https://example.com").unwrap().build().unwrap();
     assert_eq!(*req.method(), Method::GET);
 }
-
-// ---------------------------------------------------------------------------
-// 7. Network integration tests (requires connectivity)
-// ---------------------------------------------------------------------------
 
 /// Helper: attempt an async operation with a 10-second timeout.
 /// Returns `Ok(None)` if the network is unreachable.
@@ -784,10 +756,6 @@ async fn network_post_status_code() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 10. Streaming integration tests (local TCP server)
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn stream_chunked_response_collects() {
     let server = TestServer::start(&TestServerConfig {
@@ -934,10 +902,6 @@ async fn stream_request_body_bytes() {
     assert_eq!(resp.status().as_u16(), 200);
 }
 
-// ---------------------------------------------------------------------------
-// 11. Hardening / correctness tests
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn request_stream_body_sent_as_streaming() {
     let server = TestServer::start(&TestServerConfig {
@@ -954,10 +918,8 @@ async fn request_stream_body_sent_as_streaming() {
     let stream = Box::pin(futures_util::stream::iter(chunks));
     let body = RequestBody::from_stream(stream, None);
 
-    // The stream body is sent through hyper's Body impl, not buffered
-    // into a Full<Bytes> before send. The test server echoes 200 only
-    // if it can parse Content-Length and read the full body, proving
-    // every chunk made it on the wire in order.
+    // Stream bodies pass through hyper's Body impl without buffering; the echo
+    // server proves every chunk reaches the wire in order.
     let resp = client
         .post(&server.url())
         .unwrap()
@@ -1052,10 +1014,6 @@ fn header_value_with_newline_rejected() {
     let result = headers.insert("X-Test", "value\n");
     assert!(result.is_err());
 }
-
-// ---------------------------------------------------------------------------
-// Track 2: Redirect and request-body replay correctness
-// ---------------------------------------------------------------------------
 
 /// Streamed upload remains lazy with redirects enabled but no redirect received.
 /// The fast path should not buffer a stream body.
@@ -1275,10 +1233,6 @@ async fn redirect_response_body_drained_before_next_hop() {
     let body = resp.bytes().await.unwrap();
     assert_eq!(body.as_ref(), b"ok");
 }
-
-// ---------------------------------------------------------------------------
-// Track 3: Total timeout across redirect chains
-// ---------------------------------------------------------------------------
 
 /// Total timeout is a single wall-clock deadline across redirect hops.
 /// A chain of individually-fast redirects leading to a slow final server
@@ -1510,10 +1464,6 @@ async fn redirect_history_is_metadata_only() {
     assert_ne!(hist.reason_phrase(), "");
 }
 
-// ---------------------------------------------------------------------------
-// 12. Compression integration tests
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
 async fn automatic_decompression_disabled_preserves_encoding_and_raw_bytes() {
@@ -1588,10 +1538,6 @@ async fn automatic_decompression_disabled_preserves_encoding_and_raw_bytes() {
     let _ = server_handle.await;
 }
 
-// ---------------------------------------------------------------------------
-// Track C: Pool permit release after decoded body limit error
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
 async fn pool_permit_released_after_decoded_body_limit_error() {
@@ -1665,10 +1611,6 @@ async fn pool_permit_released_after_decoded_body_limit_error() {
     let _ = server_handle.await;
 }
 
-// ---------------------------------------------------------------------------
-// Track C: Nested encoding decoded-size accounting
-// ---------------------------------------------------------------------------
-
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]
 async fn nested_encoding_decoded_size_tracked_correctly() {
@@ -1732,10 +1674,6 @@ async fn nested_encoding_decoded_size_tracked_correctly() {
 
     let _ = server_handle.await;
 }
-
-// ---------------------------------------------------------------------------
-// Track D: Accept-Encoding header matches compiled features
-// ---------------------------------------------------------------------------
 
 #[cfg(feature = "compression-gzip")]
 #[tokio::test]

@@ -2,13 +2,8 @@
 #![cfg(feature = "high-level-url")]
 //! Lean high-level policy profile coverage.
 //!
-//! Exercises the supported lean embedding recipe
-//! (`native-http1` + `high-level-url` + `tls-rustls`, without
-//! `logical-retry`, `redirects`, or `basic-auth`) through stable APIs only:
-//! Bearer auth, timeouts, body limits, pooling, TLS, and typed failure
-//! reporting. Every test here must also pass under the full
-//! `http1`/`http2`/default compatibility profiles, where the same calls
-//! take the no-policy-configured fast path.
+//! Exercises Bearer auth, timeouts, body limits, pooling, TLS, and typed
+//! failures through stable APIs only; the same tests run under full profiles.
 
 mod test_server;
 

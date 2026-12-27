@@ -51,11 +51,8 @@ class Request:
         stream=None,
         extensions: dict | None = None,
     ) -> None:
-        # ── Body-source mutual exclusion (HTTPX rules) ──────────────
-        # content is exclusive with data, files, json
-        # json is exclusive with content, data, files
-        # data + files is VALID (multipart)
-        # stream is exclusive with everything
+        # content, data, files, json are mutually exclusive, except data + files
+        # (multipart); stream is exclusive with everything.
         has_content = content is not None
         has_json = json is not None
         has_data = data is not None
@@ -122,7 +119,6 @@ class Request:
         else:
             self._cookies = Cookies(cookies)
 
-        # ── Handle body content ──────────────────────────────────────
         self._content: bytes | None = None
         self._files = None
         self._multipart_data = None
@@ -172,13 +168,11 @@ class Request:
         elif has_files:
             self._files = files
 
-        # ── Apply params to URL ─────────────────────────────────────
         self._url = self._apply_params_to_url(
             URL(url) if not isinstance(url, URL) else url,
             self._params,
         )
 
-        # ── Auto-headers ────────────────────────────────────────────
         host = self._url.host
         if host is not None and not has_stream:
             port = self._url.port
@@ -189,11 +183,6 @@ class Request:
                 host = f"{host}:{port}"
             if "host" not in self._headers:
                 self._headers["host"] = host
-
-        # Only add Transfer-Encoding: chunked for stream= if it wasn't
-        # explicitly provided.  HTTPX does NOT auto-add it for low-level
-        # stream= — only for encoded content paths.
-        # (Removed auto Transfer-Encoding injection for stream=)
 
         # Content-Length for encoded content
         if self._content is not None:

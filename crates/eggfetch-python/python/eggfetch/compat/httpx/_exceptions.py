@@ -39,8 +39,8 @@ class HTTPStatusError(HTTPError):
         self,
         message: str,
         *,
-        request: Request | None = None,
-        response: object | None = None,
+        request: Request | None,
+        response: object | None,
     ) -> None:
         super().__init__(message)
         self._request = request

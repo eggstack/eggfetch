@@ -1,12 +1,4 @@
-//! Request preparation: header/body/version/limits normalization and pool
-//! admission without transport I/O.
-//!
-//! Preparation owns effective decompression/body limits, proxy resolution
-//! decisions, resolved-target compatibility checks, logical pool-key
-//! construction/acquisition, write-timeout body wrapping, content length,
-//! user-agent/accept-encoding, H2 forbidden-header policy, request
-//! target/size validation, and remaining-total/deadline computation. It must
-//! not perform transport I/O.
+//! Normalize request policy and acquire a pool lease before transport I/O.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,15 +17,8 @@ use crate::request::Request;
 use crate::stream::write_timeout_stream;
 use crate::timeout::{Timeout, TimeoutPhase};
 
-/// Transport-ready state after request policy and body/header normalization.
-///
-/// Built once in the preparation phase. Transport dispatch then selects an
-/// execution path without reimplementing content-length, version, or header
-/// policy. The body is owned so one-shot streams are moved, never cloned,
-/// to satisfy the abstraction.
-///
-/// High-level only: the native frame API bypasses URL policy and pool-key
-/// construction goes through [`crate::http_origin::HttpOrigin`] directly.
+/// Request state normalized for transport dispatch.
+/// Owns one-shot bodies and policy resolved before I/O.
 #[cfg(feature = "high-level-url")]
 pub(super) struct PreparedRequest {
     pub(super) method: http::Method,
@@ -55,9 +40,7 @@ pub(super) struct PreparedRequest {
     pub(super) failure_context: Option<Arc<crate::error::RequestFailureContext>>,
 }
 
-/// Apply `Content-Length` header to known-size request bodies when the
-/// user has not provided one. For known-size bodies with a user-supplied
-/// `Content-Length`, reject mismatches.
+/// Reconcile `Content-Length` with a request body's known length.
 pub(crate) fn apply_content_length(headers: Headers, body: &RequestBody) -> Result<Headers> {
     let known =
         match body {
@@ -103,12 +86,7 @@ pub(crate) fn apply_content_length(headers: Headers, body: &RequestBody) -> Resu
     Ok(headers)
 }
 
-/// Resolve the effective proxy configuration for a request.
-///
-/// Applies the tri-state override model:
-/// - `Inherit`: use client-level proxy
-/// - `Direct`: direct, no proxy
-/// - `Override(config)`: use request-level proxy
+/// Resolve the proxy selected by the request's override policy.
 #[cfg(feature = "proxy")]
 pub(super) fn resolve_proxy(
     inner: &ClientInner,
@@ -132,13 +110,7 @@ pub(super) fn resolve_proxy(
     }
 }
 
-/// Whether the built-in proxy routes would apply to a native origin.
-///
-/// Mirrors [`resolve_proxy`] with `Inherit` but uses native
-/// scheme/host/explicit-port components so the native frame API never
-/// reparses its URI through `url::Url`. Shares the exact
-/// `should_use_for_scheme` + `should_bypass_components` evaluation with the
-/// high-level path.
+/// Check inherited proxy rules using native URI components without reparsing.
 #[cfg(feature = "proxy")]
 pub(super) fn native_would_use_proxy(
     inner: &ClientInner,
@@ -159,13 +131,7 @@ pub(super) fn native_would_use_proxy(
         })
 }
 
-/// Validate a `target` extension value for request smuggling safety.
-///
-/// Rejects C0 control characters and DEL bytes, plus percent-encoded NUL
-/// (`%00`, any case), which passes the UTF-8 check but decodes to NUL on
-/// the wire. The target must also be valid UTF-8 because it is converted
-/// to Hyper's text-based URI type before dispatch; callers should
-/// percent-encode non-ASCII octets when necessary.
+/// Reject target bytes unsafe for URI conversion or request framing.
 pub(crate) fn validate_target(target: &[u8]) -> Result<()> {
     if target.is_empty() {
         return Err(Error::RequestBuild(
@@ -185,9 +151,7 @@ pub(crate) fn validate_target(target: &[u8]) -> Result<()> {
             "target extension must not contain encoded NUL (%00)".into(),
         ));
     }
-    // Reject whitespace-only or leading/trailing whitespace targets that would
-    // otherwise pass the C0 check (space 0x20) and produce a late `InvalidUrl`
-    // or bypass proxy routing checks.
+    // Spaces evade the C0 check but can break URL and proxy validation.
     if target.iter().all(|&b| b == b' ') {
         return Err(Error::RequestBuild(
             "target extension must not be whitespace-only".into(),
@@ -201,12 +165,7 @@ pub(crate) fn validate_target(target: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Build the HTTP request URI, applying `target` transport hint if present.
-///
-/// When `target` is set, the wire URI is overridden while the logical URL
-/// is preserved for routing, Host header, cookies, and auth decisions.
-///
-/// High-level only; the native path uses [`resolve_native_request_uri`].
+/// Apply the wire-target hint while preserving the logical request authority.
 #[cfg(feature = "high-level-url")]
 pub(super) fn resolve_request_uri(
     url: &url::Url,
@@ -219,11 +178,9 @@ pub(super) fn resolve_request_uri(
     if let Some(ref target) = transport_hints.target {
         validate_target(target)?;
         let target = crate::transport_hints::target_extension_str(target)?;
-        // Hyper's legacy client requires an absolute URI to select a
-        // connector, then converts that URI to origin-form on the wire. Keep
-        // the logical scheme/authority for connector routing and TLS while
-        // replacing only the path-and-query portion with the caller's wire
-        // target. This also preserves the `*` request target.
+        // Hyper needs an absolute URI for connector selection but sends
+        // origin-form. Keep the logical authority and replace only the path;
+        // this preserves `*` request targets.
         let target_uri = target.parse::<http::Uri>().ok();
         let path_and_query = target_uri
             .as_ref()
@@ -240,14 +197,7 @@ pub(super) fn resolve_request_uri(
     }
 }
 
-/// Build the native wire URI from an already-validated `http::Uri`.
-///
-/// Returns the original absolute URI when no `TransportHints::target`
-/// override is present. When `target` is present, validates it with the
-/// shared request-smuggling guard and replaces only `path_and_query` while
-/// preserving the original scheme/authority used for connector routing and
-/// TLS. Host-header policy is unchanged. Shares [`validate_target`] with
-/// the high-level helper so security checks cannot diverge.
+/// Apply a native wire-target hint while preserving the URI authority.
 pub(super) fn resolve_native_request_uri(
     uri: http::Uri,
     transport_hints: &crate::transport_hints::TransportHints,
@@ -274,21 +224,7 @@ pub(super) fn resolve_native_request_uri(
     }
 }
 
-/// Preparation phase for single-request dispatch: normalize headers, body,
-/// version, and proxy/pool/timeout state into a transport-ready form.
-///
-/// Centralizes content-length, user-agent, accept-encoding, H2 header, and
-/// request-size policy so transport modules own only connection/protocol
-/// work. The pool guard is acquired here and returned alongside the prepared
-/// request; the caller attaches it to the response body after transport
-/// completes.
-///
-/// # Errors
-///
-/// Returns an error for TLS misconfiguration, proxy origin resolution,
-/// pool timeouts, content-length mismatches, or oversized requests.
-///
-/// High-level only; requires the `high-level-url` feature.
+/// Normalize request state and acquire its pool guard before transport dispatch.
 #[cfg(feature = "high-level-url")]
 #[allow(
     clippy::too_many_lines,
@@ -299,8 +235,7 @@ pub(super) async fn prepare_single_request(
     request: Request,
     timeout: &Timeout,
 ) -> Result<(PreparedRequest, PoolGuard)> {
-    // Destructure exhaustively so new `RequestParts` fields fail to compile
-    // here rather than being silently dropped before transport.
+    // Exhaustive destructuring makes new request fields visible at compile time.
     let crate::request::RequestParts {
         method,
         url,
@@ -433,21 +368,8 @@ pub(super) async fn prepare_single_request(
 
     #[cfg(feature = "advanced-routing")]
     if inner.config.dialer.is_some() {
-        let arms = super::custom_dialing::CustomDialingState {
-            has_resolved_target: transport_hints.resolved_target.is_some(),
-            has_local_address_or_socket_options: inner.direct_connector_config.is_some(),
-            has_uds: inner.config.uds_configured,
-            #[cfg(feature = "http3")]
-            is_http3_only: matches!(
-                inner.config.http_version_policy,
-                crate::HttpVersionPolicy::Http3Only
-            ),
-            #[cfg(not(feature = "http3"))]
-            is_http3_only: false,
-            // The built-in-proxy arm belongs to the dispatch boundary, which
-            // runs after this phase; see `pipeline::send_single_request`.
-            has_built_in_proxy: None,
-        };
+        let arms =
+            super::custom_dialing::CustomDialingState::for_client(inner, &transport_hints, None);
         if let Some(conflict) = super::custom_dialing::custom_dialing_conflict(arms) {
             return Err(conflict.error());
         }
@@ -479,28 +401,7 @@ pub(super) async fn prepare_single_request(
     };
 
     let started = std::time::Instant::now();
-    // Total wins ties (matching the body-deadline boundary): with equal
-    // pool/total, report `Total` at acquire rather than `Pool`.
-    let pool_deadline = match (timeout.pool, timeout.total) {
-        (Some(pool), Some(total)) if total <= pool => Some((total, TimeoutPhase::Total)),
-        (Some(pool), _) => Some((pool, TimeoutPhase::Pool)),
-        (None, Some(total)) => Some((total, TimeoutPhase::Total)),
-        (None, None) => None,
-    };
-    let guard = match pool_deadline {
-        Some((duration, phase)) => {
-            match tokio::time::timeout(duration, inner.pool.acquire(origin.as_ref())).await {
-                Ok(guard) => guard?,
-                Err(_) => {
-                    return Err(Error::Timeout {
-                        phase,
-                        elapsed: started.elapsed(),
-                    })
-                }
-            }
-        }
-        None => inner.pool.acquire(origin.as_ref()).await?,
-    };
+    let guard = acquire_pool_guard(&inner.pool, origin.as_ref(), timeout, started).await?;
 
     let body = match (body, timeout.write) {
         (RequestBody::Stream { stream, length }, Some(write_dur)) => {
@@ -525,28 +426,16 @@ pub(super) async fn prepare_single_request(
     let enabler = crate::http_version::HttpVersionPolicyEnabler::from_policy(
         inner.config.http_version_policy,
     );
-    // Only strip H2-forbidden headers when the request is known to use
-    // HTTP/2 (explicit version or H2-only policy). For `Auto`, ALPN
-    // negotiation is per-connection; stripping here would drop
-    // `Connection: close` etc. on H1.1. Hyper will enforce H2 header
-    // validity if `Auto` negotiates h2.
+    // Strip H2-forbidden headers only for known H2 requests. With `Auto`,
+    // stripping before per-connection ALPN could remove valid H1 headers;
+    // Hyper validates headers if negotiation selects H2.
     if version == http::Version::HTTP_2 || (!enabler.enable_http1() && enabler.enable_http2()) {
         crate::h2_headers::strip_h2_forbidden_headers(&mut headers);
     }
     let request_uri = resolve_request_uri(&url, &transport_hints)?;
     headers.validate_request_size_uri(&method, &request_uri)?;
 
-    let remaining_total = timeout
-        .total
-        .map(|total| total.saturating_sub(started.elapsed()));
-    // Skip dispatch with no remaining total budget instead of spending a pool
-    // slot and TCP connect only to fail on the deadline (matches retry loop).
-    if remaining_total.is_some_and(|remaining| remaining.is_zero()) {
-        return Err(Error::Timeout {
-            phase: crate::timeout::TimeoutPhase::Total,
-            elapsed: started.elapsed(),
-        });
-    }
+    let remaining_total = remaining_total_or_timeout(timeout, started)?;
     let deadline = timeout
         .total
         .map(|total| crate::timeout::saturating_add_instant(started, total));
@@ -573,6 +462,49 @@ pub(super) async fn prepare_single_request(
     Ok((prepared, guard))
 }
 
+pub(super) async fn acquire_pool_guard(
+    pool: &crate::pool::Pool,
+    origin: Option<&OriginKey>,
+    timeout: &Timeout,
+    started: std::time::Instant,
+) -> Result<PoolGuard> {
+    // Total wins ties with pool admission.
+    let deadline = match (timeout.pool, timeout.total) {
+        (Some(pool), Some(total)) if total <= pool => Some((total, TimeoutPhase::Total)),
+        (Some(pool), _) => Some((pool, TimeoutPhase::Pool)),
+        (None, Some(total)) => Some((total, TimeoutPhase::Total)),
+        (None, None) => None,
+    };
+    match deadline {
+        Some((duration, phase)) => {
+            match tokio::time::timeout(duration, pool.acquire(origin)).await {
+                Ok(guard) => guard,
+                Err(_) => Err(Error::Timeout {
+                    phase,
+                    elapsed: started.elapsed(),
+                }),
+            }
+        }
+        None => pool.acquire(origin).await,
+    }
+}
+
+pub(super) fn remaining_total_or_timeout(
+    timeout: &Timeout,
+    started: std::time::Instant,
+) -> Result<Option<Duration>> {
+    let remaining = timeout
+        .total
+        .map(|total| total.saturating_sub(started.elapsed()));
+    if remaining.is_some_and(|remaining| remaining.is_zero()) {
+        return Err(Error::Timeout {
+            phase: TimeoutPhase::Total,
+            elapsed: started.elapsed(),
+        });
+    }
+    Ok(remaining)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,8 +512,6 @@ mod tests {
     #[cfg(feature = "high-level-url")]
     #[test]
     fn target_override_keeps_logical_authority_for_routing() {
-        // The wire URI carries the caller's path while the logical URL
-        // remains authoritative for routing/TLS/Host decisions upstream.
         let url = url::Url::parse("https://example.com/original").expect("valid URL");
         let hints = crate::transport_hints::TransportHints {
             target: Some(bytes::Bytes::from("/wire-path?q=1")),
@@ -610,7 +540,6 @@ mod tests {
             Some("/wire-path?q=1")
         );
         assert_eq!(resolved.host(), Some("example.com"));
-        // No override returns the original URI unchanged.
         let plain = crate::transport_hints::TransportHints::default();
         assert_eq!(
             resolve_native_request_uri(uri.clone(), &plain).unwrap(),

@@ -9,11 +9,7 @@ use pyo3::types::{PyBytes, PyString};
 
 use super::decoding::{complete_lines, final_line, IncrementalDecoder};
 use super::sync_bridge::MAX_BRIDGE_CHUNK_BYTES;
-use super::{PyStreamingResponse, StreamMode, SyncBridge};
-
-// ---------------------------------------------------------------------------
-// Sync byte iterator
-// ---------------------------------------------------------------------------
+use super::{validate_chunk_size, PyStreamingResponse, StreamMode, SyncBridge};
 
 #[pyclass(name = "StreamingBytesIterator")]
 pub(crate) struct PyBytesChunkIterator {
@@ -36,6 +32,7 @@ impl PyBytesChunkIterator {
         py: Python<'py>,
         chunk_size: usize,
     ) -> PyResult<Bound<'py, Self>> {
+        validate_chunk_size(chunk_size)?;
         let (stream, runtime_handle) = {
             let borrowed = resp.borrow(py);
             borrowed.ensure_streaming()?;
@@ -44,11 +41,6 @@ impl PyBytesChunkIterator {
         };
         let (cancel, mut cancellation) = tokio::sync::watch::channel(false);
 
-        if chunk_size == 0 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "chunk_size must be greater than zero",
-            ));
-        }
         let bridge = SyncBridge::new(16);
         let producer_bridge = Arc::clone(&bridge);
 
@@ -164,10 +156,6 @@ impl PyBytesChunkIterator {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Sync text iterator
-// ---------------------------------------------------------------------------
-
 #[pyclass(name = "StreamingTextIterator")]
 pub(crate) struct PyTextChunkIterator {
     rx: Arc<SyncBridge<Result<String, PyErr>>>,
@@ -273,10 +261,6 @@ impl PyTextChunkIterator {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Sync lines iterator
-// ---------------------------------------------------------------------------
 
 #[pyclass(name = "StreamingLinesIterator")]
 pub(crate) struct PyLinesChunkIterator {
@@ -397,10 +381,6 @@ impl PyLinesChunkIterator {
     }
 }
 
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-
 #[pyclass(name = "StreamingRawBytesIterator")]
 pub(crate) struct PyRawBytesChunkIterator {
     rx: Arc<SyncBridge<Result<Bytes, PyErr>>>,
@@ -422,6 +402,9 @@ impl PyRawBytesChunkIterator {
         py: Python<'py>,
         chunk_size: Option<usize>,
     ) -> PyResult<Bound<'py, Self>> {
+        if let Some(size) = chunk_size {
+            validate_chunk_size(size)?;
+        }
         let stream = {
             let borrowed = resp.borrow(py);
             borrowed.ensure_streaming()?;
@@ -550,5 +533,3 @@ impl PyRawBytesChunkIterator {
         }
     }
 }
-
-// ---------------------------------------------------------------------------

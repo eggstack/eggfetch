@@ -11,7 +11,7 @@ policy, protocol, and malformed-response failures stop.
 
 1. Read `AGENTS.md` for crate boundaries, lint policy, and quick commands.
 2. Read `docs/architecture/dependency-policy.md` before adding any dependency.
-3. Read `CONTRIBUTING.md` for coding conventions.
+3. Read `CONTRIBUTING.md` and `.skills/code-style.md` for coding and comment conventions.
 4. For client/proxy changes, read `docs/architecture/rust-surface-containment.md`;
    keep route/cache/connector and proxy identity helpers private and preserve
    the exact public API-oracle profiles.
@@ -57,9 +57,9 @@ cargo test --workspace --exclude eggfetch-python --all-features -- --test-thread
 - `TlsConfigBuilder::crypto_provider()` selects an `Arc<CryptoProvider>` locally without installing a process default; mTLS keys must load through that provider. `additional_ca_certificate_path/pem/der` augments the selected base trust store through the one authoritative TLS builder, while all existing `ca_certificate_*` and `add_ca_certificate_path` methods remain replacement-style. Keep origin and HTTPS-proxy trust configurations separate; see `docs/architecture/core-tls-proxy-protocols.md`.
 - The external-style `qualification/native-http-body-tls/` fixture qualifies a separately supplied AWS-LC provider, mTLS key loading, private-root augmentation, custom dialing, frame bodies, and process-default isolation. It is outside routine workspace CI.
 - Run that fixture manually after executable TLS/body changes; its `target/` directory is generated build output and must not be committed. Keep its alternate provider dependency isolated from the ordinary workspace graph.
-- Public items need doc comments. For skeletal types, state which milestone fills in the real implementation.
+- Public items need short doc comments (`missing_docs`); follow `.skills/code-style.md`. Never reference plans or milestones in code comments.
 - Never use `#![allow(warnings)]`, `#![allow(clippy::all)]`, or `#![allow(clippy::pedantic)]`.
-- Use specific lint names. Justify suppressions with a comment.
+- Use specific lint names with a concise `reason = "..."` justification.
 
 ## Feature Matrix Validation
 

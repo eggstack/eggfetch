@@ -7,18 +7,13 @@ use crate::compression::DecompressionLimit;
 use crate::error::Result;
 use crate::response::Response;
 
-/// Apply decompression to a response if content-encoding is present.
-///
-/// Validates the encoding, decompresses streaming or buffered body,
-/// strips `Content-Encoding` and `Content-Length` headers, and returns
-/// the updated response.
+/// Decompress a response body when a content-encoding is present.
 pub(crate) fn apply_decompression(
     mut response: Response,
     content_encoding: Option<&str>,
     limit: DecompressionLimit,
 ) -> Result<Response> {
-    // Validate limit before any decompression work so buffered and streaming
-    // paths diverge no longer on invalid ratios.
+    // Validate before choosing the buffered or streaming path.
     if content_encoding.is_some() {
         limit.validate()?;
     }
@@ -31,10 +26,7 @@ pub(crate) fn apply_decompression(
     let new_body = match old_body {
         ResponseBody::Streaming { stream, lease } => {
             if let Some(ce) = content_encoding.filter(|value| !value.trim().is_empty()) {
-                // Timeout policy travels behind the lease guard, so
-                // re-wrapping preserves it by moving the lease unchanged.
-                // Finalization installs the policy; this stage never touches
-                // timeout state.
+                // Keep the lease attached so its timeout policy covers the decoded stream.
                 decoder_applied = crate::compression::parse_content_encodings(ce).is_some();
                 if let Some(lease) = lease {
                     ResponseBody::encoded_streaming_with_lease(stream, lease, ce.to_owned(), limit)

@@ -17,12 +17,9 @@ _xfailed: list[str] = []
 _collection_errors: list[str] = []
 _profile = os.environ.get("EGGFETCH_COMPAT_PROFILE", "httpx/0.28.1")
 
-# Skips that a required profile is allowed to carry.
-#
-# Every skip, xfail, or collection error in a required profile must be listed
-# here with the reason it cannot run in the qualification environment; any
-# other issue fails the profile run. Keys are matched against the end of the
-# reported node id, so a match does not depend on the pytest rootdir.
+# Skips allowed in a required profile: list every skip, xfail, or collection
+# error with its reason; anything else fails the run. Keys match the end of
+# the reported node id, independent of pytest rootdir.
 APPROVED_SKIPS: dict[str, str] = {
     (
         "test_httpx_transport_sdk_construction.py::"

@@ -1,4 +1,4 @@
-"""Track 1: Top-level convenience function parity with HTTPX 0.28.1.
+"""Top-level convenience function parity with HTTPX 0.28.1.
 
 Tests that the top-level helper signatures match HTTPX 0.28.1, that
 client-only options configure the temporary client rather than reaching
@@ -29,9 +29,6 @@ from eggfetch.compat.httpx import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _TopLevelHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -174,9 +171,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Signature parity tests
-# ---------------------------------------------------------------------------
 
 class TestTopLevelSignatures:
     """Verify top-level function signatures match HTTPX 0.28.1."""
@@ -273,9 +267,6 @@ class TestTopLevelSignatures:
             assert name in params, f"Missing parameter: {name}"
 
 
-# ---------------------------------------------------------------------------
-# Client-only options configure the temporary client
-# ---------------------------------------------------------------------------
 
 class TestTopLevelClientOptions:
     """Verify proxy, verify, timeout, trust_env configure the temp client."""
@@ -297,9 +288,6 @@ class TestTopLevelClientOptions:
         assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Request parameters reach the request call unchanged
-# ---------------------------------------------------------------------------
 
 class TestTopLevelRequestParams:
     def test_get_with_params(self, server):
@@ -335,9 +323,6 @@ class TestTopLevelRequestParams:
         assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# Top-level stream() context manager behavior
-# ---------------------------------------------------------------------------
 
 class TestTopLevelStream:
     def test_stream_yields_open_response(self, server):

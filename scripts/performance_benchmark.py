@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """Qualification-only local measurements for the performance campaign.
 
-This harness intentionally uses a deterministic loopback server and is not
-part of routine CI. It exercises the public Python API so a benchmark result
-cannot silently depend on private extension details.
-
-The optional ``--concurrency`` group measures how throughput scales when
-several threads share one Client. It exists so a GIL-enabled interpreter can
-be compared against a free-threaded one; see the comment above
-``CONCURRENCY_SERVER_SOURCE`` for what that comparison does and does not
-establish.
+Uses a deterministic loopback server and is not part of routine CI; exercises
+the public Python API so results cannot depend on private extension details.
+``--concurrency`` compares GIL-enabled and free-threaded throughput for
+threads sharing one Client; see ``CONCURRENCY_SERVER_SOURCE`` below.
 """
 
 from __future__ import annotations
@@ -264,34 +259,10 @@ async def measure_async(fn, repeats: int) -> dict[str, float]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Concurrency scaling
-# ---------------------------------------------------------------------------
 
-# This group exists to compare a GIL-enabled interpreter against a
-# free-threaded one. The Criterion suites in `eggfetch-bench` measure
-# `eggfetch-core` in Rust, so the interpreter's GIL state cannot appear in
-# them at all; the measurement that can show a difference is a Python-level
-# one with several threads sharing one Client.
-#
-# Two workloads are measured:
-#
-#   io     - request plus body read, with no extra Python-level CPU work.
-#   io_cpu - the same, plus repeated hashing of the body. This models the
-#             "CPU-bound Python work around network calls" shape, which is
-#             where a GIL-enabled build serializes and a free-threaded build
-#             does not. The engine already releases the GIL for the network
-#             wait, so the io workload is expected to scale similarly on
-#             both.
-#
-# The server runs in a separate process with a deliberately minimal
-# per-request Python cost, so the client's own scaling curve is what gets
-# measured. It is the same interpreter as the client, so the meaningful
-# comparison is the scaling factor between thread counts within a single run,
-# not absolute throughput between runs. A server ceiling would show up as the
-# same plateau in both runs; a free-threaded run that out-scales the
-# GIL-enabled run is evidence that the ceiling was the client, not the
-# server.
+# GIL-enabled vs free-threaded scaling with threads sharing one Client:
+# pure I/O (`io`), CPU-bound hashing (`io_cpu`), JSON decoding. Compare
+# thread-count scaling within one run, not absolute throughput (shared server).
 
 CONCURRENCY_BODY_SIZE = 8 * 1024
 CONCURRENCY_REQUESTS_PER_THREAD = 2000

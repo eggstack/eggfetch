@@ -1,8 +1,4 @@
-//! Transport layer abstractions.
-//!
-//! Direct and proxy send paths live here. The redirect pipeline and
-//! request normalization stay in `pipeline/` and `client.rs`.
-//! HTTP/3 transport over QUIC is available when the `http3` feature is enabled.
+//! Transport connectors, lifecycle wrappers, metrics, and protocol adapters.
 
 use bytes::Bytes;
 use std::pin::Pin;
@@ -29,12 +25,7 @@ pub(crate) type Connector = hyper_rustls::HttpsConnector<
 pub(crate) type Connector =
     hyper_util::client::legacy::connect::HttpConnector<standard_resolver::DefaultResolver>;
 
-/// HTTP request body type expected by Hyper.
-///
-/// The completion channel marks when Hyper has consumed the request body
-/// producer. The high-level response-header read timeout starts at this
-/// boundary, so connection setup and a stalled upload remain owned by their
-/// connect/write budgets.
+/// Hyper request body that signals when its producer completes.
 pub(crate) struct HyperRequestBody {
     inner: Pin<
         Box<
@@ -113,9 +104,7 @@ impl http_body::Body for HyperRequestBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        // Preserve the wrapped body's framing signal exactly. Hyper may
-        // inspect an empty body without polling it, so publish completion
-        // when that signal is observed as well.
+        // Hyper may inspect an empty body without polling it.
         let is_end_stream = self.inner.as_ref().get_ref().is_end_stream();
         if is_end_stream {
             self.mark_complete();
@@ -137,21 +126,14 @@ pub(crate) type TimeoutCustomClient = hyper_util::client::legacy::Client<
     HyperRequestBody,
 >;
 
-/// Hyper legacy client type with a connect-phase timeout wrapper.
-///
-/// Standard-route client: ordinary DNS -> TCP/TLS Hyper path. Available with
-/// `transport-http1`/`transport-http2` (and therefore with `native-http1`,
-/// `native-http2`, `http1`, `http2`, and the lean `standard-http1/2` recipes).
+/// Standard-route Hyper client with a connect-phase timeout wrapper.
 #[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
 pub(crate) type TimeoutHyperClient = hyper_util::client::legacy::Client<
     lifecycle::LifecycleConnector<connect_timeout::ConnectTimeout<Connector>>,
     HyperRequestBody,
 >;
 
-/// Hyper legacy client type using the direct connector with socket options.
-///
-/// Advanced-routing only: requires `advanced-routing` (retained by
-/// `native-http1`/`native-http2` and therefore by `http1`/`http2`/defaults).
+/// Hyper client using the advanced direct connector with socket options.
 #[cfg(feature = "advanced-routing")]
 pub(crate) type TimeoutDirectClient = hyper_util::client::legacy::Client<
     lifecycle::LifecycleConnector<
@@ -173,9 +155,7 @@ pub(crate) type TimeoutSocksClient = hyper_util::client::legacy::Client<
     HyperRequestBody,
 >;
 
-/// Hyper client for ordinary HTTP forward-proxy requests. The connector
-/// establishes the proxy leg and marks it as proxied so Hyper owns absolute
-/// form framing, response parsing, and connection reuse.
+/// Hyper client for HTTP forward-proxy requests using absolute-form framing.
 #[cfg(feature = "proxy")]
 pub(crate) type TimeoutForwardClient = hyper_util::client::legacy::Client<
     lifecycle::LifecycleConnector<connect_timeout::ConnectTimeout<proxy::ForwardProxyConnector>>,
@@ -232,14 +212,7 @@ pub(crate) mod http3;
 /// The ALPN protocol identifier for HTTP/2.
 pub(crate) const ALPN_HTTP2: &[u8] = b"h2";
 
-/// Whether a negotiated ALPN protocol selects HTTP/2.
-///
-/// Every transport that reports a negotiated HTTP/2 connection to hyper-util
-/// tests the same ALPN payload, so the test lives here once. The helper
-/// deliberately takes the already-negotiated protocol and returns a plain
-/// answer: each call site keeps its own transport-specific structure (which
-/// stream variant it inspects, and whether the `tls-rustls` slice exists) and
-/// its own behavior for the answer.
+/// Whether the negotiated ALPN protocol selects HTTP/2.
 pub(crate) fn negotiated_http2(alpn: Option<&[u8]>) -> bool {
     alpn.is_some_and(|protocol| protocol == ALPN_HTTP2)
 }
@@ -259,8 +232,6 @@ mod tests {
 
     #[test]
     fn negotiated_http2_matches_the_previous_inline_expression() {
-        // The four transports used to test the ALPN payload inline. The
-        // shared helper must answer exactly as that expression did.
         for candidate in [
             Some(ALPN_HTTP2),
             Some(&b"http/1.1"[..]),

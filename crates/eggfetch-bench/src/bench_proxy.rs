@@ -37,11 +37,9 @@ impl BenchProxy {
             while !thread_stop.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        // The listener is nonblocking so shutdown can wake
-                        // its accept loop. Accepted sockets must be blocking:
-                        // the connection handler uses blocking line/body I/O,
-                        // and some platforms preserve nonblocking mode on
-                        // accepted sockets.
+                        // Listener stays nonblocking so shutdown wakes accept;
+                        // accepted sockets must be blocking for the handler's
+                        // blocking I/O (some platforms preserve the mode).
                         if stream.set_nonblocking(false).is_err() {
                             continue;
                         }

@@ -1,24 +1,10 @@
 """Free-threaded (PEP 703) runtime behaviour tests.
 
-This module runs on every interpreter. Assertions that describe
-free-threaded-only behaviour are guarded by _free_threaded_build(), so the
-file stays meaningful on a GIL-enabled build.
-
-Coverage:
-
-* Importing eggfetch must not re-enable the GIL on a free-threaded
-  interpreter. The module declares Py_MOD_GIL_NOT_USED, so a clean process
-  that imports it keeps the interpreter free-threaded state.
-* Concurrent requests through one Client must not corrupt shared Rust-side
-  state: every request must get back its own response.
-* A user trace callback may be entered concurrently on a free-threaded
-  build. This is the documented contract (see
-  plans/python-free-threaded-support-investigation.md, finding F3): the
-  binding does not serialize user callbacks, so shared user state must
-  carry its own synchronization. This test pins that contract; if the
-  binding later adds explicit serialization, this is the place to update.
-* A request-body iterator shared by concurrent requests must neither lose
-  nor duplicate chunks.
+Runs on every interpreter; free-threaded-only assertions are guarded by
+``_free_threaded_build()``. Coverage: importing eggfetch must not re-enable
+the GIL; concurrent requests share one Client safely; user trace callbacks may
+run concurrently (callers must synchronize shared state); shared body
+iterators must not lose or duplicate chunks.
 """
 
 from __future__ import annotations
@@ -37,9 +23,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Interpreter probes
-# ---------------------------------------------------------------------------
 
 
 def _free_threaded_build() -> bool:
@@ -55,9 +38,6 @@ def _gil_enabled():
     return bool(probe())
 
 
-# ---------------------------------------------------------------------------
-# Local echo server
-# ---------------------------------------------------------------------------
 
 
 def _read_chunked_body(rfile) -> bytes:
@@ -117,9 +97,6 @@ def echo_server():
     srv.server_close()
 
 
-# ---------------------------------------------------------------------------
-# GIL state
-# ---------------------------------------------------------------------------
 
 
 def test_import_does_not_reenable_the_gil():
@@ -154,9 +131,6 @@ def test_import_does_not_reenable_the_gil():
         assert after == "False"
 
 
-# ---------------------------------------------------------------------------
-# Concurrency through one client
-# ---------------------------------------------------------------------------
 
 
 def test_concurrent_requests_through_one_client(echo_server):

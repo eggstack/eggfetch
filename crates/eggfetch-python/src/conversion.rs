@@ -438,12 +438,9 @@ pub(crate) fn parse_socket_options(
         let item = item?;
         let tuple: Bound<'_, PyTuple> = item.cast_into::<PyTuple>()?;
         if tuple.len() == 4 {
-            // Both four-element shapes are rejected uniformly with
-            // `ValueError`, matching the HTTPX compatibility facade
-            // (`_client.py`): the valid null-pointer `(level, option, None,
-            // optlen)` form is outside the safe socket API, and any other
-            // four-element shape is malformed. A single exception type keeps
-            // `except ValueError` catch paths consistent.
+            // Four-element shapes are rejected with `ValueError` for HTTPX
+            // facade parity: the null-pointer form is unsupported by the safe
+            // socket API, and any other shape is malformed.
             let value = tuple.get_item(2)?;
             if value.is_none() {
                 return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -481,13 +478,9 @@ pub(crate) fn parse_socket_options(
             )
         })?;
         let value_obj = tuple.get_item(2)?;
-        // Python `int` values are encoded as native-endian bytes
-        // (matching CPython's `socket.setsockopt` `int*` convention, and
-        // the compat layer's `sys.byteorder` encoding above). Negative
-        // values use the signed 32-bit range; non-negative values accept
-        // the full unsigned 32-bit range used for buffer sizes. Pass
-        // explicit bytes for exact wire control. `bool` is rejected
-        // explicitly (`True == 1` would otherwise coerce).
+        // Ints encode as native-endian bytes like `socket.setsockopt`: signed
+        // 32-bit for negatives, full unsigned 32-bit for non-negatives; bool is
+        // rejected explicitly (`True == 1` would coerce).
         let value = if value_obj.is_instance_of::<pyo3::types::PyBool>() {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
                 "socket_options value must be int, bytes, or bytearray, not bool",

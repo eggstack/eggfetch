@@ -12,6 +12,7 @@ from __future__ import annotations
 import email.message
 import typing
 import urllib.request
+from collections.abc import Mapping
 from http.cookiejar import Cookie, CookieJar
 
 from eggfetch.compat.httpx._exceptions import CookieConflict
@@ -31,28 +32,28 @@ class Cookies(typing.MutableMapping[str, str]):
     __slots__ = ("jar",)
 
     def __init__(self, cookies: typing.Any = None) -> None:
-        if cookies is None or isinstance(cookies, dict):
+        if cookies is None:
             self.jar: CookieJar = CookieJar()
-            if isinstance(cookies, dict):
-                for key, value in cookies.items():
-                    self.set(key, str(value))
-        elif isinstance(cookies, (list, tuple)):
-            self.jar = CookieJar()
-            for key, value in cookies:
-                self.set(str(key), str(value))
         elif isinstance(cookies, Cookies):
             self.jar = CookieJar()
             for cookie in cookies.jar:
                 self.jar.set_cookie(cookie)
+        elif isinstance(cookies, Mapping):
+            self.jar = CookieJar()
+            for key, value in cookies.items():
+                self.set(str(key), str(value))
+        elif isinstance(cookies, (list, tuple)):
+            self.jar = CookieJar()
+            for key, value in cookies:
+                self.set(str(key), str(value))
         elif isinstance(cookies, CookieJar):
             self.jar = cookies
         else:
             raise TypeError(
-                f"Cookies() argument must be dict, list, Cookies, or CookieJar, "
+                f"Cookies() argument must be mapping, list, Cookies, or CookieJar, "
                 f"not {type(cookies).__name__}"
             )
 
-    # ── HTTPX-compatible API ──────────────────────────────────────────
 
     def extract_cookies(self, response: Response) -> None:
         """Load cookies from a response's ``Set-Cookie`` headers."""
@@ -193,7 +194,6 @@ class Cookies(typing.MutableMapping[str, str]):
     def values(self) -> typing.Iterator[str]:
         return (c.value for c in self.jar)
 
-    # ── MutableMapping protocol ───────────────────────────────────────
 
     def __setitem__(self, name: str, value: str) -> None:
         self.set(name, value)
@@ -232,7 +232,6 @@ class Cookies(typing.MutableMapping[str, str]):
         )
         return f"<Cookies[{items}]>" if items else "Cookies([])"
 
-    # ── Compatibility adapters for stdlib CookieJar ───────────────────
 
     class _CookieCompatRequest(urllib.request.Request):
         """Wraps a compat Request for stdlib CookieJar operations."""

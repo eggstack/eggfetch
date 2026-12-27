@@ -232,7 +232,7 @@ class TestExtensionPassthroughAsync:
 
 
 class TestResponseExtensionIsolation:
-    """Response extensions must not contain request-only keys (Track 5.3)."""
+    """Response extensions must not contain request-only keys."""
 
     def test_request_extensions_not_on_response(self):
         def handler(request):

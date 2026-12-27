@@ -1,6 +1,4 @@
-// This target exercises the local-address and Unix-domain-socket routing options, which the lean profile compiles out.
-// It therefore requires `advanced-routing` and compiles to an empty
-// test binary under a profile that omits them.
+// Exercises local-address and UDS routing metrics; empty without advanced routing.
 #![allow(
     missing_docs,
     dead_code,

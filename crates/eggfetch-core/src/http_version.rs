@@ -2,36 +2,16 @@
 
 use crate::error::Error;
 
-/// Policy controlling which HTTP protocol versions the client may negotiate.
-///
-/// The default is [`HttpVersionPolicy::Auto`], which allows the client to
-/// negotiate HTTP/2 via ALPN when available and fall back to HTTP/1.1
-/// otherwise.
-///
-/// When the `http2` feature is not enabled, only [`HttpVersionPolicy::Http1Only`]
-/// is valid; attempting to use `Http2Only` or `Auto` without the `http2`
-/// feature will result in an HTTP/1.1-only client at runtime.
-///
-/// When the `http3` feature is enabled, [`HttpVersionPolicy::Http3Only`]
-/// routes requests over QUIC using the h3 protocol. HTTP/3 uses a separate
-/// transport (Quinn) and does not share connections with HTTP/1.1 or HTTP/2.
+/// Controls which HTTP versions the client may negotiate; defaults to automatic negotiation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HttpVersionPolicy {
-    /// Only HTTP/1.1 is permitted. The client will not advertise `h2` in
-    /// ALPN and will not accept an HTTP/2 response.
+    /// Permit HTTP/1.1 only.
     Http1Only,
-    /// Only HTTP/2 is permitted. The client advertises `h2` via ALPN. If
-    /// the server does not negotiate HTTP/2, the connection fails.
+    /// Permit HTTP/2 only; fail if the server does not negotiate `h2`.
     Http2Only,
-    /// Only HTTP/3 is permitted. The client uses QUIC via Quinn and the h3
-    /// protocol. Requires the `http3` feature.
+    /// Permit HTTP/3 over QUIC only; requires the `http3` feature.
     Http3Only,
-    /// Allow negotiation. The client advertises both `h2` and `http/1.1`
-    /// via ALPN and accepts whichever protocol the server selects.
-    /// When `allow_http3` is `true` and the `http3` feature is enabled,
-    /// HTTP/3 is also included in auto-negotiation. When `allow_http3`
-    /// is `false`, HTTP/3 is excluded; use `Http3Only` to explicitly
-    /// opt in.
+    /// Negotiate HTTP/1.1 and HTTP/2, optionally including HTTP/3.
     Auto {
         /// Whether to allow HTTP/3 in auto-negotiation.
         allow_http3: bool,
@@ -44,10 +24,7 @@ impl Default for HttpVersionPolicy {
     }
 }
 
-/// Typed evidence about the HTTP/3 capability of the running build.
-///
-/// The value is resolved from the compiled feature set so that failure
-/// classification never has to inspect a rendered message.
+/// HTTP/3 capability compiled into this build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Http3Capability {
     /// The `http3` feature is compiled in.
@@ -70,23 +47,7 @@ impl Http3Capability {
     }
 }
 
-/// Classify a standard-route dispatch that has no usable Hyper client.
-///
-/// Two different operator problems share one failure point:
-///
-/// - the build has no HTTP/3 support while the caller asked for HTTP/3
-///   (a build capability gap), and
-/// - the request had no usable client for any other reason (a transport
-///   failure).
-///
-/// Reporting the second for the first misreports a build capability gap as a
-/// transport failure, so the two are separated here. The decision is derived
-/// from the typed policy value and the compiled capability, never from parsing
-/// a `Display` string.
-///
-/// Both outcomes stay inside the existing [`Error::Unsupported`] domain: no
-/// public error variant is added and the transport-failure taxonomy is
-/// unchanged. Only the message differs.
+/// Distinguish an unavailable HTTP/3 build from other missing-client failures.
 pub(crate) fn missing_client_error(policy: HttpVersionPolicy) -> Error {
     if matches!(policy, HttpVersionPolicy::Http3Only) && !Http3Capability::CURRENT.is_available() {
         return Error::Unsupported(
@@ -96,16 +57,12 @@ pub(crate) fn missing_client_error(policy: HttpVersionPolicy) -> Error {
     Error::Unsupported("HTTP client not available for this protocol".into())
 }
 
-/// Internal helper that resolves which protocol versions to enable on the
-/// connector based on the policy and compiled feature flags.
+/// Resolved connector settings for an HTTP version policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct HttpVersionPolicyEnabler(HttpVersionPolicy);
 
 impl HttpVersionPolicyEnabler {
-    /// Create an enabler from a policy. When the `http2` feature is not
-    /// enabled, `Http2Only` and `Auto` are silently downgraded to
-    /// `Http1Only`. When the `http3` feature is not enabled, `Http3Only`
-    /// is silently downgraded to `Http1Only`.
+    /// Resolve a policy against the protocols compiled into this build.
     #[must_use]
     pub(crate) fn from_policy(policy: HttpVersionPolicy) -> Self {
         match policy {
@@ -287,9 +244,6 @@ mod tests {
 
     #[test]
     fn classification_is_typed_and_does_not_render_the_policy() {
-        // The classification is driven by the policy variant and the compiled
-        // capability, never by a rendered policy string: the produced message
-        // must not embed the policy's own rendering.
         let message = missing_client_error(HttpVersionPolicy::Http3Only).to_string();
         assert!(
             !message.contains("Http3Only"),

@@ -64,16 +64,12 @@ pub unsafe extern "C" fn eggfetch_response_header_count(handle: *const ResponseH
 
 /// Get a response header by index.
 ///
-/// On success, sets `*name_out` and `*value_out` to newly allocated C strings.
-/// Caller must free both with [`crate::handle::eggfetch_string_free`].
-///
-/// Returns 0 on success, -1 on error (invalid index, null handle, or a
-/// name/value containing an interior null byte).
+/// On success sets `*name_out` and `*value_out` to newly allocated C strings
+/// freed with [`crate::handle::eggfetch_string_free`]. Returns 0 on success,
+/// -1 on invalid index, null handle, or interior null byte.
 ///
 /// # Safety
-///
-/// - `handle` must be a valid, non-freed response handle.
-/// - `name_out` and `value_out` must be valid pointers to `*mut c_char`.
+/// `handle` must be valid; `name_out` and `value_out` must be valid pointers.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_response_header(
     handle: *const ResponseHandle,
@@ -105,15 +101,12 @@ pub unsafe extern "C" fn eggfetch_response_header(
 
 /// Get the response body as a newly allocated byte buffer.
 ///
-/// On success, sets `*data_out` to a newly allocated buffer and `*len_out` to its length.
-/// Caller must free the buffer with [`eggfetch_body_free`].
-///
-/// Returns 0 on success, -1 on error.
+/// On success sets `*data_out` and `*len_out`; the caller frees `*data_out` with
+/// [`eggfetch_body_free`]. Returns 0 on success, -1 on error.
 ///
 /// # Safety
-///
-/// - `handle` must be a valid, non-freed response handle.
-/// - `data_out` and `len_out` must be valid pointers.
+/// `handle` must be a valid, non-freed response handle; `data_out` and
+/// `len_out` must be valid pointers.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_response_body(
     handle: *const ResponseHandle,

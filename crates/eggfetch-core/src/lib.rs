@@ -1,27 +1,6 @@
 //! Async-first HTTP client engine for eggfetch.
 //!
-//! This crate is the single owner of HTTP behavior. The CLI and Python
-//! bindings are thin adapters that delegate to it.
-//!
-//! # Example
-//!
-//! ```no_run
-//! # async fn example() -> eggfetch_core::Result<()> {
-//! use eggfetch_core::Client;
-//!
-//! let client = Client::new();
-//! let mut response = client
-//!     .get("https://example.com")?
-//!     .header("user-agent", "eggfetch")
-//!     .query("q", "test")
-//!     .send()
-//!     .await?;
-//!
-//! assert!(response.status().is_success());
-//! let bytes = response.bytes().await?;
-//! # Ok(())
-//! # }
-//! ```
+//! This crate owns HTTP behavior; adapters delegate networking to it.
 
 #![deny(missing_docs)]
 

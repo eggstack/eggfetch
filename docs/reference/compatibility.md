@@ -107,7 +107,7 @@ the GIL.
 ## Qualification status
 
 The HTTPX 0.28.1 and HTTPX2 2.12.0 facades are Stage C qualified on frozen
-executable SHA `4807aa17d3a986ccd43b47821133c9fac01242f2` (2026-12-24),
+executable SHA `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` (2026-12-26),
 where full compatibility, extended, package, and live security gates passed;
 both facades passed 2082 tests with one approved skip each. Earlier bindings
 are historical. Facade qualification remains Python 3.10–3.14.

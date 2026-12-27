@@ -8,7 +8,7 @@ use std::time::Duration;
     feature = "transport-http2",
     feature = "advanced-routing"
 ))]
-use crate::transport::hyper_client::{build_hyper_client, HyperClientPolicy};
+use crate::transport::hyper_client::HyperClientPolicy;
 #[cfg(feature = "advanced-routing")]
 use crate::transport::hyper_client::{
     BoundedClientCache, RESOLVED_CLIENT_CACHE_MAX_ENTRIES, SNI_CLIENT_CACHE_MAX_ENTRIES,
@@ -67,10 +67,7 @@ use routes::ResolvedRouteKey;
 #[cfg(feature = "cookies")]
 use crate::cookie::CookieJar;
 
-/// Async HTTP client.
-///
-/// The client manages connection pooling and shared configuration. Create one
-/// with [`Client::new`] or [`Client::builder`].
+/// Async HTTP client with shared configuration and connection pooling.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
@@ -106,28 +103,7 @@ pub(crate) struct ClientInner {
     #[cfg(feature = "advanced-routing")]
     pub(crate) direct_connector_config:
         Option<crate::transport::direct_connector::DirectConnectorConfig>,
-    /// Cached hyper clients keyed by TLS SNI hostname override.
-    ///
-    /// When a request carries `TransportHints.sni_hostname`, the pipeline
-    /// uses a DirectConnector-based client from this cache. The connector
-    /// separates DNS/TCP (to the original URL host) from TLS (with the
-    /// SNI override hostname), keeping the default path unchanged.
-    ///
-    /// Bounded by [`SNI_CLIENT_CACHE_MAX_ENTRIES`] via the shared
-    /// [`BoundedClientCache`] mechanics (see `transport::hyper_client`).
-    ///
-    /// The cache is keyed only by hostname because every other
-    /// connection-affecting dimension is immutable at `ClientInner` scope
-    /// after `ClientBuilder::build`: `http_version_policy` and `tls_config`
-    /// ALPN, `direct_connector_config` socket/local-address policy,
-    /// `timeout.connect` phase policy, and the absence of a custom dialer
-    /// on this path. If any of those became per-request mutable, this
-    /// cache would need to include the changed dimension in the key to
-    /// avoid serving a client with stale policy (e.g. H2 vs H1) for the
-    /// same hostname. Request-scoped state (total/read/write/pool
-    /// deadlines, retry/redirect, body, trace/failure context,
-    /// decompression limits, cookies/auth headers) is never keyed and
-    /// never retained by the cached connector.
+    /// Cached direct clients keyed by TLS SNI hostname override.
     #[cfg(feature = "advanced-routing")]
     pub(crate) sni_clients:
         Mutex<BoundedClientCache<String, crate::transport::TimeoutDirectClient>>,
@@ -135,25 +111,7 @@ pub(crate) struct ClientInner {
     #[cfg(feature = "advanced-routing")]
     pub(crate) sni_custom_clients:
         Mutex<BoundedClientCache<String, crate::transport::TimeoutCustomClient>>,
-    /// Cached Hyper clients for direct resolved-target routes.
-    ///
-    /// Bounded by [`RESOLVED_CLIENT_CACHE_MAX_ENTRIES`] via the shared
-    /// [`BoundedClientCache`] mechanics (see `transport::hyper_client`).
-    /// Hyper remains the physical pool owner: each entry is a configured
-    /// Hyper client whose H1 keep-alive / H2 multiplexed connections are
-    /// reused only when the full [`ResolvedRouteKey`] (logical origin +
-    /// ordered address snapshot + exact SNI override) matches.
-    ///
-    /// The key contains origin + ordered target + SNI because each of those
-    /// dimensions changes the physical/TLS route: different logical origins
-    /// must never share a pool even when the addresses coincide, address
-    /// order controls failover, and SNI changes certificate identity.
-    /// Immutable client-wide TLS/ALPN/socket/connect/lifecycle/idle policy
-    /// is intentionally not duplicated into every key because it is fixed at
-    /// `ClientInner` scope after `ClientBuilder::build`; if any such field
-    /// became request-scoped, the key must be expanded first. Ordinary
-    /// DNS/direct clients and resolved-target clients never share an entry,
-    /// and proxy resolved routing stays in the SOCKS/forward/CONNECT caches.
+    /// Cached clients keyed by normalized origin, ordered addresses, and SNI.
     #[cfg(feature = "advanced-routing")]
     pub(crate) resolved_clients:
         Mutex<BoundedClientCache<ResolvedRouteKey, crate::transport::TimeoutDirectClient>>,
@@ -308,56 +266,39 @@ impl Client {
         Ok(RequestBuilder::new(self.clone(), method, parsed))
     }
 
-    /// Create a native GET request builder for the given [`http::Uri`].
-    ///
-    /// This is the URL-free counterpart to `Client::get`: it needs no
-    /// `url`/`idna`/ICU dependency closure and is available in every
-    /// profile, including the minimal native slice. The request is
-    /// dispatched through the native transport, which applies no redirects,
-    /// no logical retries, no cookies, no authentication, and no response
-    /// decompression.
-    ///
-    /// The caller owns IDNA and punycode conversion before constructing the
-    /// URI.
+    /// Create a native GET request builder for an absolute HTTP(S) URI.
+    /// The caller handles IDNA conversion; native dispatch applies no
+    /// redirects, retries, cookies, auth, or decompression.
     ///
     /// # Errors
     ///
-    /// Returns an error if the URI is not an absolute HTTP(S) URI with an
-    /// authority.
+    /// Returns an error if the URI has no HTTP(S) scheme or authority.
     pub fn get_uri(&self, uri: &http::Uri) -> Result<crate::native_request::NativeRequestBuilder> {
         self.request_uri(Method::GET, uri)
     }
 
-    /// Create a native POST request builder for the given [`http::Uri`].
-    ///
-    /// This is the URL-free counterpart to `Client::post`. See
-    /// [`Self::get_uri`] for the dispatch semantics.
+    /// Create a native POST request builder for an absolute HTTP(S) URI.
+    /// See [`Self::get_uri`] for native dispatch semantics.
     ///
     /// # Errors
     ///
-    /// Returns an error if the URI is not an absolute HTTP(S) URI with an
-    /// authority.
+    /// Returns an error if the URI has no HTTP(S) scheme or authority.
     pub fn post_uri(&self, uri: &http::Uri) -> Result<crate::native_request::NativeRequestBuilder> {
         self.request_uri(Method::POST, uri)
     }
 
-    /// Create a native request builder for a method and an [`http::Uri`].
-    ///
-    /// This is the URL-free counterpart to `Client::request`. See
-    /// [`Self::get_uri`] for the dispatch semantics.
+    /// Create a native request builder for an absolute HTTP(S) URI.
+    /// See [`Self::get_uri`] for native dispatch semantics.
     ///
     /// # Errors
     ///
-    /// Returns an error if the URI is not an absolute HTTP(S) URI with an
-    /// authority.
+    /// Returns an error if the URI has no HTTP(S) scheme or authority.
     pub fn request_uri(
         &self,
         method: Method,
         uri: &http::Uri,
     ) -> Result<crate::native_request::NativeRequestBuilder> {
-        // Validate eagerly so a relative or non-HTTP(S) URI is reported
-        // at build time instead of at dispatch time. The native transport
-        // applies the same rule.
+        // Reject invalid URIs during request construction, not dispatch.
         crate::http_origin::HttpOrigin::from_uri(uri)?;
         Ok(crate::native_request::NativeRequestBuilder::new(
             self.clone(),
@@ -400,25 +341,13 @@ impl Client {
         &self.inner.config
     }
 
-    /// Send a request and return the response, following redirects if
-    /// the client's redirect policy allows.
-    ///
-    /// When the `redirects` feature is enabled, the redirect loop enforces
-    /// `max_redirects`, performs method rewrites per HTTP semantics, strips
-    /// sensitive headers on cross-origin hops, and records redirect history.
-    /// Without it, 3xx responses are returned as ordinary responses.
-    ///
-    /// When the `logical-retry` feature is enabled and a retry policy is
-    /// configured (on the client or request), the entire logical request is
-    /// retried on failure according to the policy. Without it, each
-    /// high-level request is dispatched once under the outer total deadline.
-    /// Hyper's distinct canceled-idle-request retry remains governed by
-    /// `retry_canceled_requests` in all profiles.
+    /// Send a request, following redirects and logical retries as configured.
+    /// Hyper's canceled-idle-connection retry is controlled separately by
+    /// `retry_canceled_requests`.
     ///
     /// # Errors
     ///
-    /// Returns an error if the request fails at any stage (connect, TLS,
-    /// protocol, body) or if a timeout elapses.
+    /// Returns an error for request, transport, protocol, or timeout failures.
     #[cfg(feature = "high-level-url")]
     pub(crate) async fn send(&self, request: Request) -> Result<Response> {
         #[cfg(feature = "logical-retry")]
@@ -435,17 +364,12 @@ impl Client {
         }
     }
 
-    /// Send a request and return optional structured native failure detail.
-    ///
-    /// The ordinary [`Error`] remains unchanged and can be recovered with
-    /// [`RequestFailure::into_error`](crate::RequestFailure::into_error).
-    /// Network classifications are reported only when the selected route
-    /// exposes typed evidence; callers must not treat an absent subtype as a
-    /// positive diagnosis.
+    /// Send a request with optional typed network-failure details.
+    /// An absent classification is not a positive diagnosis.
     ///
     /// # Errors
     ///
-    /// Returns the original request error wrapped in [`crate::RequestFailure`].
+    /// Returns the request error wrapped in [`crate::RequestFailure`].
     #[cfg(feature = "high-level-url")]
     pub async fn send_detailed(
         &self,
@@ -466,11 +390,8 @@ impl Client {
         }
     }
 
-    /// Send a single HTTP request and return the streaming response.
-    ///
-    /// This handles pool acquisition, timeout application, and body
-    /// processing for one request/response cycle. It does NOT handle
-    /// redirects—that is the responsibility of [`Client::send`].
+    /// Send one HTTP request and return its streaming response.
+    /// Redirect handling is provided by [`Client::send`].
     #[cfg(feature = "high-level-url")]
     pub(crate) async fn send_single_request(
         &self,
@@ -480,25 +401,14 @@ impl Client {
         crate::pipeline::send_single_request(&self.inner, request, timeout).await
     }
 
-    /// Execute a native `http_body::Body` using eggfetch's HTTP/TLS
-    /// transport engine.
-    ///
-    /// This is the lower-level native embedding API. Request DATA and
-    /// trailer frames are passed through without flattening. The response is
-    /// an ordinary `http::Response` whose opaque [`crate::NativeResponseBody`]
-    /// preserves DATA and trailer frames and holds the logical pool lease
-    /// until the body reaches EOF, errors, or is dropped.
-    ///
-    /// Native execution does not implicitly apply redirects, logical
-    /// retries, cookies, authentication, response decompression, or decoded
-    /// body limits. The request body is one-shot. Built-in proxy, HTTP/3,
-    /// and protocol-upgrade routes are rejected because their current
-    /// adapters do not expose the frame-preserving contract.
+    /// Execute a native `http_body::Body` without flattening DATA or trailers.
+    /// The response body holds its pool lease until EOF, error, or drop.
+    /// Native execution does not apply redirects, retries, cookies, auth,
+    /// decompression, or decoded-body limits.
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid logical URI, unsupported route, pool
-    /// or transport failure, or a timeout.
+    /// Returns an error for an invalid URI, unsupported route, transport failure, or timeout.
     pub async fn execute_http_body<B>(
         &self,
         request: http::Request<B>,
@@ -511,12 +421,11 @@ impl Client {
         crate::pipeline::send_native_http_body(&self.inner, request, options).await
     }
 
-    /// Execute a native body request with default native transport options.
+    /// Execute a native body request with default transport options.
     ///
     /// # Errors
     ///
-    /// Returns the same URI, pool, transport, and timeout errors as
-    /// [`Self::execute_http_body`].
+    /// Returns the errors documented by [`Self::execute_http_body`].
     pub async fn execute_http_body_default<B>(
         &self,
         request: http::Request<B>,
@@ -651,15 +560,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Set the maximum number of idle (unused) connections kept per host.
-    ///
-    /// This is a convenience alias for [`max_idle_connections_per_host`]:
-    /// the transport enforces the limit on a per-host basis, so total
-    /// idle connections grow with the number of distinct origins. Use
-    /// [`max_connections`] for a global concurrency cap.
-    ///
-    /// [`max_idle_connections_per_host`]: Self::max_idle_connections_per_host
-    /// [`max_connections`]: Self::max_connections
+    /// Set the per-host idle-connection limit.
+    /// Use [`Self::max_connections`] to limit logical request concurrency.
     #[must_use]
     pub fn max_idle_connections(mut self, max: usize) -> Self {
         self.pool_config.max_idle_connections = Some(max);
@@ -673,44 +575,31 @@ impl ClientBuilder {
         self
     }
 
-    /// Set the maximum total number of concurrent in-flight requests.
-    ///
-    /// Compatibility alias for [`Self::max_in_flight_requests`] kept for
-    /// the pre-1.0 line. One permit equals one logical request, not one
-    /// TCP connection (H2/H3 multiplex many requests over one
-    /// connection). Prefer `max_in_flight_requests` in new code.
+    /// Alias for [`Self::max_in_flight_requests`].
+    /// The limit counts requests, not physical connections.
     #[must_use]
     pub fn max_connections(mut self, max: usize) -> Self {
         self.pool_config.max_connections = Some(max);
         self
     }
 
-    /// Set the maximum number of concurrent in-flight requests per origin.
-    ///
-    /// Compatibility alias for [`Self::max_in_flight_requests_per_origin`].
+    /// Alias for [`Self::max_in_flight_requests_per_origin`].
     #[must_use]
     pub fn max_connections_per_host(mut self, max: usize) -> Self {
         self.pool_config.max_connections_per_host = Some(max);
         self
     }
 
-    /// Set the maximum total number of concurrent in-flight requests.
-    ///
-    /// Preferred native name. Bounds logical request concurrency (one
-    /// permit per request). Under H1 one request typically owns its
-    /// connection slot; under H2/H3 many permits multiplex over one
-    /// TCP/QUIC connection. When both this and `max_connections` are
-    /// set, this wins.
+    /// Set the maximum number of concurrent logical requests.
+    /// This takes precedence over [`Self::max_connections`] when both are set.
     #[must_use]
     pub fn max_in_flight_requests(mut self, max: usize) -> Self {
         self.pool_config.max_in_flight_requests = Some(max);
         self
     }
 
-    /// Set the maximum number of concurrent in-flight requests per origin.
-    ///
-    /// Preferred native name. When both this and
-    /// `max_connections_per_host` are set, this wins.
+    /// Set the per-origin limit for concurrent logical requests.
+    /// This takes precedence over [`Self::max_connections_per_host`].
     #[must_use]
     pub fn max_in_flight_requests_per_origin(mut self, max: usize) -> Self {
         self.pool_config.max_in_flight_requests_per_origin = Some(max);
@@ -731,13 +620,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Merge a partial timeout configuration into the currently configured
-    /// timeout.
-    ///
-    /// Unlike [`timeout`](Self::timeout), which replaces the entire
-    /// configuration, each phase set in `timeout` overrides only that
-    /// phase; unset phases keep any previously configured value (or
-    /// remain unset when no timeout was configured yet).
+    /// Merge a partial timeout configuration into the current timeout.
+    /// Supplied phases override their values; omitted phases keep theirs.
     #[must_use]
     pub fn merge_timeout(mut self, timeout: Timeout) -> Self {
         let merged = match self.timeout {
@@ -759,11 +643,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Set the redirect policy for this client.
-    ///
-    /// Only available with the `redirects` feature (enabled by the `http1`/`http2`
-    /// compatibility aliases). The lean profile omits redirect following and
-    /// returns 3xx responses without a second hop.
+    /// Set whether this client follows redirects.
     #[cfg(feature = "redirects")]
     #[must_use]
     pub fn follow_redirects(mut self, follow: bool) -> Self {
@@ -772,8 +652,6 @@ impl ClientBuilder {
     }
 
     /// Set the maximum number of redirects to follow.
-    ///
-    /// Only available with the `redirects` feature.
     #[cfg(feature = "redirects")]
     #[must_use]
     pub fn max_redirects(mut self, max: usize) -> Self {
@@ -781,9 +659,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Set the full redirect policy.
-    ///
-    /// Only available with the `redirects` feature.
+    /// Set the redirect policy for this client.
     #[cfg(feature = "redirects")]
     #[must_use]
     pub fn redirect_policy(mut self, policy: RedirectPolicy) -> Self {
@@ -791,17 +667,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Set the HTTPS-downgrade rule for redirects without replacing the
-    /// rest of the redirect policy.
-    ///
-    /// Only available with the `redirects` feature.
-    ///
-    /// Select
-    /// [`RedirectDowngradePolicy::Deny`](crate::redirect::RedirectDowngradePolicy::Deny)
-    /// to reject HTTPS -> HTTP downgrades before the downgraded request
-    /// is dispatched. The default is
-    /// [`Allow`](crate::redirect::RedirectDowngradePolicy::Allow) for
-    /// compatibility.
+    /// Set whether redirects may downgrade HTTPS to HTTP.
+    /// Denied downgrades fail before the redirected request is sent.
     #[cfg(feature = "redirects")]
     #[must_use]
     pub fn redirect_downgrade_policy(
@@ -812,12 +679,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Set a shared cookie jar for this client.
-    ///
-    /// When set, the client will automatically inject matching cookies
-    /// into requests and update the jar from `Set-Cookie` response headers.
-    ///
-    /// Only available when the `cookies` feature is enabled.
+    /// Set the shared cookie jar used for requests and responses.
     #[cfg(feature = "cookies")]
     #[must_use]
     pub fn cookie_jar(mut self, jar: CookieJar) -> Self {
@@ -825,21 +687,14 @@ impl ClientBuilder {
         self
     }
 
-    /// Set default authentication for all requests made by this client.
-    ///
-    /// The configured auth is applied to every request unless overridden
-    /// or disabled at the request level. Auth is recomputed per redirect
-    /// hop; cross-origin redirects never carry client auth.
+    /// Set default authentication; cross-origin redirects omit client auth.
     #[must_use]
     pub fn auth(mut self, auth: impl Into<crate::auth::AuthScheme>) -> Self {
         self.auth = Some(auth.into());
         self
     }
 
-    /// Set the default proxy for all requests made by this client.
-    ///
-    /// When set, all matching requests are routed through the specified
-    /// proxy. Can be overridden or disabled per-request.
+    /// Set the default proxy; requests may override or disable it.
     #[cfg(feature = "proxy")]
     #[must_use]
     pub fn proxy(mut self, proxy: Proxy) -> Self {
@@ -855,23 +710,12 @@ impl ClientBuilder {
         self
     }
 
-    /// Opt into environment-proxy routing from an explicit snapshot.
-    ///
-    /// The native default stays environment-independent: without this call
-    /// the client never reads proxy environment variables. Pass
-    /// [`crate::proxy::ProxyEnvironment::from_env`] at the call site to
-    /// preserve command-line environment reachability, or
-    /// [`crate::proxy::ProxyEnvironment::from_map`] in tests for a pure
-    /// snapshot without global environment mutation.
-    ///
-    /// Each configured value becomes a scheme-scoped fallback proxy
-    /// (specific before `ALL_PROXY`); `NO_PROXY` bypass is attached to
-    /// every proxy. Invalid values fail closed with a redacted error.
+    /// Configure fallback proxies from an explicit environment snapshot.
+    /// Process proxy variables are not read implicitly.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::error::Error::InvalidProxyUrl`] when a configured
-    /// proxy URL or the `NO_PROXY` value cannot be parsed.
+    /// Returns [`crate::error::Error::InvalidProxyUrl`] for invalid proxy settings.
     #[cfg(feature = "proxy")]
     pub fn proxy_environment(
         mut self,
@@ -883,10 +727,7 @@ impl ClientBuilder {
         Ok(self)
     }
 
-    /// Set `NO_PROXY` bypass rules for the default proxy.
-    ///
-    /// When set, URLs matching any bypass rule are sent directly
-    /// without going through the proxy.
+    /// Set URL patterns that bypass the default proxy.
     #[cfg(feature = "proxy")]
     #[must_use]
     pub fn no_proxy(mut self, no_proxy: crate::proxy::NoProxy) -> Self {
@@ -896,12 +737,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Set a custom TLS configuration for this client.
-    ///
-    /// When set, the client uses the provided [`crate::tls::TlsConfig`] for all
-    /// TLS connections instead of the default native-root-with-WebPKI-fallback
-    /// strategy (or the packaged-WebPKI default when `tls-native-roots` is not
-    /// enabled).
+    /// Set the TLS configuration used for client connections.
     #[cfg(feature = "tls-rustls")]
     #[must_use]
     pub fn tls_config(mut self, config: crate::tls::TlsConfig) -> Self {
@@ -909,8 +745,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Enable or disable insecure TLS verification while retaining other
-    /// TLS configuration already applied to this builder.
+    /// Enable or disable certificate verification, retaining other TLS settings.
     #[cfg(feature = "tls-rustls")]
     #[must_use]
     pub fn danger_accept_invalid_certs(mut self, accept: bool) -> Self {
@@ -920,42 +755,27 @@ impl ClientBuilder {
     }
 
     /// Enable or disable automatic response decompression.
-    ///
-    /// When enabled (the default), the client sends an
-    /// `Accept-Encoding` header and transparently decompresses
-    /// response bodies. Decoded `Content-Encoding` and
-    /// `Content-Length` headers are removed from the response.
-    ///
-    /// Can be overridden per-request via
-    /// [`RequestBuilder::decompress`].
+    /// Decoded responses omit `Content-Encoding` and `Content-Length`.
     #[must_use]
     pub fn automatic_decompression(mut self, enabled: bool) -> Self {
         self.automatic_decompression = Some(enabled);
         self
     }
 
-    /// Set the maximum decoded response body size in bytes.
-    ///
-    /// The limit applies to bytes made available after decoding and also to
-    /// ordinary unencoded/identity response bodies, in both buffered and
-    /// streaming paths. Exceeding it produces [`Error::DecodedBodyTooLarge`]
-    /// without requiring a second caller-side accumulation loop. A wire
-    /// `Content-Length` may be used for an early metadata check, but this
-    /// body limit remains authoritative when the header is absent, incorrect,
-    /// or describes encoded bytes.
+    /// Set the maximum decoded response body size.
+    /// The limit also applies to identity and streaming bodies.
+    /// Exceeding it returns [`Error::DecodedBodyTooLarge`].
     #[must_use]
     pub fn max_decoded_body_size(mut self, max: usize) -> Self {
         self.max_decoded_body_size = Some(max);
         self
     }
 
-    /// Set the maximum decompression ratio (decoded bytes / compressed bytes).
-    /// When set, responses whose expansion ratio exceeds this limit produce
-    /// an error. This guards against zip-bomb style attacks.
+    /// Set the maximum decoded-to-compressed body-size ratio.
     ///
     /// # Panics
     ///
-    /// Panics if `ratio` is not finite or not positive.
+    /// Panics if `ratio` is nonfinite or not positive.
     #[must_use]
     pub fn max_decompression_ratio(mut self, ratio: f64) -> Self {
         assert!(
@@ -966,15 +786,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Set the retry policy for this client.
-    ///
-    /// Only available with the `logical-retry` feature (enabled by the `http1`/`http2`
-    /// compatibility aliases). The lean profile dispatches once under the outer
-    /// total deadline with no retry backoff/jitter/status policy.
-    ///
-    /// When set, failed requests that match the policy (safe methods,
-    /// retryable statuses/errors, replayable bodies) are automatically
-    /// retried with exponential backoff.
+    /// Set the policy for retrying eligible failed requests.
     #[cfg(feature = "logical-retry")]
     #[must_use]
     pub fn retry(mut self, policy: RetryPolicy) -> Self {
@@ -982,29 +794,17 @@ impl ClientBuilder {
         self
     }
 
-    /// Allow or disallow Hyper's implicit retry when a reused idle
-    /// connection is found unusable before a request starts writing.
-    ///
-    /// This is separate from eggfetch's explicit logical retry (the
-    /// `logical-retry` feature and [`RetryPolicy`]). The
-    /// default is `true`, preserving Hyper's existing behavior.
+    /// Control Hyper's retry of unusable reused idle connections.
+    /// This is separate from the explicit [`RetryPolicy`].
     #[must_use]
     pub fn retry_canceled_requests(mut self, enabled: bool) -> Self {
         self.retry_canceled_requests = enabled;
         self
     }
 
-    /// Install a client-scoped caller-owned raw-stream dialer.
-    ///
-    /// Eggfetch continues to own HTTP framing, destination TLS, SNI,
-    /// certificate verification, redirects, retries, and response bodies.
-    /// The dialer is incompatible with built-in proxy, UDS, resolved-target,
-    /// local-address, and socket-option routing; those combinations fail
-    /// closed before network I/O.
-    ///
-    /// Only available with the `advanced-routing` feature (enabled by the
-    /// `native-http1`/`native-http2` compatibility slices). The lean
-    /// standard-route profile omits custom dialing.
+    /// Install a caller-owned raw-stream dialer.
+    /// Eggfetch retains HTTP framing, TLS, redirects, retries, and body handling.
+    /// Incompatible route combinations fail closed before network I/O.
     #[cfg(feature = "advanced-routing")]
     #[must_use]
     pub fn dialer<D>(mut self, dialer: D) -> Self
@@ -1015,26 +815,9 @@ impl ClientBuilder {
         self
     }
 
-    /// Install a caller-owned datagram dialer for experimental HTTP/3 routing.
-    ///
-    /// Every HTTP/3 connection generation, whether it comes from an explicit
-    /// `Http3Only` request or from an Alt-Svc alternative, is established over
-    /// one fixed-target [`DatagramRoute`](crate::DatagramRoute) returned by this
-    /// dialer. TCP requests are unaffected: [`Self::dialer`] still governs
-    /// HTTP/1.1 and HTTP/2.
-    ///
-    /// Configuring a dialer means Eggfetch creates **no** direct QUIC UDP
-    /// socket. A route that fails or refuses can therefore never fall back to
-    /// silently opening one; the request fails with the dialer's typed
-    /// [`DialErrorKind`](crate::DialErrorKind) instead.
-    ///
-    /// Eggfetch still owns the whole QUIC stack. The dialer supplies a datagram
-    /// carrier only: no handshake, no certificate material, and no QUIC frames
-    /// cross this boundary. SNI and certificate validation always use the
-    /// logical origin, even when the route's physical peer is a relay.
-    ///
-    /// Requires `http3` plus `advanced-routing`, which `http3` always enables.
-    /// Lean profiles without `http3` omit this hook entirely.
+    /// Install a caller-owned datagram dialer for HTTP/3 routes.
+    /// It supplies a datagram carrier; Eggfetch retains QUIC and TLS handling.
+    /// Failed routes never fall back to opening a direct UDP socket.
     #[cfg(feature = "http3")]
     #[must_use]
     pub fn datagram_dialer<D>(mut self, dialer: D) -> Self
@@ -1045,36 +828,24 @@ impl ClientBuilder {
         self
     }
 
-    /// Install a shared caller-scoped live physical-connection policy.
-    ///
-    /// This controls established Hyper connections, including idle pooled
-    /// connections. It does not change the logical request limits in
-    /// [`PoolConfig`]. A `max_live` value of zero fails
-    /// requests closed because no useful client can be created from it.
+    /// Set shared limits for live Hyper connections, including idle ones.
+    /// This is separate from logical request limits in [`PoolConfig`].
     #[must_use]
     pub fn physical_connection_policy(mut self, policy: PhysicalConnectionPolicy) -> Self {
         self.physical_connection_policy = policy;
         self
     }
 
-    /// Install established-transport read/write inactivity guardrails.
-    ///
-    /// These timers are distinct from [`Timeout`]'s request
-    /// body and response-stream semantics and are disabled by default.
+    /// Set established-transport read/write inactivity timeouts.
+    /// These are separate from request [`Timeout`] settings.
     #[must_use]
     pub fn transport_io_timeout(mut self, timeout: TransportIoTimeout) -> Self {
         self.transport_io_timeout = timeout;
         self
     }
 
-    /// Set the HTTP version policy for this client.
-    ///
-    /// Controls which HTTP protocol versions the client may negotiate.
-    /// The default is [`HttpVersionPolicy::Auto`], which allows HTTP/2
-    /// negotiation via ALPN when the `http2` feature is enabled.
-    ///
-    /// When the `http2` feature is not compiled in, `Http2Only` and `Auto`
-    /// are silently downgraded to `Http1Only`.
+    /// Set which HTTP protocol versions the client may negotiate.
+    /// Without HTTP/2 support, HTTP/2 policies use HTTP/1 only.
     #[must_use]
     pub fn http_version_policy(mut self, policy: HttpVersionPolicy) -> Self {
         self.http_version_policy = policy;
@@ -1083,23 +854,14 @@ impl ClientBuilder {
 
     /// Allow learned HTTPS Alt-Svc HTTP/3 discovery independently of TCP ALPN.
     ///
-    /// Disabled by default. With `Http1Only` this enables H1 plus learned H3
-    /// without H2. With `Auto` it supplements the existing discovery flag.
-    /// Strict H2/H3 policies are unchanged; builds without HTTP/3 ignore it.
+    /// Disabled by default; strict H2/H3 policies are unchanged.
     #[must_use]
     pub fn http3_discovery(mut self, enabled: bool) -> Self {
         self.http3_discovery = enabled;
         self
     }
 
-    /// Set a local address to bind outbound sockets to before connecting.
-    ///
-    /// When set, all direct (non-proxy, non-UDS) connections will bind
-    /// to the specified local address before connecting to the remote.
-    /// This uses a custom connector path instead of the standard
-    /// hyper-rustls connector.
-    ///
-    /// Only available with `advanced-routing`; omitted by the lean profile.
+    /// Bind direct outbound sockets to a local address before connecting.
     #[cfg(feature = "advanced-routing")]
     #[must_use]
     pub fn local_address(mut self, addr: std::net::SocketAddr) -> Self {
@@ -1113,14 +875,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Set socket options to apply to outbound TCP connections.
-    ///
-    /// Options are applied to the socket before the connect operation.
-    /// Recognized options are applied via `tokio::net::TcpSocket` setters;
-    /// unrecognized options produce a connection error (never silently
-    /// ignored, per the plan's Track 2.4 requirement).
-    ///
-    /// Only available with `advanced-routing`; omitted by the lean profile.
+    /// Set TCP socket options, applied before connecting.
+    /// Unrecognized options produce a connection error.
     #[cfg(feature = "advanced-routing")]
     #[must_use]
     pub fn socket_options(
@@ -1137,16 +893,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Set a Unix domain socket path for all connections.
-    ///
-    /// When set, all requests are routed through the specified UDS path
-    /// instead of making TCP connections. The URL in the request still
-    /// provides HTTP scheme/authority/path semantics.
-    ///
-    /// Only supported on Unix platforms. On non-Unix platforms, this
-    /// option is accepted but will produce an error at request time.
-    ///
-    /// Only available with `advanced-routing`; omitted by the lean profile.
+    /// Route requests through a Unix domain socket path.
+    /// The URI retains HTTP semantics; non-Unix builds return an error.
     #[cfg(feature = "advanced-routing")]
     #[must_use]
     pub fn uds_path(mut self, path: String) -> Self {
@@ -1154,7 +902,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Build the client.
+    /// Build a client from the configured settings.
     ///
     /// Native system roots are preferred. If the platform root store is
     /// unavailable, the client falls back to the packaged Mozilla root set
@@ -1162,50 +910,25 @@ impl ClientBuilder {
     #[must_use]
     #[allow(
         clippy::too_many_lines,
-        reason = "the builder resolves the root store, the HTTP version policy and the pool limits in one pass, and splitting it would scatter the cfg-gated branches across helpers"
+        reason = "client assembly initializes every feature-gated transport client and cache in one place; splitting the remaining cfg-gated blocks would scatter initialization order"
     )]
-    pub fn build(self) -> Client {
+    pub fn build(mut self) -> Client {
         #[cfg(any(
             feature = "transport-http1",
             feature = "transport-http2",
             feature = "advanced-routing"
         ))]
-        use crate::http_version::HttpVersionPolicyEnabler;
-        #[cfg(any(
-            feature = "transport-http1",
-            feature = "transport-http2",
-            feature = "advanced-routing"
-        ))]
-        let enabler = HttpVersionPolicyEnabler::from_policy(self.http_version_policy);
+        let enabler =
+            crate::http_version::HttpVersionPolicyEnabler::from_policy(self.http_version_policy);
         let transport_metrics = Arc::new(crate::transport::metrics::TransportMetrics::new());
-
-        let mut pool_config = self.pool_config;
-        if let Some(limits) = self.limits {
-            let limits_config: PoolConfig = limits.into();
-            if limits_config.max_connections.is_some() {
-                pool_config.max_connections = limits_config.max_connections;
-            }
-            if limits_config.max_connections_per_host.is_some() {
-                pool_config.max_connections_per_host = limits_config.max_connections_per_host;
-            }
-            if limits_config.max_in_flight_requests.is_some() {
-                pool_config.max_in_flight_requests = limits_config.max_in_flight_requests;
-            }
-            if limits_config.max_in_flight_requests_per_origin.is_some() {
-                pool_config.max_in_flight_requests_per_origin =
-                    limits_config.max_in_flight_requests_per_origin;
-            }
-            if limits_config.max_idle_connections.is_some() {
-                pool_config.max_idle_connections = limits_config.max_idle_connections;
-            }
-            if limits_config.max_idle_connections_per_host.is_some() {
-                pool_config.max_idle_connections_per_host =
-                    limits_config.max_idle_connections_per_host;
-            }
-            if limits_config.idle_timeout.is_some() {
-                pool_config.idle_timeout = limits_config.idle_timeout;
-            }
-        }
+        let pool_config =
+            resolve_pool_config(std::mem::take(&mut self.pool_config), self.limits.take());
+        #[cfg(any(
+            feature = "transport-http1",
+            feature = "transport-http2",
+            feature = "advanced-routing"
+        ))]
+        let connect_timeout = self.timeout.as_ref().and_then(|timeout| timeout.connect);
         #[cfg(any(
             feature = "transport-http1",
             feature = "transport-http2",
@@ -1216,10 +939,6 @@ impl ClientBuilder {
             self.transport_io_timeout,
             transport_metrics.clone(),
         ));
-        // Shared builder policy for the persistent per-client Hyper
-        // singletons below (standard, direct, UDS, custom dialer). The cached
-        // and isolated route clients resolve the same policy at use time from
-        // the live pool, so the two families never diverge.
         #[cfg(any(
             feature = "transport-http1",
             feature = "transport-http2",
@@ -1232,246 +951,81 @@ impl ClientBuilder {
             enabler,
         );
 
-        #[cfg(feature = "cookies")]
-        let cookie_jar = self.cookie_jar.unwrap_or_default();
-
         let automatic_decompression = self.automatic_decompression.unwrap_or(true);
-        #[cfg(feature = "tls-rustls")]
-        let tls_config_result = self
-            .tls_config
-            .clone()
-            .unwrap_or_default()
-            .build_rustls_config();
-        #[cfg(feature = "tls-rustls")]
-        let tls_config_error = tls_config_result
-            .as_ref()
-            .err()
-            .map(|error| format!("failed to build TLS config: {error}"));
-        // `Http3Only` is strict direct-QUIC and needs no Hyper client.
-        // `Auto { allow_http3: true }` needs both: H1/H2 for discovery and
-        // safe fallback plus QUIC for discovered routes. All other policies
-        // need Hyper only.
-        #[cfg(feature = "tls-rustls")]
-        let hyper_client = if matches!(
-            self.http_version_policy,
-            crate::HttpVersionPolicy::Http3Only
-        ) || tls_config_error.is_some()
-        {
-            None
-        } else if let Ok(rc) = tls_config_result {
-            let https = build_standard_connector(rc, enabler);
-            let connect_timeout = self.timeout.as_ref().and_then(|t| t.connect);
-            Some(build_hyper_client(
-                https,
-                &persistent_policy,
-                connect_timeout,
-                &lifecycle,
-            ))
-        } else {
-            None
-        };
 
+        #[cfg(feature = "tls-rustls")]
+        let (hyper_client, tls_config_error) = build_tls_hyper_client(
+            self.tls_config.as_ref(),
+            self.http_version_policy,
+            enabler,
+            connect_timeout,
+            persistent_policy,
+            &lifecycle,
+        );
         #[cfg(all(
             not(feature = "tls-rustls"),
             any(feature = "transport-http1", feature = "transport-http2")
         ))]
-        let hyper_client = if matches!(
+        let hyper_client = build_cleartext_hyper_client(
             self.http_version_policy,
-            crate::HttpVersionPolicy::Http3Only
-        ) {
-            None
-        } else {
-            let connector = build_standard_connector(enabler);
-            let connect_timeout = self.timeout.as_ref().and_then(|t| t.connect);
-            Some(build_hyper_client(
-                connector,
-                &persistent_policy,
-                connect_timeout,
-                &lifecycle,
-            ))
-        };
-        #[cfg(feature = "http3")]
-        let h3_discovery_enabled = matches!(
-            self.http_version_policy,
-            HttpVersionPolicy::Auto { allow_http3: true }
-        ) || (self.http3_discovery
-            && matches!(
-                self.http_version_policy,
-                HttpVersionPolicy::Http1Only | HttpVersionPolicy::Auto { .. }
-            ));
-        #[cfg(not(feature = "http3"))]
-        let _ = self.http3_discovery;
-        #[cfg(feature = "http3")]
-        let h3_connector = if enabler.use_http3() || h3_discovery_enabled {
-            Some(crate::transport::http3::H3Connector::with_datagram_route(
-                self.tls_config.clone(),
-                &pool_config,
-                Some(transport_metrics.clone()),
-                self.datagram_dialer.clone(),
-            ))
-        } else {
-            None
-        };
+            enabler,
+            connect_timeout,
+            persistent_policy,
+            &lifecycle,
+        );
 
-        // Build the direct connector client for advanced socket options / local
-        // address binding. This uses a custom connector path instead of the
-        // standard hyper-rustls connector.
+        #[cfg(feature = "http3")]
+        let h3_connector = build_h3_connector(
+            self.tls_config.clone(),
+            &pool_config,
+            Some(transport_metrics.clone()),
+            self.datagram_dialer.clone(),
+            enabler,
+            self.h3_discovery_enabled(),
+        );
+
         #[cfg(feature = "advanced-routing")]
         let stored_direct_config = self.direct_connector_config.clone();
         #[cfg(feature = "advanced-routing")]
-        let direct_client = if let Some(dc_config) = self.direct_connector_config {
-            let connect_timeout = self.timeout.as_ref().and_then(|t| t.connect);
-
-            // Build a TLS connector for HTTPS through the direct path.
+        let direct_client = build_direct_route_client(
+            self.direct_connector_config.take(),
             #[cfg(feature = "tls-rustls")]
-            let tls_connector = match self
-                .tls_config
-                .clone()
-                .unwrap_or_default()
-                .build_rustls_config()
-            {
-                Ok(rc) => Some(tokio_rustls::TlsConnector::from(Arc::new(
-                    configure_tls_alpn(
-                        rc,
-                        crate::http_version::HttpVersionPolicyEnabler::from_policy(
-                            self.http_version_policy,
-                        ),
-                    ),
-                ))),
-                Err(_) => None,
-            };
-            #[cfg(not(feature = "tls-rustls"))]
-            let tls_connector = None;
+            self.tls_config.as_ref(),
+            enabler,
+            &transport_metrics,
+            persistent_policy,
+            connect_timeout,
+            &lifecycle,
+        );
 
-            let direct_connector =
-                crate::transport::direct_connector::DirectConnector::with_metrics(
-                    dc_config,
-                    tls_connector,
-                    transport_metrics.clone(),
-                );
-            Some(build_hyper_client(
-                direct_connector,
-                &persistent_policy,
-                connect_timeout,
-                &lifecycle,
-            ))
-        } else {
-            None
-        };
-
-        // The UDS path is accepted on all platforms (see `uds_path`) but
-        // only consumed on Unix; without this the field is never read on
-        // non-Unix targets.
+        // Keep the configured path read on non-Unix targets.
         #[cfg(all(not(unix), feature = "advanced-routing"))]
         let _ = &self.uds_path;
 
         #[cfg(all(unix, feature = "advanced-routing"))]
-        let uds_client = self.uds_path.clone().map(|path| {
+        let uds_client = build_uds_route_client(
+            self.uds_path.clone(),
             #[cfg(feature = "tls-rustls")]
-            let tls_connector = self
-                .tls_config
-                .clone()
-                .unwrap_or_default()
-                .build_rustls_config()
-                .ok()
-                .map(|rc| {
-                    tokio_rustls::TlsConnector::from(Arc::new(configure_tls_alpn(
-                        rc,
-                        crate::http_version::HttpVersionPolicyEnabler::from_policy(
-                            self.http_version_policy,
-                        ),
-                    )))
-                });
-            #[cfg(not(feature = "tls-rustls"))]
-            let tls_connector = None;
-            let connector = crate::transport::uds::UdsConnector::with_metrics(
-                path,
-                tls_connector,
-                transport_metrics.clone(),
-            );
-            let connect_timeout = self.timeout.as_ref().and_then(|timeout| timeout.connect);
-            build_hyper_client(connector, &persistent_policy, connect_timeout, &lifecycle)
-        });
+            self.tls_config.as_ref(),
+            enabler,
+            &transport_metrics,
+            persistent_policy,
+            connect_timeout,
+            &lifecycle,
+        );
 
         #[cfg(feature = "advanced-routing")]
-        let custom_client = if let Some(dialer) = self.dialer.clone() {
+        let custom_client = build_custom_route_client(
+            self.dialer.clone(),
             #[cfg(feature = "tls-rustls")]
-            let custom_config = match self
-                .tls_config
-                .clone()
-                .unwrap_or_default()
-                .build_rustls_config()
-            {
-                Ok(config) => Some(config),
-                Err(e) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!("eggfetch: custom-route TLS config failed: {e}");
-                    #[cfg(not(feature = "tracing"))]
-                    let _ = &e;
-                    None
-                }
-            };
-            #[cfg(not(feature = "tls-rustls"))]
-            let custom_config = Some(());
+            self.tls_config.as_ref(),
+            enabler,
+            persistent_policy,
+            connect_timeout,
+            &lifecycle,
+        );
 
-            custom_config.and_then(|custom_config| {
-                let connector = match build_custom_connector(custom_config, dialer, enabler, None) {
-                    Ok(connector) => connector,
-                    Err(e) => {
-                        // Surface the root cause: returning `None` here falls
-                        // back to the standard route with no diagnostic.
-                        #[cfg(feature = "tracing")]
-                        tracing::warn!("eggfetch: custom connector build failed: {e}");
-                        #[cfg(not(feature = "tracing"))]
-                        let _ = &e;
-                        return None;
-                    }
-                };
-                let connect_timeout = self.timeout.as_ref().and_then(|timeout| timeout.connect);
-                Some(build_hyper_client(
-                    connector,
-                    &persistent_policy,
-                    connect_timeout,
-                    &lifecycle,
-                ))
-            })
-        } else {
-            None
-        };
-        let config = ClientConfig {
-            default_headers: self.default_headers,
-            user_agent: self.user_agent,
-            timeout: self.timeout,
-            #[cfg(feature = "redirects")]
-            redirect: self.redirect,
-            auth: self.auth,
-            #[cfg(feature = "cookies")]
-            cookie_jar,
-            automatic_decompression,
-            max_decoded_body_size: self.max_decoded_body_size,
-            max_decompression_ratio: self.max_decompression_ratio,
-            #[cfg(feature = "proxy")]
-            proxy: self.proxy,
-            #[cfg(feature = "proxy")]
-            environment_proxies: self.environment_proxies,
-            #[cfg(feature = "tls-rustls")]
-            tls_config: self.tls_config,
-            #[cfg(feature = "logical-retry")]
-            retry: self.retry,
-            retry_canceled_requests: self.retry_canceled_requests,
-            #[cfg(feature = "advanced-routing")]
-            dialer: self.dialer,
-            #[cfg(feature = "advanced-routing")]
-            uds_configured: self.uds_path.is_some(),
-            http_version_policy: self.http_version_policy,
-            #[cfg(feature = "http3")]
-            h3_discovery_enabled: if h3_discovery_enabled {
-                config::H3Discovery::Enabled
-            } else {
-                config::H3Discovery::Disabled
-            },
-        };
-
+        let config = self.into_config(automatic_decompression);
         let pool = Pool::new(pool_config);
 
         Client {
@@ -1524,18 +1078,248 @@ impl ClientBuilder {
             }),
         }
     }
+
+    #[cfg(feature = "http3")]
+    fn h3_discovery_enabled(&self) -> bool {
+        matches!(
+            self.http_version_policy,
+            HttpVersionPolicy::Auto { allow_http3: true }
+        ) || (self.http3_discovery
+            && matches!(
+                self.http_version_policy,
+                HttpVersionPolicy::Http1Only | HttpVersionPolicy::Auto { .. }
+            ))
+    }
+
+    fn into_config(self, automatic_decompression: bool) -> ClientConfig {
+        #[cfg(feature = "http3")]
+        let h3_discovery_enabled = self.h3_discovery_enabled();
+        #[cfg(not(feature = "http3"))]
+        let _ = self.http3_discovery;
+        ClientConfig {
+            default_headers: self.default_headers,
+            user_agent: self.user_agent,
+            timeout: self.timeout,
+            #[cfg(feature = "redirects")]
+            redirect: self.redirect,
+            auth: self.auth,
+            #[cfg(feature = "cookies")]
+            cookie_jar: self.cookie_jar.unwrap_or_default(),
+            automatic_decompression,
+            max_decoded_body_size: self.max_decoded_body_size,
+            max_decompression_ratio: self.max_decompression_ratio,
+            #[cfg(feature = "proxy")]
+            proxy: self.proxy,
+            #[cfg(feature = "proxy")]
+            environment_proxies: self.environment_proxies,
+            #[cfg(feature = "tls-rustls")]
+            tls_config: self.tls_config,
+            #[cfg(feature = "logical-retry")]
+            retry: self.retry,
+            retry_canceled_requests: self.retry_canceled_requests,
+            #[cfg(feature = "advanced-routing")]
+            dialer: self.dialer,
+            #[cfg(feature = "advanced-routing")]
+            uds_configured: self.uds_path.is_some(),
+            http_version_policy: self.http_version_policy,
+            #[cfg(feature = "http3")]
+            h3_discovery_enabled: if h3_discovery_enabled {
+                config::H3Discovery::Enabled
+            } else {
+                config::H3Discovery::Disabled
+            },
+        }
+    }
+}
+
+#[cfg(feature = "tls-rustls")]
+fn build_tls_hyper_client(
+    tls_config: Option<&crate::tls::TlsConfig>,
+    http_version_policy: HttpVersionPolicy,
+    enabler: crate::http_version::HttpVersionPolicyEnabler,
+    connect_timeout: Option<Duration>,
+    persistent_policy: HyperClientPolicy,
+    lifecycle: &Arc<LifecycleConfig>,
+) -> (Option<crate::transport::TimeoutHyperClient>, Option<String>) {
+    let tls_config_result = crate::tls::rustls_config_for(tls_config);
+    let tls_config_error = tls_config_result
+        .as_ref()
+        .err()
+        .map(|error| format!("failed to build TLS config: {error}"));
+    // HTTP/3-only needs no Hyper client; automatic H3 needs both routes.
+    let hyper_client = if matches!(http_version_policy, crate::HttpVersionPolicy::Http3Only)
+        || tls_config_error.is_some()
+    {
+        None
+    } else if let Ok(rc) = tls_config_result {
+        let https = build_standard_connector(rc, enabler);
+        Some(persistent_policy.build(https, connect_timeout, lifecycle))
+    } else {
+        None
+    };
+    (hyper_client, tls_config_error)
+}
+
+#[cfg(all(
+    not(feature = "tls-rustls"),
+    any(feature = "transport-http1", feature = "transport-http2")
+))]
+fn build_cleartext_hyper_client(
+    http_version_policy: HttpVersionPolicy,
+    enabler: crate::http_version::HttpVersionPolicyEnabler,
+    connect_timeout: Option<Duration>,
+    persistent_policy: HyperClientPolicy,
+    lifecycle: &Arc<LifecycleConfig>,
+) -> Option<crate::transport::TimeoutHyperClient> {
+    if matches!(http_version_policy, crate::HttpVersionPolicy::Http3Only) {
+        return None;
+    }
+    let connector = build_standard_connector(enabler);
+    Some(persistent_policy.build(connector, connect_timeout, lifecycle))
+}
+
+#[cfg(feature = "http3")]
+fn build_h3_connector(
+    tls_config: Option<crate::tls::TlsConfig>,
+    pool_config: &PoolConfig,
+    metrics: Option<Arc<crate::transport::metrics::TransportMetrics>>,
+    datagram_dialer: Option<Arc<dyn crate::transport::datagram::DatagramDialer>>,
+    enabler: crate::http_version::HttpVersionPolicyEnabler,
+    discovery_enabled: bool,
+) -> Option<crate::transport::http3::H3Connector> {
+    if !enabler.use_http3() && !discovery_enabled {
+        return None;
+    }
+    Some(crate::transport::http3::H3Connector::with_datagram_route(
+        tls_config,
+        pool_config,
+        metrics,
+        datagram_dialer,
+    ))
+}
+
+#[cfg(feature = "advanced-routing")]
+fn build_direct_route_client(
+    direct_connector_config: Option<crate::transport::direct_connector::DirectConnectorConfig>,
+    #[cfg(feature = "tls-rustls")] tls_config: Option<&crate::tls::TlsConfig>,
+    enabler: crate::http_version::HttpVersionPolicyEnabler,
+    transport_metrics: &Arc<crate::transport::metrics::TransportMetrics>,
+    persistent_policy: HyperClientPolicy,
+    connect_timeout: Option<Duration>,
+    lifecycle: &Arc<LifecycleConfig>,
+) -> Option<crate::transport::TimeoutDirectClient> {
+    let dc_config = direct_connector_config?;
+    #[cfg(feature = "tls-rustls")]
+    let tls_connector =
+        crate::tls::rustls_config_with_alpn(tls_config, enabler, "failed to build TLS config")
+            .ok()
+            .map(|config| tokio_rustls::TlsConnector::from(Arc::new(config)));
+    #[cfg(not(feature = "tls-rustls"))]
+    let tls_connector = None;
+
+    let connector = crate::transport::direct_connector::DirectConnector::with_metrics(
+        dc_config,
+        tls_connector,
+        transport_metrics.clone(),
+    );
+    Some(persistent_policy.build(connector, connect_timeout, lifecycle))
+}
+
+#[cfg(all(unix, feature = "advanced-routing"))]
+fn build_uds_route_client(
+    uds_path: Option<String>,
+    #[cfg(feature = "tls-rustls")] tls_config: Option<&crate::tls::TlsConfig>,
+    enabler: crate::http_version::HttpVersionPolicyEnabler,
+    transport_metrics: &Arc<crate::transport::metrics::TransportMetrics>,
+    persistent_policy: HyperClientPolicy,
+    connect_timeout: Option<Duration>,
+    lifecycle: &Arc<LifecycleConfig>,
+) -> Option<crate::transport::TimeoutUdsClient> {
+    let path = uds_path?;
+    #[cfg(feature = "tls-rustls")]
+    let tls_connector =
+        crate::tls::rustls_config_with_alpn(tls_config, enabler, "failed to build TLS config")
+            .ok()
+            .map(|config| tokio_rustls::TlsConnector::from(Arc::new(config)));
+    #[cfg(not(feature = "tls-rustls"))]
+    let tls_connector = None;
+    let connector = crate::transport::uds::UdsConnector::with_metrics(
+        path,
+        tls_connector,
+        transport_metrics.clone(),
+    );
+    Some(persistent_policy.build(connector, connect_timeout, lifecycle))
+}
+
+#[cfg(feature = "advanced-routing")]
+fn build_custom_route_client(
+    dialer: Option<Arc<dyn Dialer>>,
+    #[cfg(feature = "tls-rustls")] tls_config: Option<&crate::tls::TlsConfig>,
+    enabler: crate::http_version::HttpVersionPolicyEnabler,
+    persistent_policy: HyperClientPolicy,
+    connect_timeout: Option<Duration>,
+    lifecycle: &Arc<LifecycleConfig>,
+) -> Option<crate::transport::TimeoutCustomClient> {
+    let dialer = dialer?;
+    #[cfg(feature = "tls-rustls")]
+    let custom_config = match crate::tls::rustls_config_for(tls_config) {
+        Ok(config) => Some(config),
+        Err(e) => {
+            #[cfg(feature = "tracing")]
+            tracing::warn!("eggfetch: custom-route TLS config failed: {e}");
+            #[cfg(not(feature = "tracing"))]
+            let _ = &e;
+            None
+        }
+    };
+    #[cfg(not(feature = "tls-rustls"))]
+    let custom_config = Some(());
+
+    custom_config.and_then(|custom_config| {
+        let connector = match build_custom_connector(custom_config, dialer, enabler, None) {
+            Ok(connector) => connector,
+            Err(e) => {
+                #[cfg(feature = "tracing")]
+                tracing::warn!("eggfetch: custom connector build failed: {e}");
+                #[cfg(not(feature = "tracing"))]
+                let _ = &e;
+                return None;
+            }
+        };
+        Some(persistent_policy.build(connector, connect_timeout, lifecycle))
+    })
+}
+
+fn resolve_pool_config(mut pool_config: PoolConfig, limits: Option<Limits>) -> PoolConfig {
+    if let Some(limits) = limits {
+        let limits: PoolConfig = limits.into();
+        pool_config.max_connections = limits.max_connections.or(pool_config.max_connections);
+        pool_config.max_connections_per_host = limits
+            .max_connections_per_host
+            .or(pool_config.max_connections_per_host);
+        pool_config.max_in_flight_requests = limits
+            .max_in_flight_requests
+            .or(pool_config.max_in_flight_requests);
+        pool_config.max_in_flight_requests_per_origin = limits
+            .max_in_flight_requests_per_origin
+            .or(pool_config.max_in_flight_requests_per_origin);
+        pool_config.max_idle_connections = limits
+            .max_idle_connections
+            .or(pool_config.max_idle_connections);
+        pool_config.max_idle_connections_per_host = limits
+            .max_idle_connections_per_host
+            .or(pool_config.max_idle_connections_per_host);
+        pool_config.idle_timeout = limits.idle_timeout.or(pool_config.idle_timeout);
+    }
+    pool_config
 }
 
 #[cfg(feature = "high-level-url")]
 fn parse_url(url_str: &str) -> Result<url::Url> {
-    // Deliberately do not echo url_str into the error: parsing has
-    // failed, so redact_url_string would fall back to the raw input
-    // (potentially containing credentials). url::ParseError renders
-    // only a static description and never embeds the input.
+    // Avoid echoing raw URL input, which may contain credentials.
     let url = url::Url::parse(url_str).map_err(|e| Error::InvalidUrl(e.to_string()))?;
     if !url.username().is_empty() || url.password().is_some() {
-        // URL userinfo is both easy to leak through diagnostics and
-        // surprising for an HTTP client with explicit auth APIs.
+        // Reject URL credentials to keep auth explicit and avoid leaks.
         return Err(Error::InvalidUrl(
             "URL userinfo is not supported; configure authentication explicitly".into(),
         ));
@@ -1677,8 +1461,7 @@ mod tests {
 
     #[test]
     fn client_builder_merge_timeout_preserves_other_phases() {
-        // Phase-specific setters must merge into any existing timeout
-        // configuration instead of replacing it wholesale.
+        // Phase-specific setters must preserve omitted timeout values.
         let client = Client::builder()
             .timeout(Timeout::from_secs(30))
             .merge_timeout(
@@ -1741,8 +1524,6 @@ mod tests {
     #[test]
     #[cfg(feature = "tls-rustls")]
     fn tls_root_store_paths_construct() {
-        // Native roots are environment-dependent; the production connector
-        // always receives the same policy-built config as direct connectors.
         let enabler =
             crate::http_version::HttpVersionPolicyEnabler::from_policy(HttpVersionPolicy::Auto {
                 allow_http3: false,
@@ -2079,8 +1860,6 @@ mod tests {
     fn resolved_route_key_matrix() {
         use crate::transport_hints::ResolvedTarget;
 
-        // Keys intentionally lack `Debug`/`Display` (connection identity
-        // only, never request state), so compare with `==`/`!=`.
         let origin = url::Url::parse("http://origin.example/").unwrap();
         let target: ResolvedTarget =
             ResolvedTarget::new(["127.0.0.1:80".parse::<SocketAddr>().unwrap()]).unwrap();
@@ -2091,7 +1870,6 @@ mod tests {
             "same origin + same ordered addresses + same SNI must reuse"
         );
 
-        // Path/query/fragment never participate: same logical origin.
         let with_path = url::Url::parse("http://origin.example/a?b=1#f").unwrap();
         let other_path = url::Url::parse("http://origin.example/other").unwrap();
         assert!(
@@ -2099,7 +1877,6 @@ mod tests {
                 == ResolvedRouteKey::new(&other_path, &target, None),
             "path/query/fragment must not fragment resolved identity"
         );
-        // Explicit default port normalizes to the same origin.
         let explicit_default = url::Url::parse("http://origin.example:80/").unwrap();
         assert!(
             ResolvedRouteKey::new(&origin, &target, None)
@@ -2107,7 +1884,6 @@ mod tests {
             "explicit default port must reuse"
         );
 
-        // HTTP vs HTTPS: logical/TLS origin differs.
         let https = url::Url::parse("https://origin.example/").unwrap();
         let https_target: ResolvedTarget =
             ResolvedTarget::new(["127.0.0.1:443".parse::<SocketAddr>().unwrap()]).unwrap();
@@ -2116,14 +1892,12 @@ mod tests {
             "scheme change must fragment resolved identity"
         );
 
-        // Host differs: logical Host/TLS identity differs.
         let other_host = url::Url::parse("http://other.example/").unwrap();
         assert!(
             base != ResolvedRouteKey::new(&other_host, &target, None),
             "host change must fragment resolved identity"
         );
 
-        // Effective port differs: origin/socket identity differs.
         let other_port = url::Url::parse("http://origin.example:8080/").unwrap();
         let other_port_target: ResolvedTarget =
             ResolvedTarget::new(["127.0.0.1:8080".parse::<SocketAddr>().unwrap()]).unwrap();
@@ -2132,7 +1906,6 @@ mod tests {
             "effective port change must fragment resolved identity"
         );
 
-        // One address differs: physical route differs.
         let other_addr: ResolvedTarget =
             ResolvedTarget::new(["127.0.0.2:80".parse::<SocketAddr>().unwrap()]).unwrap();
         assert!(
@@ -2140,7 +1913,6 @@ mod tests {
             "address change must fragment resolved identity"
         );
 
-        // Same addresses, different order: attempt/failover order differs.
         let ordered: ResolvedTarget = ResolvedTarget::new([
             "127.0.0.1:80".parse::<SocketAddr>().unwrap(),
             "127.0.0.2:80".parse::<SocketAddr>().unwrap(),
@@ -2157,13 +1929,11 @@ mod tests {
             "address reorder must fragment resolved identity"
         );
 
-        // SNI None vs override: TLS identity differs.
         assert!(
             base != ResolvedRouteKey::new(&origin, &target, Some("sni.example")),
             "adding an SNI override must fragment resolved identity"
         );
 
-        // SNI override A vs B: TLS identity differs.
         assert!(
             ResolvedRouteKey::new(&origin, &target, Some("a.example"))
                 != ResolvedRouteKey::new(&origin, &target, Some("b.example")),
@@ -2187,14 +1957,11 @@ mod tests {
         let target = ResolvedTarget::new(["127.0.0.1:80".parse::<SocketAddr>().unwrap()]).unwrap();
         let base = ResolvedRouteKey::from_origin(&origin, &target, None);
         let same = ResolvedRouteKey::from_origin(&origin, &target, None);
-        // Keys intentionally lack `Debug`/`Display`; compare with `==`/`!=`.
         assert!(
             base == same,
             "same native origin + addresses + SNI must reuse"
         );
 
-        // Explicit default port shares identity; scheme/host/port changes
-        // fragment; address order and SNI fragment.
         let explicit: http::Uri = "http://origin.example:80/a?b=1".parse().expect("valid URI");
         let explicit_origin = HttpOrigin::from_uri(&explicit).expect("origin parses");
         assert!(

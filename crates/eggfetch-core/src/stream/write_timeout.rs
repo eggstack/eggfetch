@@ -15,12 +15,7 @@ use crate::error::{Error, Result};
 use crate::timeout::TimeoutPhase;
 
 pin_project! {
-    /// A stream wrapper that enforces a per-chunk write timeout.
-    ///
-    /// If the caller does not produce the next chunk within `duration`,
-    /// the stream yields `Err(Error::Timeout { phase: Write, .. })` and
-    /// then terminates. This guards against stalled upload producers;
-    /// it does not directly observe OS-level socket write stalls.
+    /// Stream wrapper enforcing per-chunk request-body production timeouts.
     #[must_use = "streams do nothing unless polled"]
     pub struct WriteTimeoutStream<S> {
         #[pin]
@@ -58,10 +53,7 @@ where
             return Poll::Ready(None);
         }
 
-        // Start the per-chunk timer when the body is first polled. The
-        // wrapper is installed before connection establishment, so an
-        // eager timer would charge connect/TLS/proxy setup time against
-        // the first chunk's write budget.
+        // Start on first body poll to exclude connection setup from the budget.
         if !*me.started {
             *me.started = true;
             *me.deadline = Some(Box::pin(tokio::time::sleep(*me.duration)));
@@ -70,7 +62,7 @@ where
         match me.inner.poll_next(cx) {
             Poll::Ready(Some(Ok(bytes))) => {
                 if let Some(deadline) = me.deadline.as_mut() {
-                    // Saturate absurd durations instead of panicking on overflow.
+                    // Saturate durations that overflow the deadline calculation.
                     let next = crate::timeout::saturating_tokio_now_plus(*me.duration);
                     deadline.as_mut().reset(next);
                 }
@@ -87,7 +79,6 @@ where
             Poll::Pending => {}
         }
 
-        // Inner stream is pending. Check the deadline.
         match me.deadline.as_mut() {
             Some(deadline) => match deadline.as_mut().poll(cx) {
                 Poll::Ready(()) => {
@@ -153,8 +144,7 @@ mod tests {
     async fn timer_starts_on_first_poll_not_construction() {
         let inner = stream::pending::<Result<Bytes>>();
         let mut s = Box::pin(WriteTimeoutStream::new(inner, Duration::from_millis(80)));
-        // Simulate connect/TLS/proxy setup outlasting the write budget
-        // before the body is ever polled.
+
         tokio::time::sleep(Duration::from_millis(160)).await;
         let first_poll = std::time::Instant::now();
         let err = s.next().await.unwrap().unwrap_err();
@@ -165,8 +155,6 @@ mod tests {
             } => {}
             other => panic!("expected write timeout, got {other:?}"),
         }
-        // The full budget must be available from the first poll; an
-        // eagerly-started timer would already have expired above.
         assert!(
             first_poll.elapsed() >= Duration::from_millis(60),
             "write timer must start on first poll, not construction"

@@ -138,11 +138,9 @@ class Response:
         history: list | None = None,
         default_encoding: str | typing.Callable[[bytes], str] = "utf-8",
     ) -> None:
-        # NOTE: ``extensions`` here are *response* extensions (http_version,
-        # reason_phrase, etc.).  Request extensions live on
-        # ``request.extensions`` and must NOT be merged into response
-        # extensions (Track 5.3).
-        # Validate mutual exclusion of content sources
+        # Response extensions only (http_version, reason_phrase, etc.);
+        # request extensions live on ``request.extensions`` and must not be
+        # merged here. Validate mutual exclusion of content sources.
         body_sources = [
             name
             for name, val in [
@@ -216,7 +214,6 @@ class Response:
         if stream is None and "content-length" not in self._headers:
             self._headers["content-length"] = str(len(self._content or b""))
 
-        # ── Protocol metadata from extensions ───────────────────────
         ext_http_version = self._extensions.get("http_version")
         if ext_http_version is not None:
             if isinstance(ext_http_version, bytes):
@@ -235,7 +232,7 @@ class Response:
         else:
             self._reason_phrase = self._REASON_PHRASES.get(status_code, "")
 
-        # URL derives from request (Track 3.2)
+        # URL derives from request
         if request is not None and hasattr(request, "url"):
             self._url = request.url
         else:

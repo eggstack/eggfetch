@@ -1,4 +1,4 @@
-"""Tests for the eggfetch Python authentication subsystem (Milestone P)."""
+"""Tests for the eggfetch Python authentication subsystem."""
 
 import http.server
 import json
@@ -13,9 +13,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Local test server that echoes auth headers
-# ---------------------------------------------------------------------------
 
 
 class _AuthHandler(http.server.BaseHTTPRequestHandler):
@@ -121,9 +118,6 @@ def redirect_auth_server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# BasicAuth construction
-# ---------------------------------------------------------------------------
 
 class TestBasicAuthConstruction:
     def test_basic_auth_tuple(self):
@@ -139,9 +133,6 @@ class TestBasicAuthConstruction:
         assert auth is not None
 
 
-# ---------------------------------------------------------------------------
-# BearerAuth construction
-# ---------------------------------------------------------------------------
 
 class TestBearerAuthConstruction:
     def test_bearer_auth(self):
@@ -153,9 +144,6 @@ class TestBearerAuthConstruction:
         assert auth is not None
 
 
-# ---------------------------------------------------------------------------
-# Auth on top-level helpers
-# ---------------------------------------------------------------------------
 
 class TestTopLevelAuth:
     def test_basic_auth_on_get(self, auth_server):
@@ -186,9 +174,6 @@ class TestTopLevelAuth:
         resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Client-level auth
-# ---------------------------------------------------------------------------
 
 class TestClientAuth:
     def test_client_basic_auth(self, auth_server):
@@ -214,9 +199,6 @@ class TestClientAuth:
                 resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Auth precedence: request > client
-# ---------------------------------------------------------------------------
 
 class TestAuthPrecedence:
     def test_request_auth_overrides_client(self, auth_server):
@@ -246,9 +228,6 @@ class TestAuthPrecedence:
             resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Redirect: same-origin preserves auth
-# ---------------------------------------------------------------------------
 
 class TestRedirectSameOrigin:
     def test_same_origin_preserves_auth(self, redirect_auth_server):
@@ -262,9 +241,6 @@ class TestRedirectSameOrigin:
         resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Redirect: cross-origin strips auth
-# ---------------------------------------------------------------------------
 
 class TestRedirectCrossOrigin:
     def test_cross_origin_strips_auth(self, redirect_auth_server):
@@ -283,9 +259,6 @@ class TestRedirectCrossOrigin:
             )
 
 
-# ---------------------------------------------------------------------------
-# Track C: Redaction and repr tests
-# ---------------------------------------------------------------------------
 
 class TestAuthRedaction:
     def test_bearer_repr_does_not_expose_token(self):
@@ -306,9 +279,6 @@ class TestAuthRedaction:
         assert auth.username == "myuser"
 
 
-# ---------------------------------------------------------------------------
-# Track C: Empty credentials
-# ---------------------------------------------------------------------------
 
 class TestEmptyCredentials:
     def test_basic_auth_empty_password_sends_correct_header(self, auth_server):
@@ -331,9 +301,6 @@ class TestEmptyCredentials:
         resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Track C: Special characters in credentials
-# ---------------------------------------------------------------------------
 
 class TestSpecialCharCredentials:
     def test_basic_auth_colon_in_password(self, auth_server):
@@ -382,9 +349,6 @@ class TestSpecialCharCredentials:
         resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Track C: Multiple auth types (Basic on client, Bearer on request)
-# ---------------------------------------------------------------------------
 
 class TestMixedAuthTypes:
     def test_request_bearer_overrides_client_basic(self, auth_server):
@@ -398,9 +362,6 @@ class TestMixedAuthTypes:
             resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Track C: auth=None falls through to client auth
-# ---------------------------------------------------------------------------
 
 class TestAuthNoneFallthrough:
     def test_auth_none_uses_client_auth(self, auth_server):
@@ -427,9 +388,6 @@ class TestAuthNoneFallthrough:
         resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Track C: Cross-origin redirect with two live servers
-# ---------------------------------------------------------------------------
 
 class _EchoHandler(http.server.BaseHTTPRequestHandler):
     """Echo handler for the second server in redirect tests."""
@@ -503,9 +461,6 @@ class TestCrossOriginRedirectTwoServers:
             srv_b.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Track C: Same-origin redirect preserves auth (standalone)
-# ---------------------------------------------------------------------------
 
 class TestSameOriginRedirectPreservesAuth:
     def test_same_origin_preserves_auth(self, redirect_auth_server):

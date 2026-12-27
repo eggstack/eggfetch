@@ -1,13 +1,4 @@
-//! Network stream types for connection metadata and upgraded connections.
-//!
-//! This module provides:
-//!
-//! - [`ConnectionMetadata`]: read-only metadata about an established
-//!   connection (addresses, TLS info, transport kind).
-//! - [`UpgradedStream`]: an owned post-HTTP IO handle for 101/CONNECT
-//!   upgrade handoff.
-//! - [`NetworkStream`]: a compatibility object exposed on responses for
-//!   metadata access and, where safe, low-level IO.
+//! Connection metadata and I/O handles for upgraded HTTP connections.
 
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -30,21 +21,11 @@ pub enum TransportKind {
     Tls,
     /// TLS-wrapped Unix domain socket.
     TlsUnix,
-    /// QUIC (HTTP/3) via Quinn.
-    ///
-    /// Reserved for H3 endpoint information where Quinn exposes it
-    /// (remote address). Per-response H3 metadata is currently
-    /// explicitly unavailable (`Response::network_stream()` is `None`
-    /// for ordinary H3 responses); this variant documents the transport
-    /// kind for future connector-derived metadata without inventing
-    /// values today.
+    /// QUIC transport used by HTTP/3.
     Quic,
 }
 
 /// Read-only TLS session metadata captured after handshake.
-///
-/// This is an EggFetch-specific type; it does **not** masquerade as
-/// `ssl.SSLObject` or any Python SSL type.
 #[derive(Debug, Clone)]
 pub struct TlsInfo {
     /// Negotiated ALPN protocol (e.g. `"http/1.1"`, `"h2"`).
@@ -57,11 +38,7 @@ pub struct TlsInfo {
     pub server_name: Option<String>,
 }
 
-/// Read-only metadata about an established connection.
-///
-/// All fields are captured at connection time and never mutated.
-/// Shared through `Arc` so multiple responses (H2) can reference the
-/// same connection metadata.
+/// Read-only metadata captured for an established connection.
 #[derive(Debug, Clone)]
 pub struct ConnectionMetadata {
     /// Local (client) socket address, if available.
@@ -85,12 +62,7 @@ impl Default for ConnectionMetadata {
     }
 }
 
-/// Build [`TlsInfo`] from a rustls client connection.
-///
-/// Extracts ALPN, TLS version, and cipher suite where rustls exposes them
-/// safely. `server_name` is the SNI hostname when known (direct-connector
-/// TLS host); `None` explicitly marks unavailable rather than inventing a
-/// value. No secret-bearing material is included.
+/// Extract public TLS negotiation metadata from a rustls connection.
 #[cfg(feature = "tls-rustls")]
 pub(crate) fn tls_info_from_rustls(
     conn: &rustls::ClientConnection,
@@ -106,35 +78,18 @@ pub(crate) fn tls_info_from_rustls(
     }
 }
 
-/// An owned post-HTTP IO handle for upgraded connections (101, CONNECT).
+/// Owned asynchronous I/O for upgraded HTTP connections (101 or CONNECT).
 ///
-/// After Hyper transfers ownership of the underlying IO through its
-/// upgrade mechanism, this type owns the raw stream and provides
-/// async read/write, TLS upgrade, and metadata access.
-///
-/// # Ownership rules
-///
-/// - Once created, the connection is removed from the HTTP pool and
-///   must never be reused.
-/// - `close()` is idempotent.
-/// - Cancellation during `start_tls()` closes or leaves the stream
-///   in a deterministic state.
+/// Upgraded connections leave the HTTP pool and must not be reused.
 pub struct UpgradedStream {
     inner: UpgradedStreamInner,
     metadata: Arc<ConnectionMetadata>,
-    /// Keeps connector-lifecycle resources alive after Hyper hands off a 101
-    /// stream. The concrete resource is intentionally private to transport.
     connection_guard: Option<Box<dyn Send>>,
-    /// Leading bytes already read from the connection before the
-    /// upgrade completed (e.g. data sent by the server in the same
-    /// write as the 101/CONNECT response headers).
+    /// Bytes read past the upgrade response headers, returned before socket reads.
     leading_data: Bytes,
 }
 
-/// Classification of the concrete IO inside an [`UpgradedStream`].
-///
-/// Used by the Python bindings to refuse `start_tls` on streams where
-/// the underlying socket cannot be recovered (Hyper's opaque adapter).
+/// Concrete I/O variant inside an [`UpgradedStream`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpgradedStreamVariant {
     /// Plain TCP.
@@ -156,8 +111,7 @@ enum UpgradedStreamInner {
     Adapter(Pin<Box<dyn TokioIoBox>>),
 }
 
-/// Trait alias for `AsyncRead + AsyncWrite + Send` objects that can
-/// be stored in a trait object.
+/// I/O trait object used by upgraded stream adapters.
 pub(crate) trait TokioIoBox:
     tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin
 {
@@ -213,11 +167,7 @@ impl AsyncWrite for UpgradedStreamInner {
 }
 
 impl UpgradedStream {
-    /// Wrap a tokio TCP stream into an upgraded stream.
-    ///
-    /// Leading data is bytes already read from the connection before
-    /// the upgrade handshake completed (preserved by Hyper in its
-    /// `Upgraded::read_buf`).
+    /// Wrap a TCP stream and any bytes read past the upgrade headers.
     pub fn from_tcp(stream: tokio::net::TcpStream, leading_data: Bytes) -> Self {
         let metadata = Arc::new(ConnectionMetadata {
             local_addr: stream.local_addr().ok(),
@@ -233,12 +183,7 @@ impl UpgradedStream {
         }
     }
 
-    /// Wrap an adapter implementing `AsyncRead + AsyncWrite` into an
-    /// upgraded stream.
-    ///
-    /// Used when the underlying IO type is opaque (e.g. Hyper's
-    /// `Upgraded` wrapper) and cannot be downcast to a concrete type.
-    /// The metadata must be provided by the caller.
+    /// Wrap opaque asynchronous I/O with caller-provided metadata.
     pub(crate) fn from_adapter(
         adapter: impl TokioIoBox + 'static,
         leading_data: Bytes,
@@ -265,8 +210,6 @@ impl UpgradedStream {
         leading_data: Bytes,
         tls_info: TlsInfo,
     ) -> Self {
-        // Extract peer/local addr from the underlying TcpStream through
-        // the TLS stream's `get_ref()` which returns (&TcpStream, &ClientConnection).
         let (inner_tcp, _) = stream.get_ref();
         let local_addr = inner_tcp.local_addr().ok();
         let peer_addr = inner_tcp.peer_addr().ok();
@@ -290,11 +233,7 @@ impl UpgradedStream {
         &self.metadata
     }
 
-    /// Returns the concrete variant of the inner stream.
-    ///
-    /// The Python bindings use this to refuse `start_tls` on streams
-    /// backed by Hyper's opaque adapter (where the underlying TCP socket
-    /// is not recoverable).
+    /// Returns the concrete I/O variant.
     #[must_use]
     pub fn variant(&self) -> UpgradedStreamVariant {
         match &self.inner {
@@ -305,11 +244,7 @@ impl UpgradedStream {
         }
     }
 
-    /// Returns the leading data that was buffered before the upgrade.
-    ///
-    /// These are bytes already read from the connection after the
-    /// HTTP response headers but before the caller consumed the
-    /// upgrade. They must be returned before any new socket reads.
+    /// Returns bytes buffered past the upgrade headers.
     #[must_use]
     pub fn leading_data(&self) -> &Bytes {
         &self.leading_data
@@ -320,15 +255,11 @@ impl UpgradedStream {
         std::mem::take(&mut self.leading_data)
     }
 
-    /// Read up to `max_bytes` from the stream.
-    ///
-    /// Returns the bytes read. Returns empty bytes on EOF.
+    /// Read up to `max_bytes` bytes; an empty result indicates EOF.
     ///
     /// # Errors
-    ///
-    /// Returns `Error::Io` if the underlying read fails.
+    /// Returns an I/O error if the read fails.
     pub async fn read(&mut self, max_bytes: usize) -> Result<Bytes> {
-        // First drain leading data.
         if !self.leading_data.is_empty() {
             let available = self.leading_data.len().min(max_bytes);
             return Ok(self.leading_data.split_to(available));
@@ -347,8 +278,7 @@ impl UpgradedStream {
     /// Write all supplied bytes to the stream.
     ///
     /// # Errors
-    ///
-    /// Returns `Error::Io` if the underlying write fails.
+    /// Returns an I/O error if the write fails.
     pub async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
         tokio::io::AsyncWriteExt::write_all(self, buf)
             .await
@@ -358,21 +288,17 @@ impl UpgradedStream {
     /// Flush the stream.
     ///
     /// # Errors
-    ///
-    /// Returns `Error::Io` if the underlying flush fails.
+    /// Returns an I/O error if flushing fails.
     pub async fn flush(&mut self) -> Result<()> {
         tokio::io::AsyncWriteExt::flush(self)
             .await
             .map_err(|e| Error::Io(std::sync::Arc::new(e)))
     }
 
-    /// Shut down the stream (idempotent).
+    /// Shut down the stream; shutdown errors are ignored.
     ///
     /// # Errors
-    ///
-    /// This method currently always succeeds; shutdown errors are
-    /// best-effort and counted via `tracing::debug` (when enabled) to
-    /// keep close idempotent without hiding them entirely.
+    /// Always succeeds; shutdown failures are ignored.
     pub async fn close(&mut self) -> Result<()> {
         if let Err(e) = tokio::io::AsyncWriteExt::shutdown(self).await {
             #[cfg(feature = "tracing")]
@@ -383,22 +309,12 @@ impl UpgradedStream {
         Ok(())
     }
 
-    /// Upgrade this TCP stream to TLS.
+    /// Upgrade a concrete TCP stream to TLS.
     ///
-    /// Wraps the inner TCP stream with a new TLS layer using the
-    /// provided connector and server name. On success, returns a new
-    /// `UpgradedStream` with TLS metadata. The stream is consumed whether
-    /// the handshake succeeds or fails; callers that need a fallback must
-    /// retain their own connection before calling this method.
-    ///
-    /// Only works for streams backed by a concrete `TcpStream`.
-    /// Adapter-based streams (from Hyper's Upgraded) return an error
-    /// because the concrete type cannot be recovered.
+    /// The stream is consumed on success or failure.
     ///
     /// # Errors
-    ///
-    /// Returns `Error::Tls` if the handshake fails or the stream type
-    /// does not support TLS upgrade.
+    /// Returns a TLS error for unsupported streams or handshake failure.
     #[cfg(feature = "tls-rustls")]
     pub async fn start_tls(
         mut self,
@@ -407,9 +323,6 @@ impl UpgradedStream {
     ) -> Result<Self> {
         let tcp = match std::mem::replace(
             &mut self.inner,
-            // Placeholder that we'll immediately replace.
-            // A zero-capacity in-memory stream avoids allocating a real
-            // socket solely to move the enum value out.
             UpgradedStreamInner::Adapter(Box::pin(tokio::io::duplex(0).0)),
         ) {
             UpgradedStreamInner::Tcp(s) => s,
@@ -433,7 +346,6 @@ impl UpgradedStream {
             .await
             .map_err(|e| Error::Tls(format!("TLS handshake failed: {e}")))?;
 
-        // Extract TLS info from the negotiated parameters.
         let (inner_tcp, connection_info) = tls_stream.get_ref();
         let tls_info = tls_info_from_rustls(connection_info, Some(server_name.to_owned()));
 
@@ -450,8 +362,6 @@ impl UpgradedStream {
         Ok(UpgradedStream {
             inner: UpgradedStreamInner::Tls(Box::new(tls_stream)),
             metadata,
-            // Carry any leading data buffered before the TLS handshake so
-            // pipelined bytes from the 101 upgrade are not dropped.
             leading_data: std::mem::take(&mut self.leading_data),
             connection_guard: self.connection_guard.take(),
         })
@@ -464,7 +374,6 @@ impl AsyncRead for UpgradedStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        // Drain leading data first.
         if !self.leading_data.is_empty() {
             let available = self.leading_data.len().min(buf.remaining());
             let chunk = self.leading_data.split_to(available);
@@ -493,33 +402,14 @@ impl AsyncWrite for UpgradedStream {
     }
 }
 
-/// A network stream handle exposed on responses for metadata access.
+/// Response connection metadata and optional upgraded-stream I/O.
 ///
-/// For upgraded connections (101/CONNECT), this provides full
-/// read/write/close/TLS access. For ordinary pooled connections,
-/// this provides read-only metadata — raw IO operations are not
-/// exposed while Hyper still owns the connection.
-///
-/// # Ordinal response limitation
-///
-/// Hyper's legacy client pool retains ownership of socket connections
-/// for ordinary HTTP/1.1 and HTTP/2 responses. The pool does not expose
-/// per-response socket metadata, and raw IO operations would corrupt
-/// pool state. Therefore, `NetworkStream::Metadata` is currently only
-/// constructed for responses where socket metadata can be safely
-/// captured without interfering with the pool. For ordinary responses,
-/// `network_stream` on `Response` is `None`.
-///
-/// This is a documented bounded difference from httpcore, which owns
-/// its connections directly and can expose metadata on every response.
+/// Ordinary pooled responses do not expose socket metadata because Hyper
+/// retains ownership of their connections.
 pub enum NetworkStream {
     /// An upgraded stream with full IO access.
     Upgraded(UpgradedStream),
-    /// Read-only metadata for an ordinary pooled connection.
-    ///
-    /// Currently reserved for future use when socket metadata can be
-    /// safely captured from Hyper's connection pool. For ordinary
-    /// responses, `Response::network_stream()` returns `None`.
+    /// Read-only metadata for a pooled connection.
     Metadata(Arc<ConnectionMetadata>),
 }
 

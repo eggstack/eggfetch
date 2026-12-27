@@ -60,17 +60,24 @@ class TestBasicAuth:
             next(flow)
 
     def test_repr(self):
-        auth = BasicAuth("admin")
+        auth = BasicAuth("admin", "secret")
         assert "admin" not in repr(auth)
+        assert "secret" not in repr(auth)
         assert "<redacted>" in repr(auth)
 
     def test_empty_credentials(self):
-        auth = BasicAuth()
+        auth = BasicAuth("", "")
         request = Request("GET", "http://example.com/")
         flow = auth.auth_flow(request)
         modified = next(flow)
         auth_header = modified.headers["authorization"]
         assert auth_header == "Basic " + base64.b64encode(b":").decode()
+
+    def test_credentials_are_required(self):
+        with pytest.raises(TypeError):
+            BasicAuth()  # type: ignore[call-arg]
+        with pytest.raises(TypeError):
+            BasicAuth("only-user")  # type: ignore[call-arg]
 
 
 class TestDigestAuth:
@@ -1226,7 +1233,7 @@ class TestIntermediateResponseCleanup:
             Response.aclose = original_aclose
 
     def test_response_hooks_run_on_every_hop_sync(self):
-        """Per Track 4.2: response hooks run on every hop before auth decides."""
+        """Response hooks run on every hop before auth decides."""
         hook_responses = []
 
         def on_response(response):
@@ -1259,7 +1266,7 @@ class TestIntermediateResponseCleanup:
 
     @pytest.mark.asyncio
     async def test_response_hooks_run_on_every_hop_async(self):
-        """Async per Track 4.2: response hooks run on every hop."""
+        """Async response hooks run on every hop."""
         hook_responses = []
 
         async def on_response(response):

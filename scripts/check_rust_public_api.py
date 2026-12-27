@@ -54,10 +54,9 @@ def _toolchain_env() -> dict[str, str]:
     """
     toolchain = os.environ.get("RUST_API_RUSTUP_TOOLCHAIN", "nightly-2026-05-07")
     env = {**os.environ, "RUSTUP_TOOLCHAIN": toolchain}
-    # Some hosts put standalone Homebrew/system Rust binaries before the
-    # rustup proxies on PATH. RUSTUP_TOOLCHAIN cannot select a compiler when
-    # those binaries are invoked directly, so resolve the pinned toolchain's
-    # executables and pass them explicitly to Cargo and the API tools.
+    # Some hosts put standalone Rust binaries before the rustup proxies, so
+    # RUSTUP_TOOLCHAIN cannot select the compiler; resolve and pass the pinned
+    # executables explicitly.
     for variable, binary in (("CARGO", "cargo"), ("RUSTC", "rustc"), ("RUSTDOC", "rustdoc")):
         result = subprocess.run(
             ["rustup", "which", "--toolchain", toolchain, binary],

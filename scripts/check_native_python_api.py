@@ -275,10 +275,8 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, TypeError, ValueError) as error:
             errors.append(f"signature unavailable for {name}: {error}")
 
-    # The typing contract extends the runtime manifest with the complete
-    # reviewed member inventory.  Keep this check live as well so a PyO3
-    # getter or method cannot disappear while the stubs still pass their
-    # static-only checks.
+    # Keep the reviewed member inventory live too, so a PyO3 getter or method
+    # cannot disappear while the stubs still pass their static-only checks.
     for class_name, contract in manifest.get("members", {}).items():
         cls = getattr(eggfetch, class_name, None)
         if cls is None:

@@ -18,14 +18,8 @@ if typing.TYPE_CHECKING:
 class WSGITransport(BaseTransport):
     """Transport for making requests to a WSGI application.
 
-    Usage::
-
-        def app(environ, start_response):
-            start_response("200 OK", [("Content-Type", "text/plain")])
-            return [b"Hello, World!"]
-
-        with Client(transport=WSGITransport(app)) as client:
-            response = client.get("http://testserver/")
+    Wrap a WSGI callable (``environ, start_response`` -> body iterable), e.g.
+    ``Client(transport=WSGITransport(app)).get("http://testserver/")``.
     """
 
     def __init__(

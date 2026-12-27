@@ -1,4 +1,4 @@
-"""Compact Tier 1 regression kernel for the HTTPX corrective closure."""
+"""Compact regression kernel for the HTTPX compatibility layer."""
 
 import pytest
 
@@ -195,7 +195,6 @@ def test_compat_timeout_conversion_does_not_synthesize_native_total(timeout):
     assert native.total is None
 
 
-# ── Redirect cookie security regressions (final closure 01) ───────────
 
 
 @pytest.mark.parametrize("redirect_status", [302, 301, 303])
@@ -258,7 +257,6 @@ def test_intermediate_set_cookie_visible_on_next_hop():
     assert seen[1][1] is not None and "hop_cookie=yes" in seen[1][1]
 
 
-# ── Body replay regressions (final closure 01) ─────────────────────────
 
 
 def test_multipart_retained_body_not_lost_on_307():
@@ -358,7 +356,6 @@ def test_method_rewrite_to_get_drops_body():
     assert seen[1][2] == "none"
 
 
-# ── Raw stream lifecycle regressions (final closure 02) ────────────────
 
 
 def test_raw_iteration_marks_consumed_and_closes():

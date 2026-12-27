@@ -7,12 +7,10 @@ use futures_util::StreamExt;
 use pyo3::prelude::*;
 
 use super::decoding::{complete_lines, final_line, IncrementalDecoder};
-use super::{PyStreamingResponse, StreamMode};
+use super::{validate_chunk_size, PyStreamingResponse, StreamMode};
 
 type AsyncByteRx = Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Result<Bytes, PyErr>>>>;
 type AsyncTextRx = Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Result<String, PyErr>>>>;
-
-// ---------------------------------------------------------------------------
 
 #[pyclass(name = "AsyncStreamingBytesIterator")]
 pub(crate) struct PyAsyncBytesIterator {
@@ -34,6 +32,7 @@ impl PyAsyncBytesIterator {
         py: Python<'py>,
         chunk_size: usize,
     ) -> PyResult<Bound<'py, Self>> {
+        validate_chunk_size(chunk_size)?;
         let (stream, mut cancellation, runtime_handle) = {
             let borrowed = resp.borrow(py);
             borrowed.ensure_streaming()?;
@@ -138,10 +137,6 @@ impl PyAsyncBytesIterator {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Async text iterator
-// ---------------------------------------------------------------------------
-
 #[pyclass(name = "AsyncStreamingTextIterator")]
 pub(crate) struct PyAsyncTextIterator {
     rx: AsyncTextRx,
@@ -245,10 +240,6 @@ impl PyAsyncTextIterator {
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-// Async lines iterator
-// ---------------------------------------------------------------------------
 
 #[pyclass(name = "AsyncStreamingLinesIterator")]
 pub(crate) struct PyAsyncLinesIterator {
@@ -364,10 +355,6 @@ impl PyAsyncLinesIterator {
     }
 }
 
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-
 #[pyclass(name = "AsyncStreamingRawBytesIterator")]
 pub(crate) struct PyAsyncRawBytesIterator {
     rx: AsyncByteRx,
@@ -388,6 +375,9 @@ impl PyAsyncRawBytesIterator {
         py: Python<'py>,
         chunk_size: Option<usize>,
     ) -> PyResult<Bound<'py, Self>> {
+        if let Some(size) = chunk_size {
+            validate_chunk_size(size)?;
+        }
         let (stream, mut cancellation, runtime_handle) = {
             let borrowed = resp.borrow(py);
             borrowed.ensure_streaming()?;

@@ -19,12 +19,10 @@ pub unsafe extern "C" fn eggfetch_error_free(handle: *mut ErrorHandle) {
 
 /// Get the error kind as a newly allocated C string.
 ///
-/// Caller must free with [`crate::handle::eggfetch_string_free`].
-/// Returns null if handle is null or the kind contains an interior
-/// null byte.
+/// Returns null if `handle` is null or the kind contains an interior null byte.
+/// Caller must free the result with [`crate::handle::eggfetch_string_free`].
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed error handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_error_kind(
@@ -41,12 +39,10 @@ pub unsafe extern "C" fn eggfetch_error_kind(
 
 /// Get the error message as a newly allocated C string.
 ///
-/// Caller must free with [`crate::handle::eggfetch_string_free`].
-/// Returns null if handle is null or the message contains an interior
-/// null byte.
+/// Returns null if `handle` is null or the message has an interior null byte.
+/// Caller must free the result with [`crate::handle::eggfetch_string_free`].
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed error handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_error_message(

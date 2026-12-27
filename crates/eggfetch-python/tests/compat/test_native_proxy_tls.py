@@ -1,10 +1,9 @@
 """Native proxy and TLS proof tests using deterministic loopback fixtures.
 
-All tests use real local TCP sockets. No external internet access required.
-
-Per plan §10.1: positive proxy tests must fail on any exception.
-Per plan §10.2: deterministic fixtures for refusal, stall, and tunnel failure.
-Per plan §10.3: no positive TLS test may catch and ignore errors.
+All tests use real local TCP sockets; no external internet access is
+required. Positive proxy tests must fail on any exception, fixtures for
+refusal, stall, and tunnel failure are deterministic, and no positive TLS
+test may catch and ignore errors.
 """
 import socket
 import ssl
@@ -39,7 +38,7 @@ from native_fixtures import (
 
 
 class TestProxyForwarding:
-    """Plain HTTP proxy forwarding tests — §10.1: must not catch exceptions."""
+    """Plain HTTP proxy forwarding tests — must not catch exceptions."""
 
     def test_http_proxy_forwarding(self):
         """Request through HTTP proxy reaches backend."""
@@ -167,7 +166,7 @@ class TestProxyForwarding:
 
 
 class TestProxyConnect:
-    """CONNECT tunnel tests for TLS through proxy — §10.1: no exception swallowing.
+    """CONNECT tunnel tests for TLS through proxy — no exception swallowing.
 
     The BodyError on tunnel close is a known incompatibility where the native
     engine raises BodyError when the proxy closes the tunnel without TLS
@@ -286,10 +285,9 @@ class TestHttpsProxyEndpoint:
 
     def test_https_origin_through_https_proxy(self):
         with local_tls_server() as (origin_host, origin_port, _ssl, cert_path):
-            # Generate a separate CA-signed cert for the proxy so
-            # the proxy trust anchor is enumerable through
-            # ``ssl.SSLContext.get_ca_certs()``.  The origin
-            # remains a self-signed cert.
+            # Use a separate CA-signed proxy cert so the trust anchor is
+            # enumerable through ``ssl.SSLContext.get_ca_certs()``; the origin
+            # remains self-signed.
             with tempfile.TemporaryDirectory() as tmpdir:
                 (
                     proxy_ca_path,
@@ -373,7 +371,7 @@ class TestHttpsProxyEndpoint:
 
 
 class TestProxyRefusal:
-    """§10.2: deterministic proxy refusal fixtures."""
+    """Deterministic proxy refusal fixtures."""
 
     def test_proxy_connection_refused(self):
         """Connecting to a non-listening proxy produces a connection error."""
@@ -401,7 +399,7 @@ class TestProxyRefusal:
 
 
 class TestProxyConnectRefusal:
-    """§10.2: deterministic CONNECT refusal and stall fixtures."""
+    """Deterministic CONNECT refusal and stall fixtures."""
 
     def test_connect_refusal_upstream(self):
         """CONNECT to a target that refuses the upstream tunnel."""
@@ -415,7 +413,7 @@ class TestProxyConnectRefusal:
 
 
 class TestTLSVerification:
-    """§10.3: TLS certificate verification — no positive test catches errors."""
+    """TLS certificate verification — no positive test catches errors."""
 
     def test_tls_verification_success(self):
         """Successful verification against self-signed certificate."""
@@ -445,7 +443,7 @@ class TestTLSVerification:
                 )
 
     def test_tls_hostname_mismatch_fails(self):
-        """§10.3: hostname mismatch produces ConnectError."""
+        """Hostname mismatch produces ConnectError."""
         with local_tls_server() as (host, port, client_ssl, cert_path):
             with Client(timeout=Timeout(5.0), verify=cert_path) as c:
                 with pytest.raises(ConnectError):
@@ -453,7 +451,7 @@ class TestTLSVerification:
 
 
 class TestTLSHandshakeStall:
-    """§10.2: TLS server accepts TCP but never completes handshake."""
+    """TLS server accepts TCP but never completes handshake."""
 
     def test_tls_handshake_stall(self):
         """TLS handshake stall produces timeout or network error."""
@@ -505,7 +503,7 @@ class TestTLSHandshakeStall:
 
 
 class TestHTTPSThroughProxy:
-    """§10.1: HTTPS request through CONNECT proxy.
+    """HTTPS request through CONNECT proxy.
 
     The BodyError on tunnel close is a documented incompatibility where the
     native engine raises BodyError when the proxy closes the tunnel without

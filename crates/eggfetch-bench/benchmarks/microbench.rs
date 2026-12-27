@@ -253,11 +253,8 @@ fn bench_cookie_matching(c: &mut Criterion) {
             });
         }
 
-        // Isolate the single-cookie mutation paths that the incremental
-        // expiry watermark is intended to optimize. Parsing and seed-jar
-        // construction are batch setup; the measured operation is one
-        // CookieJar mutation. Run the same cases on the pre-watermark
-        // revision when evaluating the retain/revert gate.
+        // Single-cookie mutation paths optimized by the expiry watermark:
+        // parsing and seed-jar setup are outside the measured CookieJar op.
         for count in [10_usize, 1_000, 10_000] {
             let url = url::Url::parse("http://example.com/path").unwrap();
             let cookie = |name: &str, max_age: Option<u64>| {

@@ -1,17 +1,8 @@
 //! Quickstart for `eggfetch-core`: configured client, GET/POST, timeout
 //! override, auth, and streaming.
 //!
-//! Run against the default demo endpoints:
-//!
-//! ```sh
-//! cargo run -p eggfetch-core --example quickstart
-//! ```
-//!
-//! Or point at any compatible base URL (handy for a local stub):
-//!
-//! ```sh
-//! cargo run -p eggfetch-core --example quickstart -- http://127.0.0.1:8000
-//! ```
+//! Run with `cargo run -p eggfetch-core --example quickstart`; pass a base URL
+//! as the first argument to target a local stub.
 
 use eggfetch_core::{AuthScheme, Client, Timeout};
 use futures_util::StreamExt;

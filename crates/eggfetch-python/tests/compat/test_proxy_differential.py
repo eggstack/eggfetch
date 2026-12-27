@@ -33,14 +33,9 @@ def test_proxy_endpoint_matrix_matches_reference(runtime, origin_tls, proxy_tls)
         origin_cert = origin[3] if origin_tls else None
 
         if proxy_tls:
-            # The proxy uses its own CA-signed cert pair so the
-            # client trust anchor (``ca_cert_path``) is enumerable
-            # through ``ssl.SSLContext.get_ca_certs()``.  In the
-            # True-True case the proxy is the origin of the
-            # CONNECT path; we still need a CA-signed cert here
-            # because the proxy's cert is a ``CA:FALSE`` end
-            # entity cert that the Python ``ssl`` module would
-            # otherwise hide from ``get_ca_certs``.
+            # The proxy uses its own CA-signed cert so the client trust anchor
+            # is enumerable through ``ssl.SSLContext.get_ca_certs()``; a
+            # CA:FALSE end-entity cert would be hidden from that API.
             import tempfile
 
             proxy_dir = tempfile.mkdtemp()
@@ -71,17 +66,9 @@ def test_proxy_endpoint_matrix_matches_reference(runtime, origin_tls, proxy_tls)
                 if proxy_tls
                 else f"http://{proxy_host}:{proxy_port}"
             )
-            # ``local_tls_proxy_server`` yields
-            # ``(server_cert_path, ca_cert_path_or_None)`` at index 3
-            # when a CA-signed cert is in use.  ``local_proxy_server``
-            # only yields three elements.  The CA cert is a
-            # ``CA:TRUE`` anchor that the Python ``ssl`` module
-            # exposes through ``get_ca_certs()``; using the server
-            # cert as a trust anchor would be accepted by
-            # ``load_verify_locations`` but hidden from
-            # ``get_ca_certs``, which prevents eggfetch's
-            # translation layer from extracting the actual DER
-            # anchors.
+            # ``local_tls_proxy_server`` yields ``(server_cert, ca_cert)`` at
+            # index 3 when CA-signed; the CA:TRUE anchor is what Python's ssl
+            # exposes via ``get_ca_certs`` and eggfetch can extract as DER.
             if proxy_tls:
                 proxy_server_cert, proxy_ca_cert = proxy[3]
                 # In True-True, the test supplies its own CA-signed
@@ -117,10 +104,9 @@ def test_proxy_endpoint_matrix_matches_reference(runtime, origin_tls, proxy_tls)
                 ) as client:
                     response = client.get(target)
             else:
-                # eggfetch: proxy endpoint TLS is governed by the
-                # Proxy itself.  The proxy CA is supplied through
-                # ``Proxy(ssl_context=...)`` so the origin ``verify=``
-                # is not reused as a fallback for the proxy handshake.
+                # Proxy TLS is governed by the Proxy itself: pass the proxy CA
+                # via ``Proxy(ssl_context=...)`` so origin ``verify=`` is never
+                # reused for the proxy handshake.
                 from eggfetch.compat.httpx import Proxy as _CompatProxy
 
                 if proxy_tls:

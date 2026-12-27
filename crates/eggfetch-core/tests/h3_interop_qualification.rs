@@ -24,26 +24,7 @@
 #![allow(clippy::unnested_or_patterns)]
 #![cfg(feature = "http3")]
 
-//! HTTP/3 interoperability and production-graduation evidence.
-//!
-//! Active harness plan:
-//! `plans/implementation/tls-proxy-protocols/006-h3-server-controlled-corpus.md`
-//!
-//! Historical program: `plans/http3-production-qualification-program.md`
-//! Historical plan: `plans/http3-independent-interop-and-impairment-qualification.md`
-//!
-//! This suite is deterministic and local-only for Tier 1. External
-//! interoperability servers (ngtcp2/nghttp3, quiche, …) are exercised only
-//! when explicitly provided by the qualification runner through
-//! `EGGFETCH_H3_INTEROP_ENDPOINT` and capability-selected cases. The older
-//! comma-separated `EGGFETCH_H3_INTEROP_URLS` variable remains supported for
-//! manual compatibility. Absence is an explicit skip and is NOT graduation
-//! evidence.
-//!
-//! Graduation decision (this milestone): HTTP/3 remains **experimental**.
-//! Blockers are recorded in `docs/architecture/core-tls-proxy-protocols.md`
-//! (§ "Production Graduation Decision"). A retained experimental label is a
-//! valid successful outcome per the graduation plan.
+//! HTTP/3 interoperability tests with local and optional external servers.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,10 +47,6 @@ use tls_fixtures::CertAuthority;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 #[cfg(feature = "tls-rustls")]
 use tokio::net::TcpListener;
-
-// ---------------------------------------------------------------------------
-// Fixtures (loopback QUIC+H3, same shape as h3_hardening.rs)
-// ---------------------------------------------------------------------------
 
 struct QuicTestServer {
     addr: SocketAddr,
@@ -135,8 +112,7 @@ impl QuicTestServer {
                                 if stream.send_response(resp).await.is_err() {
                                     break;
                                 }
-                                // HEAD responses carry no body; any other
-                                // method gets the configured payload.
+                                // HEAD responses must not carry a body.
                                 if req.method() == http::Method::HEAD {
                                     let _ = stream.finish().await;
                                     continue;
@@ -153,7 +129,6 @@ impl QuicTestServer {
         Self { addr, shutdown: tx }
     }
 
-    /// Server that sends response trailers after the body.
     #[allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn start_with_trailers(body: Vec<u8>, trailer_name: &str, trailer_value: &str) -> Self {
         let cert_key =
@@ -240,8 +215,6 @@ impl QuicTestServer {
         Self { addr, shutdown: tx }
     }
 
-    /// Server that sends headers plus a partial body then drops the stream
-    /// without `finish` (mid-response path-break / early close).
     #[allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn start_early_close() -> Self {
         let cert_key =
@@ -298,7 +271,7 @@ impl QuicTestServer {
                                     break;
                                 }
                                 let _ = stream.send_data(Bytes::from_static(b"partial")).await;
-                                // Drop without finish: abrupt mid-response cut.
+                                // Drop without `finish` to simulate a truncated response.
                                 break;
                             }
                         });
@@ -310,8 +283,7 @@ impl QuicTestServer {
         Self { addr, shutdown: tx }
     }
 
-    /// Complete one response on a connection, then GOAWAY via `shutdown(0)`.
-    /// The QUIC endpoint keeps accepting new connections on the same port.
+    /// Sends one response, then sends GOAWAY while keeping the endpoint open.
     #[allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn start_shutdown_after_one_response(body: Vec<u8>) -> Self {
         let cert_key =
@@ -392,8 +364,7 @@ impl QuicTestServer {
         Self { addr, shutdown: tx }
     }
 
-    /// Consumes request bodies slowly so client-side upload cancellation can
-    /// win a short timeout race.
+    /// Reads request bodies slowly to exercise upload cancellation.
     #[allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn start_slow_upload_consumer(body: Vec<u8>) -> Self {
         let cert_key =
@@ -752,11 +723,6 @@ fn external_case_enabled(case: &str) -> bool {
         .any(|candidate| candidate == case)
 }
 
-// ---------------------------------------------------------------------------
-// §2: Deterministic local interop harness + optional external servers
-// ---------------------------------------------------------------------------
-
-/// Local Quinn/h3 self-interop is mandatory and deterministic.
 #[tokio::test(flavor = "multi_thread")]
 async fn local_quinn_self_interop_get_and_body() {
     let server = QuicTestServer::start(b"interop-ok".to_vec()).await;
@@ -768,8 +734,6 @@ async fn local_quinn_self_interop_get_and_body() {
     assert_eq!(body, "interop-ok");
 }
 
-/// Optional external interop servers. Never fails Tier 1 when absent;
-/// absence is an explicit skip, not graduation evidence.
 #[tokio::test(flavor = "multi_thread")]
 async fn external_h3_interop_servers_if_configured() {
     let configured = std::env::var("EGGFETCH_H3_INTEROP_ENDPOINT")
@@ -1103,11 +1067,6 @@ async fn external_h3_interop_servers_if_configured() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// §2 continued: request/response corpus (local, deterministic)
-// ---------------------------------------------------------------------------
-
-/// Streaming upload succeeds over H3 (corpus `streaming_upload`).
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_streaming_upload_succeeds() {
     let server = QuicTestServer::start(b"stream-up".to_vec()).await;
@@ -1128,7 +1087,6 @@ async fn h3_streaming_upload_succeeds() {
     assert_eq!(resp.text().await.expect("body"), "stream-up");
 }
 
-/// POST with a buffered body succeeds over H3 (upload path).
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_post_with_buffered_body_succeeds() {
     let server = QuicTestServer::start(b"post-ok".to_vec()).await;
@@ -1146,7 +1104,6 @@ async fn h3_post_with_buffered_body_succeeds() {
     assert_eq!(resp.text().await.expect("body"), "post-ok");
 }
 
-/// HEAD framing succeeds over H3.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_head_method_succeeds() {
     let server = QuicTestServer::start(b"head-body".to_vec()).await;
@@ -1156,7 +1113,6 @@ async fn h3_head_method_succeeds() {
     assert_eq!(resp.status().as_u16(), 200);
 }
 
-/// Large streaming download (1 MiB) without eager buffering.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_large_streaming_download() {
     let expected = vec![0xAB_u8; 1024 * 1024];
@@ -1173,7 +1129,6 @@ async fn h3_large_streaming_download() {
     assert_eq!(total, expected.len());
 }
 
-/// Concurrent multiplexed requests share one H3 connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_concurrent_multiplexed_requests() {
     let server = QuicTestServer::start(b"mux".to_vec()).await;
@@ -1200,7 +1155,6 @@ async fn h3_concurrent_multiplexed_requests() {
     );
 }
 
-/// H3 response trailers surface after EOF and are None before.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_response_trailers_surface_after_eof() {
     let server =
@@ -1223,10 +1177,6 @@ async fn h3_response_trailers_surface_after_eof() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// §4: Network impairment and fallback qualification (local, deterministic)
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn udp_blackhole_terminates_within_connect_budget() {
     let hole = Blackhole::bind();
@@ -1238,14 +1188,11 @@ async fn udp_blackhole_terminates_within_connect_budget() {
         .send()
         .await
         .expect_err("blackhole must fail");
-    // Must terminate promptly (connect budget), not hang.
     let _ = format!("{err:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_then_good_origin_does_not_poison_client() {
-    // One bad (blackhole) and one good origin on the same client: the
-    // failure must not poison later requests to a healthy origin.
     let hole = Blackhole::bind();
     let hole_url = hole.url();
     let good = QuicTestServer::start(b"good".to_vec()).await;
@@ -1276,8 +1223,6 @@ async fn server_restart_reconnects_on_next_request() {
     let mut resp = client.get(&first_url).unwrap().send().await.expect("first");
     assert_eq!(resp.text().await.expect("body"), "restart-ok");
     drop(first);
-    // New server generation (possibly a different port, same client):
-    // the client must reconnect rather than stick to a dead generation.
     let second = QuicTestServer::start(body).await;
     let second_url = second.url();
     let mut resp = client
@@ -1297,7 +1242,6 @@ async fn cancellation_during_h3_connect_is_prompt() {
     let fut = client.get(&hole_url).unwrap().send();
     let res = tokio::time::timeout(Duration::from_millis(500), fut).await;
     assert!(res.is_err(), "outer timeout must fire while H3 dial stalls");
-    // Client stays usable afterwards.
     let server = QuicTestServer::start(b"after-cancel".to_vec()).await;
     let url = server.url();
     let mut resp = client
@@ -1309,8 +1253,6 @@ async fn cancellation_during_h3_connect_is_prompt() {
     assert_eq!(resp.status().as_u16(), 200);
 }
 
-/// Mid-response early close terminates promptly and does not poison the
-/// client (local deterministic path-break shape).
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_early_close_terminates_and_client_recovers() {
     let broken = QuicTestServer::start_early_close().await;
@@ -1321,9 +1263,6 @@ async fn h3_early_close_terminates_and_client_recovers() {
         client.get(&broken_url).unwrap().send(),
     )
     .await;
-    // The request must terminate (outer timeout is the backstop); a hang
-    // would fail here. Either an error or a short body is acceptable —
-    // what matters is bounded termination without poisoned state.
     if let Ok(Ok(mut resp)) = outcome {
         let _ = tokio::time::timeout(Duration::from_secs(5), resp.text()).await;
     }
@@ -1339,7 +1278,6 @@ async fn h3_early_close_terminates_and_client_recovers() {
     assert_eq!(resp.text().await.expect("body"), "recovered");
 }
 
-/// Upload cancellation returns promptly and the client stays usable.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_cancellation_during_upload_is_prompt() {
     let slow = QuicTestServer::start_slow_upload_consumer(b"unused".to_vec()).await;
@@ -1365,7 +1303,6 @@ async fn h3_cancellation_during_upload_is_prompt() {
     assert_eq!(recovery.text().await.expect("body"), "after-upload-cancel");
 }
 
-/// Download cancellation releases the stream and the client stays usable.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_cancellation_during_download_is_prompt() {
     let payload = vec![0xCD_u8; 512 * 1024];
@@ -1392,7 +1329,6 @@ async fn h3_cancellation_during_download_is_prompt() {
     assert_eq!(recovery.bytes().await.expect("body").len(), 512 * 1024);
 }
 
-/// GOAWAY after one response drains the generation; the next request reconnects.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_graceful_connection_close_reconnects() {
     let server = QuicTestServer::start_shutdown_after_one_response(b"graceful-one".to_vec()).await;
@@ -1405,7 +1341,6 @@ async fn h3_graceful_connection_close_reconnects() {
     assert_eq!(second.text().await.expect("body"), "graceful-one");
 }
 
-/// GOAWAY reconnect is observable via `h3_reconnected` and optional drain metrics.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_goaway_reconnect_observes_metrics() {
     let server = QuicTestServer::start_shutdown_after_one_response(b"goaway-one".to_vec()).await;
@@ -1431,7 +1366,6 @@ async fn h3_goaway_reconnect_observes_metrics() {
     }
 }
 
-/// Explicit IPv4 loopback GET succeeds.
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_ipv4_loopback_get_succeeds() {
     let server = QuicTestServer::start(b"ipv4-ok".to_vec()).await;
@@ -1446,7 +1380,6 @@ async fn h3_ipv4_loopback_get_succeeds() {
     assert_eq!(resp.text().await.expect("body"), "ipv4-ok");
 }
 
-/// Authenticated Alt-Svc on an alternative port is selected by `Auto`.
 #[cfg(feature = "tls-rustls")]
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_alternative_port_via_altsvc() {
@@ -1477,18 +1410,12 @@ async fn h3_alternative_port_via_altsvc() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// §5: Resource and soak evidence (bounded, deterministic)
-// ---------------------------------------------------------------------------
-
-/// Soak counts (M009); short controls above keep smaller loops for fast Tier 1.
 const SOAK_SEQUENTIAL_REUSE: u32 = 1_000;
 const SOAK_FAIL_RECONNECT_CYCLES: u32 = 50;
 const SOAK_CANCELLATION_STORM: u32 = 50;
 const SOAK_PARTIAL_BODY_DROP: u32 = 30;
 const SOAK_CLIENT_CONSTRUCTION_DROP: u32 = 100;
 
-/// Measure current RSS in bytes. Returns 0 on unsupported platforms.
 fn current_rss_bytes() -> usize {
     #[cfg(target_os = "linux")]
     {
@@ -1510,7 +1437,6 @@ fn current_rss_bytes() -> usize {
     }
 }
 
-/// Open file-descriptor count. Returns 0 on unsupported platforms.
 fn current_open_fd_count() -> usize {
     #[cfg(target_os = "linux")]
     {
@@ -1524,12 +1450,7 @@ fn current_open_fd_count() -> usize {
     }
 }
 
-/// Shared reuse/fail/cancel soaks stay under a tight Linux `VmRSS` step.
 const RESOURCE_RSS_ENVELOPE_BYTES: usize = 4 * 1024 * 1024;
-/// Construction/drop builds a full H3 client + QUIC handshake each cycle.
-/// ubuntu-latest measured ~21 MiB `VmRSS` step across 100 cycles with one
-/// reused peer (glibc retention); keep a hard cap with headroom, not exact
-/// equality. Open-fd growth stays on the shared tight envelope.
 const CLIENT_DROP_RSS_ENVELOPE_BYTES: usize = 32 * 1024 * 1024;
 const RESOURCE_FD_ENVELOPE: usize = 64;
 
@@ -1612,7 +1533,6 @@ async fn hundred_sequential_requests_on_reused_h3_connection() {
         let body = resp.text().await.expect("body");
         assert_eq!(body.len(), 64, "request {i}");
     }
-    // Cache must stay bounded: at most a handful of generations for one origin.
     let m = client.transport_metrics().snapshot();
     assert!(
         m.h3_connections_created < 10,
@@ -1630,9 +1550,7 @@ async fn repeated_fail_reconnect_cycles_do_not_grow_state() {
         let _ = client.get(&url).unwrap().send().await;
     }
     let m = client.transport_metrics().snapshot();
-    // Bounded counters only; no per-origin leak surfaced as unbounded growth.
     assert!(m.h3_connections_created < 64);
-    // Client still works against a good origin.
     let good = QuicTestServer::start(b"ok".to_vec()).await;
     let url = good.url();
     let mut resp = client
@@ -1644,12 +1562,9 @@ async fn repeated_fail_reconnect_cycles_do_not_grow_state() {
     assert_eq!(resp.status().as_u16(), 200);
 }
 
-/// Many sequential distinct origins beyond the 64-entry H3 cache bound
-/// stay bounded and leave the client usable (§5 resource evidence).
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_many_distinct_origins_stay_bounded() {
     let client = h3_client_with_connect_timeout(Duration::from_millis(50));
-    // 70 distinct dead origins exceeds H3_CACHE_MAX_ENTRIES (64).
     for _ in 0..70u32 {
         let hole = Blackhole::bind();
         let url = hole.url();
@@ -1705,7 +1620,6 @@ async fn client_construction_drop_loops_do_not_leak() {
     }
 }
 
-/// M009 soak: 1 000 sequential GETs on one reused H3 connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn thousand_sequential_requests_on_reused_h3_connection() {
     let server = QuicTestServer::start(b"x".repeat(64)).await;
@@ -1750,7 +1664,6 @@ async fn thousand_sequential_requests_on_reused_h3_connection() {
     );
 }
 
-/// M009 soak: fail/reconnect beyond the 10-cycle short control.
 #[tokio::test(flavor = "multi_thread")]
 async fn fifty_repeated_fail_reconnect_cycles_do_not_grow_state_soak() {
     let good = QuicTestServer::start(b"ok".to_vec()).await;
@@ -1800,7 +1713,6 @@ async fn fifty_repeated_fail_reconnect_cycles_do_not_grow_state_soak() {
     );
 }
 
-/// M009 soak: cancellation storm plus partial-body-drop loop, then recovery.
 #[tokio::test(flavor = "multi_thread")]
 async fn extended_cancellation_and_partial_drop_storm_leaves_client_usable() {
     let payload = vec![0x42_u8; 256 * 1024];
@@ -1849,10 +1761,6 @@ async fn extended_cancellation_and_partial_drop_storm_leaves_client_usable() {
     );
 }
 
-/// M009 soak: many client construction/drop cycles with one request each.
-///
-/// Reuses one peer so the envelope measures client drop, not fire-and-forget
-/// Quinn server tasks (`QuicTestServer::drop` only signals shutdown).
 #[tokio::test(flavor = "multi_thread")]
 async fn hundred_client_construction_drop_loops_do_not_leak_soak() {
     let server = QuicTestServer::start(b"drop-ok".to_vec()).await;
@@ -1863,7 +1771,6 @@ async fn hundred_client_construction_drop_loops_do_not_leak_soak() {
         let _ = resp.text().await;
         drop(client);
     }
-    // Let the warmup accept/response tasks settle before the baseline sample.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let rss_before = current_rss_bytes();
     let fd_before = current_open_fd_count();
@@ -1891,10 +1798,6 @@ async fn hundred_client_construction_drop_loops_do_not_leak_soak() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// §6: QUIC/H3 observability qualification (no fabricated metadata)
-// ---------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn h3_metrics_are_exact_and_metadata_is_truthful() {
     let server = QuicTestServer::start(b"obs".to_vec()).await;
@@ -1905,35 +1808,23 @@ async fn h3_metrics_are_exact_and_metadata_is_truthful() {
     assert_eq!(resp.status().as_u16(), 200);
     let _ = resp.text().await.expect("body");
     let after = client.transport_metrics().snapshot();
-    // Exactly one H3 connection creation for one fresh origin.
     assert_eq!(
         after.h3_connections_created,
         before.h3_connections_created + 1
     );
-    // H3 per-response network-stream metadata stays None (never
-    // synthesized); TransportKind::Quic is reserved.
     assert!(resp.network_stream().is_none());
 }
 
-/// IPv6 loopback may be unavailable in some containers; report skip
-/// explicitly rather than failing or claiming support.
 #[tokio::test(flavor = "multi_thread")]
 async fn ipv6_availability_is_detected_not_assumed() {
     let sock = std::net::UdpSocket::bind("[::1]:0");
     if sock.is_err() {
         eprintln!("SKIP ipv6 loopback unavailable in this environment");
     }
-    // Socket bound or skipped; no further claim — platform support matrix
-    // lives in docs.
 }
-
-// ---------------------------------------------------------------------------
-// §8: Platform notes (no platform-specific UDP/QUIC assumptions)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn h3_platform_limitations_are_documented() {
-    // This test pins that the graduation doc names the platform scope.
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let doc_path = manifest.join("../../docs/architecture/core-tls-proxy-protocols.md");
     let doc = std::fs::read_to_string(&doc_path).expect("graduation doc readable");

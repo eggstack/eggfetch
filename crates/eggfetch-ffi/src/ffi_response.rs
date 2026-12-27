@@ -2,14 +2,13 @@
 
 use crate::handle::ResponseHandle;
 
-/// Convenience: get the response body as a text string.
+/// Get the response body as a text string.
 ///
-/// Returns a newly allocated C string. Caller must free with [`crate::handle::eggfetch_string_free`].
-/// Returns null on error, if handle is null, if the body is not valid
-/// UTF-8, or if it contains an interior null byte.
+/// Returns a newly allocated C string, or null if the handle is null, the body
+/// is not UTF-8, or it contains an interior null byte. Caller frees with
+/// [`crate::handle::eggfetch_string_free`].
 ///
 /// # Safety
-///
 /// `handle` must be a valid, non-freed response handle.
 #[no_mangle]
 pub unsafe extern "C" fn eggfetch_response_text(

@@ -1,4 +1,4 @@
-"""Phase 2 Track 2: Request auto-header and stream semantics parity tests."""
+"""Request auto-header and stream semantics parity tests."""
 
 import pytest
 
@@ -7,7 +7,7 @@ from eggfetch.compat.httpx._exceptions import RequestNotRead, StreamConsumed
 
 
 class TestExplicitStreamNoAutoHeaders:
-    """2.1 Distinguish content= from explicit stream=."""
+    """Distinguish content= from explicit stream=."""
 
     def test_explicit_stream_no_transfer_encoding(self):
         async def gen():
@@ -37,7 +37,7 @@ class TestExplicitStreamNoAutoHeaders:
 
 
 class TestEmptyBodyMethodBehavior:
-    """2.2 Match empty-body method behavior."""
+    """Match empty-body method behavior."""
 
     def test_empty_post_no_content_length(self):
         req = Request("POST", "https://example.test")
@@ -58,7 +58,7 @@ class TestEmptyBodyMethodBehavior:
 
 
 class TestHostConstruction:
-    """2.3 Make Host construction lossless."""
+    """Make Host construction lossless."""
 
     def test_ipv4_host(self):
         req = Request("GET", "http://192.168.1.1/path")
@@ -92,7 +92,7 @@ class TestHostConstruction:
 
 
 class TestStreamConsumptionState:
-    """2.4 Enforce request stream type and consumption state."""
+    """Enforce request stream type and consumption state."""
 
     def test_read_consumes_sync_stream(self):
         def gen():

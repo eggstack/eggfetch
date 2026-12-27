@@ -1,4 +1,4 @@
-"""Tests for the eggfetch Python response compatibility surface (Milestone H)."""
+"""Tests for the eggfetch Python response compatibility surface."""
 
 import asyncio
 import http.server
@@ -13,9 +13,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Extended test server
-# ---------------------------------------------------------------------------
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -106,6 +103,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("X-Thing", "first")
             self.send_header("X-Thing", "second")
             self.send_header("X-Thing", "third")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        elif path == "/non-utf8-header":
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("X-Lossy", "caf\u00e9")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -235,9 +241,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Response properties: reason_phrase, http_version, encoding, history
-# ---------------------------------------------------------------------------
 
 
 class TestResponseProperties:
@@ -299,9 +302,6 @@ class TestResponseProperties:
         assert r._stream_consumed is False
 
 
-# ---------------------------------------------------------------------------
-# Status helpers
-# ---------------------------------------------------------------------------
 
 
 class TestStatusHelpers:
@@ -339,9 +339,6 @@ class TestStatusHelpers:
         assert r.is_error is False
 
 
-# ---------------------------------------------------------------------------
-# json() method
-# ---------------------------------------------------------------------------
 
 
 class TestJsonMethod:
@@ -365,9 +362,6 @@ class TestJsonMethod:
         assert data["count"] == "42"
 
 
-# ---------------------------------------------------------------------------
-# Text decoding
-# ---------------------------------------------------------------------------
 
 
 class TestTextDecoding:
@@ -395,9 +389,6 @@ class TestTextDecoding:
         assert "<html>" in r.text
 
 
-# ---------------------------------------------------------------------------
-# iter_bytes, iter_text, iter_lines
-# ---------------------------------------------------------------------------
 
 
 class TestIterators:
@@ -485,9 +476,6 @@ class TestIterators:
         assert list(first) == list(second) == ["two", "final\r"]
 
 
-# ---------------------------------------------------------------------------
-# close / aclose
-# ---------------------------------------------------------------------------
 
 
 class TestClose:
@@ -502,9 +490,6 @@ class TestClose:
         asyncio.run(r.aclose())
 
 
-# ---------------------------------------------------------------------------
-# __repr__
-# ---------------------------------------------------------------------------
 
 
 class TestRepr:
@@ -521,9 +506,6 @@ class TestRepr:
         assert repr(r) == "<Response [500 Internal Server Error]>"
 
 
-# ---------------------------------------------------------------------------
-# raise_for_status
-# ---------------------------------------------------------------------------
 
 
 class TestRaiseForStatus:
@@ -552,9 +534,6 @@ class TestRaiseForStatus:
             r.raise_for_status()
 
 
-# ---------------------------------------------------------------------------
-# Headers.get_list
-# ---------------------------------------------------------------------------
 
 
 class TestHeadersGetList:
@@ -581,9 +560,17 @@ class TestHeadersGetList:
             r.headers.get_list("invalid header name!")
 
 
-# ---------------------------------------------------------------------------
-# Async response properties
-# ---------------------------------------------------------------------------
+class TestHeadersLossyUtf8:
+    def test_non_utf8_header_value_is_decoded_lossily_everywhere(self, server):
+        r = eggfetch.get(f"{server}/non-utf8-header")
+        expected = "caf\ufffd"
+        assert r.headers.get("x-lossy") == expected
+        assert r.headers["x-lossy"] == expected
+        assert r.headers.get_list("x-lossy") == [expected]
+        assert expected in r.headers.values()
+        assert ("x-lossy", expected) in r.headers.items()
+
+
 
 
 class TestAsyncResponseProperties:

@@ -1,36 +1,11 @@
-//! Authentication subsystem for eggfetch.
-//!
-//! Provides Basic and Bearer authentication with redacted debug output,
-//! CR/LF injection prevention, and a central apply pipeline.
-//!
-//! Authentication is applied centrally in the client pipeline. Secrets
-//! are never exposed in `Debug`, `Display`, logs, or error messages.
+//! Basic and Bearer authentication with redacted diagnostics.
 
 use crate::error::{Error, Result};
 
-/// An authentication scheme applied to outgoing requests.
-///
-/// Authentication is configured at the client level and can be overridden
-/// or disabled per-request. The client applies auth centrally before
-/// sending, after default headers but before the hyper request is built.
-///
-/// # Precedence
-///
-/// 1. Request-level explicit auth (via [`RequestBuilder::auth`])
-/// 2. Request-level auth disabled (via [`RequestBuilder::without_auth`])
-/// 3. Client-level auth (via [`ClientBuilder::auth`])
-/// 4. No auth
-///
-/// [`RequestBuilder::auth`]: crate::request::RequestBuilder::auth
-/// [`RequestBuilder::without_auth`]: crate::request::RequestBuilder::without_auth
-/// [`ClientBuilder::auth`]: crate::client::ClientBuilder::auth
+/// Authentication for outgoing requests; request-level choices override client defaults.
 #[derive(Clone)]
 pub enum AuthScheme {
     /// HTTP Basic Authentication (`Authorization: Basic <credentials>`).
-    ///
-    /// Only available with the `basic-auth` feature (enabled by the `http1`/`http2`
-    /// compatibility aliases). The lean Bearer-only profile omits this variant
-    /// and its `base64` dependency.
     #[cfg(feature = "basic-auth")]
     Basic(BasicAuth),
     /// HTTP Bearer Token Authentication (`Authorization: Bearer <token>`).
@@ -40,12 +15,9 @@ pub enum AuthScheme {
 impl AuthScheme {
     /// Create a Basic auth scheme from username and password.
     ///
-    /// Only available with the `basic-auth` feature.
-    ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidAuthHeader`] if the username contains `:`
-    /// or if credentials contain invalid header-value bytes.
+    /// Returns [`Error::InvalidAuthHeader`] for a colon in the username or invalid header bytes.
     #[cfg(feature = "basic-auth")]
     pub fn basic(username: impl Into<String>, password: impl Into<String>) -> Result<Self> {
         Ok(Self::Basic(BasicAuth::new(username, password)?))
@@ -55,16 +27,11 @@ impl AuthScheme {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidAuthHeader`] if the token contains CR/LF
-    /// or invalid header-value bytes.
+    /// Returns [`Error::InvalidAuthHeader`] for CR/LF or invalid header bytes.
     pub fn bearer(token: impl Into<String>) -> Result<Self> {
         Ok(Self::Bearer(BearerAuth::new(token)?))
     }
 
-    /// Apply this auth scheme to the request headers.
-    ///
-    /// Sets the `Authorization` header to the appropriate value.
-    /// Returns an error if the header value is invalid.
     pub(crate) fn apply(&self, headers: &mut crate::headers::Headers) -> Result<()> {
         match self {
             #[cfg(feature = "basic-auth")]
@@ -91,25 +58,8 @@ impl std::fmt::Debug for AuthScheme {
     }
 }
 
-/// HTTP Basic Authentication credentials.
-///
-/// Generates `Authorization: Basic base64(username:password)` headers.
-///
-/// Only available with the `basic-auth` feature (enabled by the `http1`/`http2`
-/// compatibility aliases). Bearer-only lean profiles omit this type and the
-/// core `base64` dependency.
-///
-/// # Security
-///
-/// The `Debug` and `Display` implementations redact both username and
-/// password. Credentials are never exposed in error messages or logs.
-///
-/// # Policy
-///
-/// - Usernames containing `:` are rejected (RFC 7617 ambiguity).
-/// - Passwords may be empty.
-/// - Credentials are encoded as UTF-8 bytes.
-/// - CR/LF characters in username or password are rejected.
+/// HTTP Basic credentials; debug and display output redact both fields.
+/// Usernames containing `:` and CR/LF in either field are rejected.
 #[cfg(feature = "basic-auth")]
 #[derive(Clone)]
 pub struct BasicAuth {
@@ -123,10 +73,7 @@ impl BasicAuth {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidAuthHeader`] if:
-    /// - The username contains `:`
-    /// - The username or password contains CR (`\r`) or LF (`\n`)
-    /// - The credentials produce an invalid header value
+    /// Returns [`Error::InvalidAuthHeader`] for a colon in the username or invalid header bytes.
     pub fn new(username: impl Into<String>, password: impl Into<String>) -> Result<Self> {
         let username = username.into();
         let password = password.into();
@@ -179,19 +126,8 @@ impl std::fmt::Display for BasicAuth {
     }
 }
 
-/// HTTP Bearer Token Authentication credentials.
-///
-/// Generates `Authorization: Bearer <token>` headers.
-///
-/// # Security
-///
-/// The `Debug` and `Display` implementations redact the token.
-/// The raw token is never exposed in error messages or logs.
-///
-/// # Validation
-///
-/// - CR (`\r`) and LF (`\n`) characters are rejected to prevent header injection.
-/// - No token format assumptions beyond header safety.
+/// HTTP Bearer credentials; debug and display output redact the token.
+/// CR/LF characters are rejected to prevent header injection.
 #[derive(Clone)]
 pub struct BearerAuth {
     token: String,
@@ -236,9 +172,7 @@ impl std::fmt::Display for BearerAuth {
     }
 }
 
-/// Validate that auth credential bytes are safe for use in header values.
-///
-/// Rejects CR and LF to prevent header injection.
+/// Reject CR/LF in credentials to prevent header injection.
 fn validate_auth_bytes(bytes: &[u8], field_name: &str) -> Result<()> {
     if bytes.contains(&b'\r') {
         return Err(Error::InvalidAuthHeader(format!(
@@ -253,21 +187,7 @@ fn validate_auth_bytes(bytes: &[u8], field_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Determine the effective auth for a request.
-///
-/// Precedence:
-/// 1. Request-level explicit auth
-/// 2. Request-level auth disabled
-/// 3. Client-level auth
-/// 4. No auth
-///
-/// If the request has an explicit `Authorization` header AND auth is
-/// configured, returns `Err` to avoid ambiguity (the user must choose
-/// one or the other).
-///
-/// Note: `proxy-authorization` conflicts are enforced separately at the
-/// proxy dispatch layer (`pipeline/proxy_dispatch.rs`), which sees the
-/// effective proxy config; this function only governs origin auth.
+/// Resolve request auth before client defaults, rejecting explicit-header conflicts.
 pub(crate) fn resolve_request_auth(
     request_auth: Option<&AuthScheme>,
     request_auth_disabled: bool,
@@ -306,14 +226,11 @@ mod tests {
     #[cfg(feature = "basic-auth")]
     use base64::Engine;
 
-    // --- BasicAuth tests ---
-
     #[cfg(feature = "basic-auth")]
     #[cfg(feature = "basic-auth")]
     #[test]
     fn basic_auth_header_value() {
         let auth = BasicAuth::new("user", "pass").unwrap();
-        // user:pass = "dXNlcjpwYXNz" in base64
         assert_eq!(auth.header_value(), "Basic dXNlcjpwYXNz");
     }
 
@@ -321,7 +238,6 @@ mod tests {
     #[test]
     fn basic_auth_empty_password() {
         let auth = BasicAuth::new("user", "").unwrap();
-        // user: = "dXNlcjo=" in base64
         assert_eq!(auth.header_value(), "Basic dXNlcjo=");
     }
 
@@ -331,7 +247,6 @@ mod tests {
         use base64::Engine;
         let auth = BasicAuth::new("usér", "päss").unwrap();
         assert!(auth.header_value().starts_with("Basic "));
-        // Verify it can be decoded
         let header_val = auth.header_value();
         let encoded = header_val.strip_prefix("Basic ").unwrap();
         let decoded = base64::engine::general_purpose::STANDARD
@@ -389,8 +304,6 @@ mod tests {
         assert_eq!(auth.username(), "admin");
     }
 
-    // --- BearerAuth tests ---
-
     #[test]
     fn bearer_auth_header_value() {
         let auth = BearerAuth::new("my-token").unwrap();
@@ -425,8 +338,6 @@ mod tests {
         assert!(!display.contains("secret-token"));
     }
 
-    // --- AuthScheme tests ---
-
     #[test]
     fn auth_scheme_debug() {
         #[cfg(feature = "basic-auth")]
@@ -440,8 +351,6 @@ mod tests {
         let debug = format!("{scheme:?}");
         assert!(debug.contains("Bearer"));
     }
-
-    // --- resolve_request_auth tests ---
 
     #[test]
     fn resolve_no_auth() {
@@ -509,12 +418,9 @@ mod tests {
         assert!(result.is_none());
     }
 
-    // --- Edge-case tests (Track C) ---
-
     #[test]
     fn resolve_no_auth_is_same_as_absent() {
         let headers = crate::headers::Headers::new();
-        // None (not set) vs None (explicitly no auth) — same result
         let r1 = resolve_request_auth(None, false, None, &headers).unwrap();
         let r2 = resolve_request_auth(None, false, None, &headers).unwrap();
         assert_eq!(r1.is_none(), r2.is_none());
@@ -542,7 +448,6 @@ mod tests {
     #[test]
     fn basic_auth_empty_username_and_password() {
         let auth = BasicAuth::new("", "").unwrap();
-        // "" ":" "" → base64(":")
         let expected = base64::engine::general_purpose::STANDARD.encode(b":");
         assert_eq!(auth.header_value(), format!("Basic {expected}"));
     }
@@ -580,7 +485,6 @@ mod tests {
         let auth = BasicAuth::new("user", "pass").unwrap();
         let val = auth.header_value();
         assert!(val.starts_with("Basic "), "must start with 'Basic '");
-        // The rest must be valid base64
         let encoded = val.strip_prefix("Basic ").unwrap();
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(encoded)
@@ -601,13 +505,11 @@ mod tests {
         let client_auth = Some(AuthScheme::bearer("client-tok").unwrap());
         let request_auth = Some(AuthScheme::bearer("req-tok").unwrap());
 
-        // First resolution: request auth overrides client
         let first =
             resolve_request_auth(request_auth.as_ref(), false, client_auth.as_ref(), &headers)
                 .unwrap();
         assert!(first.is_some());
 
-        // Second resolution: result + no auth → result passes through
         let second = resolve_request_auth(first.as_ref(), false, None, &headers).unwrap();
         match second.unwrap() {
             AuthScheme::Bearer(b) => assert_eq!(b.header_value(), "Bearer req-tok"),

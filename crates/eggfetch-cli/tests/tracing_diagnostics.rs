@@ -12,7 +12,8 @@
 //! interpret. With the CLI's `tracing` feature the operator sees that on
 //! stderr; without it the drop is silent. The two tests below pin both
 //! halves of that difference against the same fixture, so the feature's
-//! effect is observed rather than assumed.
+//! effect is observed rather than assumed. Decompression is disabled so the
+//! unparseable encoding value is dropped from wire metadata, not fatal.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -130,7 +131,7 @@ fn engine_diagnostics_reach_stderr_when_the_feature_is_on() {
     let server = CorruptHeaderServer::start();
     let url = server.url();
 
-    let (stdout, stderr, code) = run_cli(&[&url]);
+    let (stdout, stderr, code) = run_cli(&["--no-compress", &url]);
 
     assert_eq!(code, Some(0), "the request must succeed: {stderr}");
     assert!(
@@ -146,14 +147,12 @@ fn engine_diagnostics_reach_stderr_when_the_feature_is_on() {
 #[test]
 #[cfg(not(feature = "tracing"))]
 fn engine_diagnostics_are_silent_without_the_feature() {
-    // The other half of the same fixture: without the feature there is no
-    // subscriber, so the drop is silent — but the request still succeeds.
-    // The two tests together show the feature is what makes the diagnostic
-    // observable.
+    // Without the feature there is no subscriber: the drop is silent while
+    // the request still succeeds.
     let server = CorruptHeaderServer::start();
     let url = server.url();
 
-    let (stdout, stderr, code) = run_cli(&[&url]);
+    let (stdout, stderr, code) = run_cli(&["--no-compress", &url]);
 
     assert_eq!(code, Some(0), "the request must succeed: {stderr}");
     assert!(

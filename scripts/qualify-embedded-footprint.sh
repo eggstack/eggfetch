@@ -1,23 +1,7 @@
 #!/usr/bin/env bash
-# Embedded consumer footprint qualification (manual, not CI).
-#
-# Builds the fixed minimal/JSON/default profiles for eggfetch-core and reqwest,
-# plus the public custom-dialer control-using fixture,
-# gathers `cargo tree` evidence, measures release artifact sizes before and
-# after explicit `strip`, and writes a machine-readable result plus a
-# human-readable summary.
-#
-# This script is intentionally manual/bounded: no CI gate, no dashboard, no
-# scheduled workflow. Run at release/architecture review points and copy the
-# headline numbers into `docs/architecture/embedded-footprint.md`.
-#
-# Usage:
-#   scripts/qualify-embedded-footprint.sh [--output-dir DIR] [--skip-build]
-#
-# Defaults:
-#   output dir: /tmp/eggfetch-embedded-footprint
-#   Each profile builds with an isolated CARGO_TARGET_DIR so dependency graphs
-#   reflect an ordinary downstream binary and sizes are reproducible.
+# Manual embedded-footprint qualification (not CI): builds fixed eggfetch/reqwest
+# profiles in isolated CARGO_TARGET_DIRs and records `cargo tree` plus stripped
+# sizes. Usage: qualify-embedded-footprint.sh [--output-dir DIR] [--skip-build].
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,11 +34,9 @@ done
 
 mkdir -p "$OUTPUT_DIR/trees"
 
-# Profiles: "label|manifest-dir|features|binary-name"
-# WebPKI variants are the deterministic embedded primary; `-native` variants
-# add the `native` fixture feature (eggfetch: tls-native-roots; reqwest:
-# rustls-tls-native-roots alongside webpki, approximating fallback).
-# Defaults are informational (Profile C): each library's ordinary features.
+# Profiles: "label|manifest-dir|features|binary-name". WebPKI variants are
+# the deterministic embedded primary; `-native` adds native-root fixtures;
+# defaults are informational (Profile C).
 PROFILES=(
   "eggfetch-min|eggfetch-min||eggfetch-min"
   "eggfetch-min-native|eggfetch-min|native|eggfetch-min"

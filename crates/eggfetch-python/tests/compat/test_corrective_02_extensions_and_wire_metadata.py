@@ -1,11 +1,8 @@
-"""Corrective closure 02: extension and wire metadata plumbing.
+"""Extension and wire metadata plumbing across bindings and facade.
 
-These tests verify that the native Python bindings and the HTTPX
-compatibility facade expose truthful response metadata and propagate
-the Python ``extensions`` dict to the underlying engine consistently
-across buffered and streaming dispatch.
-
-Plan reference: ``plans/httpx-parity-corrective-02-extension-and-wire-metadata-plumbing.md``.
+Verifies that the native Python bindings and HTTPX compatibility facade expose
+truthful response metadata and propagate the Python ``extensions`` dict to the
+engine consistently across buffered and streaming dispatch.
 """
 
 from __future__ import annotations
@@ -19,9 +16,6 @@ import socketserver
 import pytest
 
 
-# ---------------------------------------------------------------------------
-# Local HTTP server fixtures
-# ---------------------------------------------------------------------------
 
 
 def _start_server(handler_cls, *, port: int) -> socketserver.TCPServer:
@@ -69,9 +63,6 @@ def _pick_free_port() -> int:
         return sock.getsockname()[1]
 
 
-# ---------------------------------------------------------------------------
-# Native bindings: extensions validation
-# ---------------------------------------------------------------------------
 
 
 def test_target_rejects_crlf_in_str():
@@ -203,9 +194,6 @@ def test_async_callback_to_sync_raises():
         )
 
 
-# ---------------------------------------------------------------------------
-# Native bindings: trace callback delivery
-# ---------------------------------------------------------------------------
 
 
 def test_sync_trace_callback_fires_for_send_and_receive():
@@ -290,9 +278,6 @@ def test_streaming_extensions_propagate_to_native_dispatch():
         server.server_close()
 
 
-# ---------------------------------------------------------------------------
-# Native bindings: response metadata
-# ---------------------------------------------------------------------------
 
 
 def test_native_response_exposes_http_version_and_reason_phrase():
@@ -341,9 +326,6 @@ def test_streaming_response_exposes_http_version_and_reason_phrase():
         server.server_close()
 
 
-# ---------------------------------------------------------------------------
-# HTTPX compatibility facade
-# ---------------------------------------------------------------------------
 
 
 def test_httpx_compat_facade_extensions_pass_through_to_non_stream_path():

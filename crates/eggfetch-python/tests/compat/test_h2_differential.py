@@ -1,14 +1,8 @@
 """HTTP/2-only differential tests: eggfetch vs httpx reference.
 
-Tests the HTTP/2-only (prior knowledge / ALPN-only) mode. Covers:
-- HTTPS H2-only via TLS ALPN (working path)
-- TLS H2-only enforcement (matches httpx reference behavior)
-- Cleartext H2 prior knowledge (working path)
-- Constructor matrix for all transport types
-- Streaming and cancellation
-- http_version field verification
-- Specialized routes (local_address, socket_options)
-- stream_id absence (residual metadata difference)
+Covers HTTPS H2-only via TLS ALPN, TLS enforcement, cleartext prior knowledge,
+constructor matrix, streaming/cancellation, ``http_version``, specialized routes
+(``local_address``, ``socket_options``), and absence of ``stream_id``.
 """
 
 from __future__ import annotations
@@ -37,9 +31,6 @@ from .native_fixtures import (
 )
 
 
-# ---------------------------------------------------------------------------
-# HTTPS H2-only via TLS ALPN — differential (eggfetch vs httpx)
-# ---------------------------------------------------------------------------
 
 
 class TestHttpsH2OnlyAlpn:
@@ -115,9 +106,6 @@ class TestHttpsH2OnlyAlpn:
             assert counter.count >= 1
 
 
-# ---------------------------------------------------------------------------
-# TLS H2-only enforcement — H2-only against an H1-only server must fail.
-# ---------------------------------------------------------------------------
 
 
 def _make_h1_only_tls_server():
@@ -150,9 +138,8 @@ class TestH2OnlyEnforcement:
                 http1=False, http2=True, verify=cert_path,
                 trust_env=False, timeout=5,
             ) as client:
-                # HTTPX/httpcore can classify the abrupt H1-only close as
-                # either a protocol error or a read error across supported
-                # Python/OpenSSL socket stacks. Both are transport failures;
+                # HTTPX/httpcore may classify the abrupt H1-only close as a
+                # protocol or read error; both are transport failures, and
                 # silent HTTP/1 downgrade is the behavior under test.
                 with pytest.raises(httpx.TransportError):
                     client.get(f"https://{host}:{port}/health")
@@ -182,9 +169,6 @@ class TestH2OnlyEnforcement:
             thread.join(timeout=2)
 
 
-# ---------------------------------------------------------------------------
-# Cleartext H2 prior knowledge — both reference and candidate work.
-# ---------------------------------------------------------------------------
 
 
 class TestCleartextH2PriorKnowledge:
@@ -216,9 +200,6 @@ class TestCleartextH2PriorKnowledge:
                 assert resp.http_version == "HTTP/2"
 
 
-# ---------------------------------------------------------------------------
-# Constructor matrix — all transport types
-# ---------------------------------------------------------------------------
 
 
 class TestH2OnlyConstructorMatrix:
@@ -297,9 +278,6 @@ class TestH2OnlyConstructorMatrix:
                 AsyncHTTPTransport(http1=http1, http2=http2)
 
 
-# ---------------------------------------------------------------------------
-# Streaming and cancellation for H2-only
-# ---------------------------------------------------------------------------
 
 
 class TestH2OnlyStreaming:
@@ -340,9 +318,6 @@ class TestH2OnlyStreaming:
             asyncio.run(run())
 
 
-# ---------------------------------------------------------------------------
-# http_version verification
-# ---------------------------------------------------------------------------
 
 
 class TestH2OnlyHttpVersion:
@@ -381,9 +356,6 @@ class TestH2OnlyHttpVersion:
                 assert resp.http_version in ("HTTP/1.0", "HTTP/1.1", "HTTP/2")
 
 
-# ---------------------------------------------------------------------------
-# Specialized routes — direct connector with local_address and socket_options
-# ---------------------------------------------------------------------------
 
 
 class TestH2OnlySpecializedRoutes:
@@ -495,9 +467,6 @@ class TestH2OnlySpecializedRoutes:
         asyncio.run(run())
 
 
-# ---------------------------------------------------------------------------
-# H2 through an HTTP CONNECT proxy — bounded protocol difference
-# ---------------------------------------------------------------------------
 
 
 class TestH2ProxyConnectResidual:
@@ -519,9 +488,6 @@ class TestH2ProxyConnectResidual:
                         client.get(f"https://{host}:{port}/health")
 
 
-# ---------------------------------------------------------------------------
-# Wire proof — h2c prior knowledge sends the actual H2 preface
-# ---------------------------------------------------------------------------
 
 
 class TestH2cWireProof:
@@ -596,9 +562,6 @@ class TestH2cWireProof:
         )
 
 
-# ---------------------------------------------------------------------------
-# stream_id absence — residual metadata difference
-# ---------------------------------------------------------------------------
 
 
 class TestStreamIdAbsence:
@@ -622,9 +585,6 @@ class TestStreamIdAbsence:
                 assert "stream_id" not in resp.extensions
 
 
-# ---------------------------------------------------------------------------
-# Negative cases — both false
-# ---------------------------------------------------------------------------
 
 
 class TestH2OnlyNegativeCases:

@@ -154,10 +154,9 @@ def main() -> int:
             f"workspace Cargo version {cargo_version!r}"
         )
 
-    # If this interpreter already has eggfetch installed, include the runtime
-    # package boundary in the coherence check.  Release validation also runs
-    # before a wheel is built in CI, so an absent installation is allowed here;
-    # wheel_smoke.py is the required installed-artifact check.
+    # Include the installed runtime package in the coherence check when present;
+    # release validation also runs before wheel build, so absence is allowed
+    # here (wheel_smoke.py is the installed-artifact check).
     try:
         installed_version = importlib.metadata.version("eggfetch")
     except importlib.metadata.PackageNotFoundError:

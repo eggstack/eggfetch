@@ -564,10 +564,8 @@ async fn test_write_timeout_on_request_body_stall() {
         })
         .build();
 
-    // Producer yields one chunk quickly, then stalls BEFORE yielding a
-    // second chunk. The server reads the request body, so hyper must
-    // drive the body stream — which gives the write timeout a chance
-    // to fire.
+    // Producer stalls before yielding a second chunk, letting the write
+    // timeout fire while hyper drives the request body.
     let producer = futures_util::stream::unfold(0u32, |i| async move {
         if i == 0 {
             tokio::time::sleep(Duration::from_millis(50)).await;

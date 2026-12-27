@@ -1,21 +1,10 @@
-//! Cookie policy parity fixture (ADR-0009 rule 3; milestone 005 §6.1/§6.2).
+//! Engine-side cookie policy parity matrix.
 //!
-//! This is the engine side of the cookie measurement. It feeds one identical
-//! `Set-Cookie` header stream through the engine's jar and records, per case,
-//! whether the cookie is accepted, the stored domain, the host-only flag, the
-//! path, the secure flag, the expiry, and the exact `Cookie` header the
-//! engine contributes for a follow-up request.
-//!
-//! The facade side of the same matrix is measured in
-//! `crates/eggfetch-python/tests/compat/test_cookie_policy_parity.py` against
-//! a real local HTTP server. Both files use the same case ids, hosts, paths
-//! and `Set-Cookie` headers, so the two matrices can be compared row by row.
-//!
-//! The expected verdicts below are the *agreed* verdicts: the engine and the
-//! facade must reach the same accept/reject outcome and contribute the same
-//! `Cookie` header for every case, except the one case that is recorded as a
-//! residual difference in `docs/residual-differences.md`
-//! (`domain_ipv6_literal`).
+//! Each case records whether the jar accepts the cookie, its stored attributes,
+//! and the `Cookie` header contributed for a follow-up request. The facade
+//! fixture in `crates/eggfetch-python/tests/compat/test_cookie_policy_parity.py`
+//! shares the case ids, hosts, paths, and headers so the matrices compare row
+//! by row; `docs/residual-differences.md` records the one intentional exception.
 
 #![cfg(feature = "cookies")]
 
@@ -76,7 +65,6 @@ struct Measured {
 
 /// The shared cookie policy matrix and the agreed verdict for each row.
 const MATRIX: &[(Case, Expectation)] = &[
-    // ── Domain attribute ────────────────────────────────────────────
     (
         Case {
             id: "no_domain",
@@ -179,11 +167,8 @@ const MATRIX: &[(Case, Expectation)] = &[
             cookie_header: None,
         },
     ),
-    // ── IP literals ──────────────────────────────────────────────────
-    // ADR-0009 rule 3: an explicit `Domain` naming the response host's own
-    // IP literal is accepted, matching the facade's `http.cookiejar` verdict
-    // (HTTPX 0.28.1). The IP literal only ever matches by exact equality
-    // (RFC 6265 §5.2.3), so no other host can receive the cookie.
+    // Explicit `Domain` matching the response host's IP literal is accepted
+    // (HTTPX 0.28.1 parity); exact match only per RFC 6265 §5.2.3.
     (
         Case {
             id: "domain_ipv4_literal",
@@ -292,7 +277,6 @@ const MATRIX: &[(Case, Expectation)] = &[
             cookie_header: None,
         },
     ),
-    // ── Path scoping ────────────────────────────────────────────────
     (
         Case {
             id: "path_api",
@@ -344,7 +328,6 @@ const MATRIX: &[(Case, Expectation)] = &[
             cookie_header: Some("a=1"),
         },
     ),
-    // ── Secure / expiry ─────────────────────────────────────────────
     (
         Case {
             id: "secure_set",

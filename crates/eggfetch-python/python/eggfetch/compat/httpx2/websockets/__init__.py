@@ -1,7 +1,8 @@
+"""WebSocket support over eggfetch 101 network_stream, derived from httpx-ws
+(https://github.com/frankie567/httpx-ws).
 """
-WebSocket support over eggfetch 101 network_stream, derived from httpx-ws (https://github.com/frankie567/httpx-ws).
 
-```
+_LICENSE = """
 MIT License
 
 Copyright (c) 2021 François Voron
@@ -23,7 +24,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
 """
 
 from ._api import (

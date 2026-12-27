@@ -1,13 +1,4 @@
-//! Request pipeline: retry, redirect, preparation, dispatch, finalization.
-//!
-//! Short orchestration entry points. Each phase has an explicit private
-//! owner: `retry` (retry loop, backoff, discard drain), `redirect`
-//! (redirect state, hop transformation, first-hop assembly), `prepare`
-//! (request normalization, pool acquisition), `route` (precedence),
-//! `hyper_dispatch` (ordinary H1/H2 routes), `proxy_dispatch` (proxy
-//! routes), `h3_dispatch` (experimental H3 discovery/fallback), and
-//! `finalize` (common post-transport policy). This module wires those phases
-//! together and keeps the narrower native frame-execution semantics explicit.
+//! Request preparation, transport routing, dispatch, and response finalization.
 
 #[cfg(feature = "advanced-routing")]
 mod custom_dialing;
@@ -30,32 +21,24 @@ mod redirect;
 mod retry;
 mod route;
 
-// Preserve the pre-decomposition `crate::pipeline::X` paths used outside
-// this module tree. `validate_target` is consumed by the proxy transport
-// modules, so its re-export follows the same feature gate.
-#[cfg(feature = "proxy")]
-pub(crate) use prepare::validate_target;
-#[cfg(all(feature = "high-level-url", feature = "logical-retry"))]
-pub(crate) use retry::send_with_retry;
-// Re-exported for `Client::{send, send_detailed}` only when the retry loop
-// is absent; the retry loop itself reaches the redirect/lean modules via
-// `super::` paths.
 #[cfg(all(
     feature = "high-level-url",
     not(feature = "redirects"),
     not(feature = "logical-retry")
 ))]
 pub(crate) use lean::send_lean;
+#[cfg(test)]
+pub(crate) use prepare::apply_content_length;
+#[cfg(feature = "proxy")]
+pub(crate) use prepare::validate_target;
 #[cfg(all(
     feature = "high-level-url",
     feature = "redirects",
     not(feature = "logical-retry")
 ))]
 pub(crate) use redirect::send_with_redirects;
-// `apply_content_length` is exercised directly by `client.rs` unit tests
-// through the pre-decomposition path; preparation itself uses it in-file.
-#[cfg(test)]
-pub(crate) use prepare::apply_content_length;
+#[cfg(all(feature = "high-level-url", feature = "logical-retry"))]
+pub(crate) use retry::send_with_retry;
 
 use std::time::Duration;
 
@@ -72,14 +55,7 @@ use crate::response::Response;
 use crate::timeout::Timeout;
 use crate::transport_hints::NativeRequestOptions;
 
-/// Bound a complete transport future only by an explicitly configured native
-/// total deadline. Direct Hyper/UDS/H3 transports do not expose a clean
-/// response-header boundary here, so their read budget is applied by the
-/// response-body stream after transport setup has completed.
-///
-/// Shared by every dispatch route; the current request's shrinking total
-/// budget remains authoritative here and is never stored in the reusable
-/// route caches.
+/// Bounds transport dispatch by the request's remaining total deadline.
 async fn send_with_total_timeout<F, T>(
     send_future: F,
     remaining_total: Option<Duration>,
@@ -103,50 +79,80 @@ where
     }
 }
 
-/// Upper bound on how much of a discarded response body is drained so
-/// the underlying connection can be returned to the pool. Bodies larger
-/// than this are abandoned (the connection closes instead), matching
-/// common client practice (e.g. Go's `net/http` 256 KiB drain cap) and
-/// guaranteeing retry/redirect processing cannot be stalled indefinitely
-/// by a slow-dripping server when no read timeout is configured.
+#[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
+struct NativeRawRequestParts {
+    method: http::Method,
+    uri: http::Uri,
+    version: http::Version,
+    headers: crate::headers::Headers,
+    body:
+        http_body_util::combinators::UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>,
+}
+
+#[cfg(any(feature = "transport-http1", feature = "transport-http2"))]
+async fn send_native_raw_request<C>(
+    client: &hyper_util::client::legacy::Client<C, crate::transport::HyperRequestBody>,
+    parts: NativeRawRequestParts,
+    trace: Option<&dyn crate::trace::TraceObserver>,
+    timeout: &Timeout,
+    remaining_total: Option<Duration>,
+) -> Result<http::Response<hyper::body::Incoming>>
+where
+    C: hyper_util::client::legacy::connect::Connect + Clone + Send + Sync + 'static,
+{
+    let NativeRawRequestParts {
+        method,
+        uri,
+        version,
+        headers,
+        body,
+    } = parts;
+    let hyper_request = hyper_dispatch::build_http_request_owned(
+        method,
+        uri,
+        version,
+        headers,
+        crate::transport::HyperRequestBody::new(body),
+    )?;
+    send_with_total_timeout(
+        crate::transport::direct::send_raw_request(
+            client,
+            hyper_request,
+            trace,
+            timeout.read,
+            remaining_total,
+        ),
+        remaining_total,
+    )
+    .await
+}
+
+/// Maximum bytes drained from a discarded response body.
 #[cfg(all(
     feature = "high-level-url",
     any(feature = "logical-retry", feature = "redirects")
 ))]
 const DRAIN_MAX_BYTES: usize = 256 * 1024;
 
-/// Upper bound on how long a best-effort drain may run when no explicit
-/// total deadline governs it. Without this, a slow-drip server could
-/// stall retry/redirect processing indefinitely even though only a
-/// bounded number of bytes would ever be drained.
+/// Maximum duration of a best-effort response-body drain.
 #[cfg(all(
     feature = "high-level-url",
     any(feature = "logical-retry", feature = "redirects")
 ))]
 const DRAIN_MAX_TIME: Duration = Duration::from_secs(30);
 
-/// Best-effort drain of a discarded response body.
-///
-/// Uses the raw (encoded) byte stream so a zip-bomb response does not
-/// abort the drain via `DecompressionRatioExceeded` and abandon the
-/// connection. Drain errors are ignored; draining stops after
-/// [`DRAIN_MAX_BYTES`] or [`DRAIN_MAX_TIME`].
-///
-/// Shared by the retry loop and the redirect loop; both discard a response
-/// body before the next attempt/hop.
+/// Drains a discarded raw response body within byte and time limits.
 #[cfg(all(
     feature = "high-level-url",
     any(feature = "logical-retry", feature = "redirects")
 ))]
 pub(super) async fn drain_response_body(response: &mut Response, read_timeout: Option<Duration>) {
     let Ok(stream) = response.raw_bytes_stream() else {
-        return; // body already consumed; nothing to drain
+        return;
     };
     let mut remaining = DRAIN_MAX_BYTES;
     let mut stream = std::pin::pin!(stream);
-    // Cap the best-effort drain by the read budget when one is set so a
-    // slow-drip body cannot stall retry/redirect for the full
-    // `DRAIN_MAX_TIME` when the caller only tolerates a shorter read.
+    // Honor a shorter read timeout while draining.
     let cap = read_timeout.map_or(DRAIN_MAX_TIME, |read| read.min(DRAIN_MAX_TIME));
     let drain = async {
         while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
@@ -164,17 +170,7 @@ pub(super) async fn drain_response_body(response: &mut Response, read_timeout: O
     let _ = tokio::time::timeout(cap, drain).await;
 }
 
-/// Send a single HTTP request and return the streaming response.
-///
-/// This handles pool acquisition, timeout application, and body
-/// processing for one request/response cycle. It does NOT handle
-/// redirects—that is the responsibility of the redirect loop.
-///
-/// The implementation separates a preparation phase
-/// (`prepare::prepare_single_request`) from declarative transport selection
-/// (`route::select_route`); one common post-transport policy
-/// (`finalize::finalize_response`: decompression, decoded-size limiting,
-/// read-timeout and pool-lease attachment) applies to every route.
+/// Sends one request through preparation, routing, and finalization.
 #[allow(
     clippy::too_many_lines,
     reason = "the body is the prepare, route-select and finalize sequence for one request, and the order of those three phases is the behaviour"
@@ -189,32 +185,17 @@ pub(crate) async fn send_single_request(
     timeout: &Timeout,
 ) -> Result<Response> {
     let (prepared, guard) = prepare::prepare_single_request(inner, request, timeout).await?;
-    let prepare::PreparedRequest {
-        method,
-        url,
-        uri,
-        headers,
-        body,
-        version,
-        transport_hints,
-        proxied_target,
-        #[cfg(feature = "proxy")]
-        effective_proxy,
-        decompression_enabled,
-        max_decoded_body_size,
-        max_decompression_ratio,
-        timeout: hop_timeout,
-        remaining_total,
-        deadline,
-        failure_context,
-    } = prepared;
-
-    // `deadline` feeds the proxy multi-phase context; without the `proxy`
-    // feature no route consumes it.
+    let hop_timeout = prepared.timeout;
+    let deadline = prepared.deadline;
+    let decompression_enabled = prepared.decompression_enabled;
+    let max_decoded_body_size = prepared.max_decoded_body_size;
+    let max_decompression_ratio = prepared.max_decompression_ratio;
+    #[cfg(feature = "proxy")]
+    let via_proxy = prepared.effective_proxy.is_some();
     #[cfg(not(feature = "proxy"))]
-    let _ = &deadline;
+    let via_proxy = false;
     #[cfg(not(feature = "proxy"))]
-    let _ = &proxied_target;
+    let _ = &prepared.proxied_target;
 
     #[cfg(all(unix, feature = "advanced-routing"))]
     let has_uds = inner.uds_client.is_some();
@@ -222,26 +203,21 @@ pub(crate) async fn send_single_request(
     let has_uds = false;
     #[cfg(not(unix))]
     let has_uds = false;
-    #[cfg(feature = "proxy")]
-    let has_proxy = effective_proxy.is_some();
-    #[cfg(not(feature = "proxy"))]
-    let has_proxy = false;
-    // Advanced-route availability: in lean standard-route profiles the
-    // corresponding client state does not exist; advanced hints fail closed
-    // below instead of selecting an absent route.
+    let has_proxy = via_proxy;
+    // Lean profiles reject advanced hints because their clients lack those routes.
     #[cfg(all(feature = "proxy", feature = "advanced-routing"))]
     let has_direct_no_proxy = !has_proxy
-        && (transport_hints.resolved_target.is_some() || inner.direct_client.is_some())
+        && (prepared.transport_hints.resolved_target.is_some() || inner.direct_client.is_some())
         && !has_uds;
     #[cfg(all(feature = "proxy", not(feature = "advanced-routing")))]
     let has_direct_no_proxy = false;
     #[cfg(all(not(feature = "proxy"), feature = "advanced-routing"))]
-    let has_direct_no_proxy =
-        !has_uds && (transport_hints.resolved_target.is_some() || inner.direct_client.is_some());
+    let has_direct_no_proxy = !has_uds
+        && (prepared.transport_hints.resolved_target.is_some() || inner.direct_client.is_some());
     #[cfg(all(not(feature = "proxy"), not(feature = "advanced-routing")))]
     let has_direct_no_proxy = false;
     #[cfg(feature = "advanced-routing")]
-    let has_sni = transport_hints.sni_hostname.is_some();
+    let has_sni = prepared.transport_hints.sni_hostname.is_some();
     #[cfg(not(feature = "advanced-routing"))]
     let has_sni = false;
     #[cfg(feature = "advanced-routing")]
@@ -250,12 +226,12 @@ pub(crate) async fn send_single_request(
     let has_custom = false;
     #[cfg(not(feature = "advanced-routing"))]
     {
-        if transport_hints.resolved_target.is_some() {
+        if prepared.transport_hints.resolved_target.is_some() {
             return Err(Error::Unsupported(
                 "caller-supplied resolved destinations require the advanced-routing feature".into(),
             ));
         }
-        if transport_hints.sni_hostname.is_some() {
+        if prepared.transport_hints.sni_hostname.is_some() {
             return Err(Error::Unsupported(
                 "SNI override requires the advanced-routing feature".into(),
             ));
@@ -263,22 +239,11 @@ pub(crate) async fn send_single_request(
     }
     #[cfg(all(feature = "advanced-routing", feature = "proxy"))]
     if has_custom {
-        let arms = custom_dialing::CustomDialingState {
-            has_resolved_target: transport_hints.resolved_target.is_some(),
-            has_local_address_or_socket_options: inner.direct_connector_config.is_some(),
-            has_uds: inner.config.uds_configured,
-            #[cfg(feature = "http3")]
-            is_http3_only: matches!(
-                inner.config.http_version_policy,
-                crate::HttpVersionPolicy::Http3Only
-            ),
-            #[cfg(not(feature = "http3"))]
-            is_http3_only: false,
-            // The built-in-proxy arm is evaluated here, at the dispatch
-            // boundary, so it stays last in the ladder: the preparation phase
-            // already rejected the other arms before the pool was acquired.
-            has_built_in_proxy: Some(has_proxy),
-        };
+        let arms = custom_dialing::CustomDialingState::for_client(
+            inner,
+            &prepared.transport_hints,
+            Some(has_proxy),
+        );
         if let Some(conflict) = custom_dialing::custom_dialing_conflict(arms) {
             return Err(conflict.error());
         }
@@ -286,7 +251,7 @@ pub(crate) async fn send_single_request(
     #[cfg(feature = "http3")]
     let (use_h3, h3_alt) = h3_dispatch::decide_h3_use(
         inner,
-        &url,
+        &prepared.url,
         has_uds,
         has_proxy,
         has_sni,
@@ -304,7 +269,7 @@ pub(crate) async fn send_single_request(
         use_h3,
     );
     #[cfg(feature = "http3")]
-    if transport_hints.resolved_target.is_some() && use_h3 {
+    if prepared.transport_hints.resolved_target.is_some() && use_h3 {
         return Err(Error::Unsupported(
             "caller-supplied resolved destinations are incompatible with HTTP/3".into(),
         ));
@@ -314,63 +279,30 @@ pub(crate) async fn send_single_request(
         inner.transport_metrics.record_h3_attempted();
     }
 
-    // Declarative transport dispatch. Precedence is encoded in
-    // `route::select_route` and covered by direct unit tests; H3 never bypasses
-    // proxy rules because proxy routes are selected first.
+    // Route selection ensures proxy routes take precedence over H3.
     let response = match route {
         #[cfg(feature = "advanced-routing")]
-        route::TransportRoute::Uds => {
-            hyper_dispatch::send_uds_route(
-                inner,
-                method,
-                uri,
-                headers,
-                body,
-                version,
-                url,
-                &transport_hints,
-                remaining_total,
-                hop_timeout.read,
-            )
-            .await?
-        }
+        route::TransportRoute::Uds => hyper_dispatch::send_uds_route(inner, prepared).await?,
         #[cfg(feature = "advanced-routing")]
-        route::TransportRoute::Custom => {
-            hyper_dispatch::send_custom_route(
-                inner,
-                method,
-                uri,
-                headers,
-                body,
-                version,
-                url,
-                &transport_hints,
-                failure_context.as_deref(),
-                remaining_total,
-                hop_timeout.read,
-            )
-            .await?
-        }
+        route::TransportRoute::Custom => hyper_dispatch::send_custom_route(inner, prepared).await?,
         #[cfg(feature = "advanced-routing")]
-        route::TransportRoute::Direct => {
-            hyper_dispatch::send_direct_route(
-                inner,
-                method,
-                uri,
-                headers,
-                body,
-                version,
-                url,
-                &transport_hints,
-                failure_context.as_deref(),
-                remaining_total,
-                hop_timeout.read,
-            )
-            .await?
-        }
+        route::TransportRoute::Direct => hyper_dispatch::send_direct_route(inner, prepared).await?,
         route::TransportRoute::Proxy => {
             #[cfg(feature = "proxy")]
             {
+                let prepare::PreparedRequest {
+                    method,
+                    url,
+                    headers,
+                    body,
+                    version,
+                    transport_hints,
+                    proxied_target,
+                    effective_proxy,
+                    failure_context,
+                    remaining_total,
+                    ..
+                } = prepared;
                 proxy_dispatch::send_proxy_route(
                     inner,
                     &method,
@@ -390,78 +322,27 @@ pub(crate) async fn send_single_request(
             }
             #[cfg(not(feature = "proxy"))]
             {
-                let _ = (method, uri, headers, body, version);
                 return Err(Error::Unsupported("proxy support is not enabled".into()));
             }
         }
         #[cfg(feature = "advanced-routing")]
-        route::TransportRoute::SniDirect => {
-            hyper_dispatch::send_sni_route(
-                inner,
-                method,
-                uri,
-                headers,
-                body,
-                version,
-                url,
-                &transport_hints,
-                failure_context.as_deref(),
-                remaining_total,
-                hop_timeout.read,
-            )
-            .await?
-        }
+        route::TransportRoute::SniDirect => hyper_dispatch::send_sni_route(inner, prepared).await?,
         route::TransportRoute::H3 => {
             #[cfg(feature = "http3")]
             {
-                h3_dispatch::send_h3_route(
-                    inner,
-                    &method,
-                    &url,
-                    &headers,
-                    body,
-                    version,
-                    uri,
-                    h3_alt,
-                    hop_timeout,
-                    remaining_total,
-                    &transport_hints,
-                    failure_context.as_deref(),
-                )
-                .await?
+                h3_dispatch::send_h3_route(inner, prepared, h3_alt).await?
             }
             #[cfg(not(feature = "http3"))]
             {
-                let _ = (method, uri, headers, body, version);
                 return Err(Error::Unsupported("HTTP/3 support is not enabled".into()));
             }
         }
         route::TransportRoute::Standard => {
-            hyper_dispatch::send_hyper_request(
-                inner,
-                method,
-                url,
-                headers,
-                body,
-                version,
-                remaining_total,
-                &transport_hints,
-                failure_context.as_deref(),
-                hop_timeout.read,
-            )
-            .await?
+            hyper_dispatch::send_hyper_request(inner, prepared).await?
         }
     };
 
-    #[cfg(feature = "proxy")]
-    let via_proxy = effective_proxy.is_some();
-    #[cfg(not(feature = "proxy"))]
-    let via_proxy = false;
-
-    // Carry the final hop/attempt's absolute deadline into the returned
-    // body rather than assigning a fresh total after headers: retry and
-    // redirect loops already shrank `hop_timeout.total`, so this deadline
-    // is the remaining original logical budget.
+    // Preserve the remaining logical deadline for the response body.
     let total_deadline = match (deadline, hop_timeout.total) {
         (Some(deadline), Some(total)) => {
             Some(crate::timeout::ResponseDeadline::new(deadline, total))
@@ -503,10 +384,8 @@ where
     use crate::headers::Headers;
     use crate::http_origin::HttpOrigin;
     use crate::pool::OriginKey;
-    use crate::timeout::TimeoutPhase;
 
-    // Native transport facts come directly from `http::Uri`; never reparse
-    // through `url::Url`.
+    // Native routing uses `http::Uri` without reparsing through `url::Url`.
     let http_origin = HttpOrigin::from_uri(request.uri())?;
     #[cfg(feature = "proxy")]
     let explicit_port = request.uri().port_u16();
@@ -537,21 +416,7 @@ where
 
     #[cfg(feature = "advanced-routing")]
     if inner.config.dialer.is_some() {
-        let arms = custom_dialing::CustomDialingState {
-            has_resolved_target: transport_hints.resolved_target.is_some(),
-            has_local_address_or_socket_options: inner.direct_connector_config.is_some(),
-            has_uds: inner.config.uds_configured,
-            #[cfg(feature = "http3")]
-            is_http3_only: matches!(
-                inner.config.http_version_policy,
-                crate::HttpVersionPolicy::Http3Only
-            ),
-            #[cfg(not(feature = "http3"))]
-            is_http3_only: false,
-            // The native dispatch path has no built-in-proxy arm: native
-            // proxy frames are rejected above with their own diagnostic.
-            has_built_in_proxy: None,
-        };
+        let arms = custom_dialing::CustomDialingState::for_client(inner, &transport_hints, None);
         if let Some(conflict) = custom_dialing::custom_dialing_conflict(arms) {
             return Err(conflict.error());
         }
@@ -587,10 +452,6 @@ where
         }
     }
 
-    // Every validation above only borrowed request metadata. Once those
-    // checks have completed, decompose the caller-owned request so the
-    // method, URI, version, and HeaderMap move into the selected transport
-    // route together with the body.
     let (request_parts, request_body) = request.into_parts();
     let uri = prepare::resolve_native_request_uri(request_parts.uri, &transport_hints)?;
     let method = request_parts.method;
@@ -607,42 +468,11 @@ where
         .needs_origin_key()
         .then(|| OriginKey::from_origin(&http_origin));
     let started = std::time::Instant::now();
-    // Total wins ties (matching the body-deadline boundary).
-    let pool_deadline = match (timeout.pool, timeout.total) {
-        (Some(pool), Some(total)) if total <= pool => Some((total, TimeoutPhase::Total)),
-        (Some(pool), _) => Some((pool, TimeoutPhase::Pool)),
-        (None, Some(total)) => Some((total, TimeoutPhase::Total)),
-        (None, None) => None,
-    };
-    let guard = match pool_deadline {
-        Some((duration, phase)) => {
-            match tokio::time::timeout(duration, inner.pool.acquire(origin_key.as_ref())).await {
-                Ok(guard) => guard?,
-                Err(_) => {
-                    return Err(Error::Timeout {
-                        phase,
-                        elapsed: started.elapsed(),
-                    })
-                }
-            }
-        }
-        None => inner.pool.acquire(origin_key.as_ref()).await?,
-    };
+    let guard =
+        prepare::acquire_pool_guard(&inner.pool, origin_key.as_ref(), &timeout, started).await?;
 
-    let remaining_total = timeout
-        .total
-        .map(|total| total.saturating_sub(started.elapsed()));
-    // Skip dispatch with no remaining total budget instead of spending a pool
-    // slot and TCP connect only to fail on the deadline.
-    if remaining_total.is_some_and(|remaining| remaining.is_zero()) {
-        return Err(Error::Timeout {
-            phase: crate::timeout::TimeoutPhase::Total,
-            elapsed: started.elapsed(),
-        });
-    }
-    // Absolute native total deadline starts with the request lifecycle
-    // (pool admission), not the first frame poll, and never resets on DATA
-    // or trailer frames.
+    let remaining_total = prepare::remaining_total_or_timeout(&timeout, started)?;
+    // The total deadline covers pool admission and never resets per body frame.
     let total_deadline = timeout.total.map(|total| {
         crate::timeout::ResponseDeadline::new(
             crate::timeout::saturating_add_instant(started, total),
@@ -676,28 +506,23 @@ where
                     .uds_client
                     .as_ref()
                     .ok_or_else(|| Error::Unsupported("UDS client not available".into()))?;
-                let hyper_request = hyper_dispatch::build_http_request_owned(
-                    method,
-                    uri,
-                    version,
-                    headers,
-                    crate::transport::HyperRequestBody::new(body),
-                )?;
-                send_with_total_timeout(
-                    crate::transport::direct::send_raw_request(
-                        uds_client,
-                        hyper_request,
-                        trace,
-                        timeout.read,
-                        remaining_total,
-                    ),
+                send_native_raw_request(
+                    uds_client,
+                    NativeRawRequestParts {
+                        method,
+                        uri,
+                        version,
+                        headers,
+                        body,
+                    },
+                    trace,
+                    &timeout,
                     remaining_total,
                 )
                 .await?
             }
             #[cfg(not(unix))]
             {
-                let _ = (method, uri, headers, body, version);
                 return Err(Error::Unsupported(
                     "Unix domain sockets are not supported on this platform".into(),
                 ));
@@ -715,21 +540,17 @@ where
                     .ok_or_else(|| Error::Unsupported("custom dialer client not available".into()))?
                     .clone()
             };
-            let hyper_request = hyper_dispatch::build_http_request_owned(
-                method,
-                uri,
-                version,
-                headers,
-                crate::transport::HyperRequestBody::new(body),
-            )?;
-            send_with_total_timeout(
-                crate::transport::direct::send_raw_request(
-                    &custom_client,
-                    hyper_request,
-                    trace,
-                    timeout.read,
-                    remaining_total,
-                ),
+            send_native_raw_request(
+                &custom_client,
+                NativeRawRequestParts {
+                    method,
+                    uri,
+                    version,
+                    headers,
+                    body,
+                },
+                trace,
+                &timeout,
                 remaining_total,
             )
             .await?
@@ -752,21 +573,17 @@ where
                     .as_ref()
                     .ok_or_else(|| Error::Unsupported("direct client not available".into()))?
             };
-            let hyper_request = hyper_dispatch::build_http_request_owned(
-                method,
-                uri,
-                version,
-                headers,
-                crate::transport::HyperRequestBody::new(body),
-            )?;
-            send_with_total_timeout(
-                crate::transport::direct::send_raw_request(
-                    direct_client,
-                    hyper_request,
-                    trace,
-                    timeout.read,
-                    remaining_total,
-                ),
+            send_native_raw_request(
+                direct_client,
+                NativeRawRequestParts {
+                    method,
+                    uri,
+                    version,
+                    headers,
+                    body,
+                },
+                trace,
+                &timeout,
                 remaining_total,
             )
             .await?
@@ -777,21 +594,17 @@ where
                 Error::RequestBuild("SNI route selected without sni_hostname".into())
             })?;
             let sni_client = inner.sni_client(sni_hostname).await?;
-            let hyper_request = hyper_dispatch::build_http_request_owned(
-                method,
-                uri,
-                version,
-                headers,
-                crate::transport::HyperRequestBody::new(body),
-            )?;
-            send_with_total_timeout(
-                crate::transport::direct::send_raw_request(
-                    &sni_client,
-                    hyper_request,
-                    trace,
-                    timeout.read,
-                    remaining_total,
-                ),
+            send_native_raw_request(
+                &sni_client,
+                NativeRawRequestParts {
+                    method,
+                    uri,
+                    version,
+                    headers,
+                    body,
+                },
+                trace,
+                &timeout,
                 remaining_total,
             )
             .await?
@@ -800,21 +613,17 @@ where
             let hyper_client = inner.hyper_client.as_ref().ok_or_else(|| {
                 crate::http_version::missing_client_error(inner.config.http_version_policy)
             })?;
-            let hyper_request = hyper_dispatch::build_http_request_owned(
-                method,
-                uri,
-                version,
-                headers,
-                crate::transport::HyperRequestBody::new(body),
-            )?;
-            send_with_total_timeout(
-                crate::transport::direct::send_raw_request(
-                    hyper_client,
-                    hyper_request,
-                    trace,
-                    timeout.read,
-                    remaining_total,
-                ),
+            send_native_raw_request(
+                hyper_client,
+                NativeRawRequestParts {
+                    method,
+                    uri,
+                    version,
+                    headers,
+                    body,
+                },
+                trace,
+                &timeout,
                 remaining_total,
             )
             .await?
@@ -842,7 +651,7 @@ where
     Ok(http::Response::from_parts(parts, native_body))
 }
 
-/// Report that no HTTP protocol feature was selected for native bodies.
+/// Returns an error because no HTTP protocol feature is enabled.
 #[cfg(not(any(feature = "transport-http1", feature = "transport-http2")))]
 pub(crate) async fn send_native_http_body<B>(
     _inner: &ClientInner,
@@ -854,7 +663,7 @@ pub(crate) async fn send_native_http_body<B>(
     ))
 }
 
-/// Report that no HTTP protocol feature was selected.
+/// Returns an error because no HTTP protocol feature is enabled.
 #[cfg(all(
     not(any(feature = "transport-http1", feature = "transport-http2")),
     feature = "high-level-url"
@@ -875,13 +684,11 @@ mod tests {
 
     #[tokio::test]
     async fn total_timeout_wraps_transport_future() {
-        // No budget: the inner future passes through unchanged.
         let ok = send_with_total_timeout(async { Ok::<u32, Error>(7) }, None)
             .await
             .expect("passthrough");
         assert_eq!(ok, 7);
 
-        // Expired budget: the outer Total deadline wins without running long.
         let err = send_with_total_timeout(
             async {
                 tokio::time::sleep(Duration::from_secs(5)).await;

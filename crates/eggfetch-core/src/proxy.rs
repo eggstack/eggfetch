@@ -1,36 +1,7 @@
-//! Proxy subsystem for eggfetch.
+//! HTTP, CONNECT, and SOCKS5 proxy routing with redacted credentials.
 //!
-//! Provides HTTP proxy forwarding, HTTPS CONNECT tunneling, and
-//! SOCKS5 proxy support with secure authentication handling.
-//! Proxy logic is feature-gated behind the `proxy` feature.
-//!
-//! # Supported schemes
-//!
-//! - `http://` — HTTP proxy (forward HTTP targets, CONNECT for HTTPS)
-//! - `socks5://` and `socks5h://` — SOCKS5 proxying. The native API retains
-//!   the scheme distinction; the HTTPX compatibility facade normalizes both
-//!   schemes to the reference stack's hostname-at-proxy behavior.
-//!
-//! # Environment policy
-//!
-//! The native API does not read proxy environment variables. The Python
-//! compatibility facade performs HTTPX-compatible environment selection at
-//! its boundary before passing explicit routes to this crate.
-//!
-//! # TLS interception
-//!
-//! CONNECT tunneling does **not** perform TLS interception. The tunnel
-//! is a transparent byte stream between the client and the destination.
-//! If a corporate or inspection proxy performs TLS interception (MITM),
-//! certificate verification will succeed only if the proxy's CA
-//! certificate is trusted by the system or explicitly configured.
-//!
-//! # Security
-//!
-//! - Proxy passwords are never exposed in `Debug`, `Display`, logs,
-//!   or error messages.
-//! - `Proxy-Authorization` is never forwarded to the destination.
-//! - Credentials in proxy URLs are rejected with redacted errors.
+//! Native clients use explicit proxy configuration; CONNECT tunnels do not
+//! intercept destination TLS, and proxy authorization stays on the proxy leg.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -42,29 +13,14 @@ mod environment;
 mod identity;
 mod no_proxy;
 
-/// A single `NO_PROXY` bypass rule.
-///
-/// Parsed from individual entries in a comma-separated `NO_PROXY` string.
-/// Each variant represents a different matching strategy.
+/// One matching strategy for a comma-separated `NO_PROXY` rule set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoProxyRule {
     /// Matches everything.
     Wildcard,
-    /// Host/domain match without a leading dot.
-    ///
-    /// Uses label-boundary subdomain matching (`host == rule ||
-    /// host.ends_with("."+rule)`). Native `NoProxy::parse` creates this
-    /// variant for bare hosts, including IP literals like `127.0.0.1`.
+    /// Host and label-boundary subdomain match.
     Host(String),
-    /// Exact host match used by the HTTPX environment parser.
-    ///
-    /// `parse_httpx_ip_entry` maps IP literals (including bracketed IPv6)
-    /// to this variant for exact equality, while native parsing maps the
-    /// same literal to `Host`. The divergence is intentional and
-    /// documented: `should_bypass` agrees for exact hosts but `Host`
-    /// would also match subdomains (which IP literals never have). A
-    /// property test should assert that for IP literals both parsers agree
-    /// on bypass for exact matches.
+    /// Exact host match used by HTTPX environment parsing.
     HostExact(String),
     /// Domain suffix match (leading dot, e.g. `.example.com`).
     DomainSuffix(String),
@@ -91,57 +47,27 @@ pub enum NoProxyRule {
     },
 }
 
-/// `NO_PROXY` bypass rules for a proxy.
-///
-/// When a URL matches any bypass rule, the request is sent directly
-/// (without going through the proxy). Construct via [`NoProxy::parse`]
-/// with a comma-separated list of entries, then attach to a proxy with
-/// [`Proxy::no_proxy`].
-///
-/// Supported entry formats:
-/// - `*` — wildcard, matches everything
-/// - `localhost` — matches localhost and its loopback IP literals
-/// - `.example.com` — domain suffix match (matches subdomains, not the bare
-///   domain)
-/// - `example.com` — domain match (matches the bare domain and subdomains)
-/// - `example.com:8080` — host + port match (uses scheme default port
-///   when the URL has no explicit port)
-/// - `10.0.0.0/8` — native parser CIDR network; HTTPX compatibility
-///   parsing treats CIDR-looking entries as URL-pattern host text
-/// - `[::1]` or `[::1]:8080` — IPv6 literal, optionally with port
+/// Rules that cause matching requests to bypass a proxy.
 #[derive(Debug, Clone)]
 pub struct NoProxy {
     rules: Vec<NoProxyRule>,
 }
 
 impl NoProxy {
-    /// Parse a comma-separated list of `NO_PROXY` entries.
-    ///
-    /// Entries can be:
-    /// - `*` — wildcard, matches everything
-    /// - `localhost` — matches localhost and its loopback IP literals
-    /// - `.example.com` — domain suffix match
-    /// - `example.com` — exact host match
-    /// - `example.com:8080` — host + port match
-    /// - `[::1]` — IPv6 literal
-    /// - `[::1]:8080` — IPv6 literal + port
+    /// Parse native comma-separated `NO_PROXY` entries.
     ///
     /// # Errors
-    ///
-    /// Returns an error if a port number cannot be parsed.
+    /// Returns an error for malformed ports or CIDR entries.
     pub fn parse(s: &str) -> Result<Self> {
         Self::parse_with_localhost_mode(s, false)
     }
 
-    /// Parse rules using HTTPX 0.28.1 environment matching semantics.
+    /// Parse entries with HTTPX 0.28.1 environment matching semantics.
     ///
-    /// Unlike the native parser, a `localhost` entry matches only the
-    /// hostname `localhost`; it does not implicitly include loopback IPs.
+    /// `localhost` does not include loopback IPs.
     ///
     /// # Errors
-    ///
-    /// Returns an error when an entry cannot be represented by HTTPX's
-    /// environment URL-pattern conversion.
+    /// Returns an error for entries HTTPX cannot convert to URL patterns.
     pub fn parse_httpx(s: &str) -> Result<Self> {
         Self::parse_with_localhost_mode(s, true)
     }
@@ -175,14 +101,7 @@ impl NoProxy {
     }
 }
 
-/// Authentication credentials for proxy access.
-///
-/// Currently supports HTTP Basic authentication for proxies.
-///
-/// # Security
-///
-/// The `Debug` and `Display` implementations redact both username and
-/// password. Credentials are never exposed in error messages or logs.
+/// HTTP Basic proxy credentials; formatting and errors redact their values.
 #[derive(Clone)]
 pub enum ProxyAuth {
     /// HTTP Basic proxy authentication.
@@ -341,16 +260,7 @@ impl fmt::Debug for ProxyConfig {
 }
 
 impl ProxyConfig {
-    /// Return an opaque connection-affecting identity for internal caches.
-    /// It intentionally has no formatting implementation and therefore
-    /// cannot disclose credentials through diagnostics.
-    ///
-    /// The proxy TLS component uses the corrected opaque
-    /// `TlsConfig::connection_identity()` token: two proxy configs cloned
-    /// from the same base but with different connection-affecting TLS
-    /// policy (verification flags, trust roots, provider, mTLS identity,
-    /// version bounds, SNI) never alias, while unchanged clones share
-    /// identity and remain reusable.
+    /// Opaque cache identity that includes connection-affecting settings.
     #[cfg(feature = "proxy")]
     pub(crate) fn connection_identity(&self) -> Vec<u8> {
         identity::connection_identity(self)
@@ -430,18 +340,7 @@ impl ProxyConfig {
     }
 }
 
-/// An HTTP proxy configuration.
-///
-/// Defines how requests are routed through a proxy server. Supports
-/// HTTP forward proxying and HTTPS CONNECT tunneling.
-///
-/// # Example
-///
-/// ```no_run
-/// # use eggfetch_core::Proxy;
-/// let proxy = Proxy::all("http://proxy:8080")?;
-/// # Ok::<(), eggfetch_core::Error>(())
-/// ```
+/// Configuration for HTTP forward, CONNECT, or SOCKS5 proxy routing.
 #[derive(Clone)]
 pub struct Proxy {
     /// Proxy URI.
@@ -493,14 +392,10 @@ impl Proxy {
         })
     }
 
-    /// Create a proxy using HTTPX-compatible URL credentials.
-    ///
-    /// This compatibility-boundary constructor extracts percent-encoded
-    /// userinfo and delegates to the native credential-safe configuration.
+    /// Create a proxy and extract percent-encoded URL credentials.
     ///
     /// # Errors
-    ///
-    /// Returns an error when the URL, credentials, or proxy scheme is invalid.
+    /// Returns an error for invalid URLs, credentials, or schemes.
     pub fn all_compat(url: &str) -> Result<Self> {
         // As in `parse_proxy_url`: never echo `url` on parse failure, since
         // the redactor falls back to the raw input when parsing fails.
@@ -541,16 +436,10 @@ impl Proxy {
         })
     }
 
-    /// Create an HTTP-only proxy accepting inline URL credentials.
-    ///
-    /// Mirrors [`Proxy::all_compat`] for the `Http` routing rule: percent-
-    /// encoded userinfo is extracted into [`ProxyAuth`] rather than rejected.
-    /// Used by environment-proxy resolution, where `HTTP_PROXY` values
-    /// commonly embed `user:pass@` credentials.
+    /// Create an HTTP-only proxy and extract URL credentials.
     ///
     /// # Errors
-    ///
-    /// Returns an error when the URL, credentials, or proxy scheme is invalid.
+    /// Returns an error for invalid URLs, credentials, or schemes.
     pub fn http_compat(url: &str) -> Result<Self> {
         let mut proxy = Self::all_compat(url)?;
         proxy.rule = ProxyRule::Http;
@@ -575,16 +464,10 @@ impl Proxy {
         })
     }
 
-    /// Create an HTTPS-only proxy accepting inline URL credentials.
-    ///
-    /// Mirrors [`Proxy::all_compat`] for the `Https` routing rule. Used by
-    /// environment-proxy resolution, where `HTTPS_PROXY` values commonly
-    /// embed `user:pass@` credentials and the proxy endpoint serves as the
-    /// CONNECT proxy for HTTPS targets.
+    /// Create an HTTPS-only proxy and extract URL credentials.
     ///
     /// # Errors
-    ///
-    /// Returns an error when the URL, credentials, or proxy scheme is invalid.
+    /// Returns an error for invalid URLs, credentials, or schemes.
     pub fn https_compat(url: &str) -> Result<Self> {
         let mut proxy = Self::all_compat(url)?;
         proxy.rule = ProxyRule::Https;
@@ -637,16 +520,12 @@ impl Proxy {
         self
     }
 
-    /// Pin proxy TCP connections to caller-supplied physical peers.
+    /// Pin proxy TCP connections to caller-supplied peers, without DNS fallback.
     ///
-    /// The proxy URL remains the logical identity for proxy TLS SNI and
-    /// certificate verification. The addresses are attempted in order and
-    /// are never replaced by a system DNS lookup.
+    /// The proxy URL remains the TLS identity.
     ///
     /// # Errors
-    ///
-    /// Returns [`crate::Error::InvalidProxyUrl`] when the set is empty or an
-    /// address uses a port different from the proxy URL's effective port.
+    /// Returns [`crate::Error::InvalidProxyUrl`] for an empty set or port mismatch.
     pub fn resolved_addresses<I>(mut self, addresses: I) -> Result<Self>
     where
         I: IntoIterator<Item = SocketAddr>,
@@ -780,43 +659,11 @@ impl fmt::Display for Proxy {
     }
 }
 
-/// Explicit opt-in snapshot of proxy environment configuration.
+/// Explicit snapshot of proxy environment settings; never read implicitly.
 ///
-/// The native client never reads process environment implicitly. Construct
-/// this value explicitly — via [`ProxyEnvironment::from_map`] in tests or
-/// [`ProxyEnvironment::from_env`] at a call site — and hand it to
-/// [`crate::client::ClientBuilder::proxy_environment`] to preserve the
-/// command-line client's environment-proxy reachability.
-///
-/// # Precedence
-///
-/// For each of `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`,
-/// the lowercase variant wins when both cases are present and non-empty;
-/// otherwise the uppercase variant is used. Empty values are treated as
-/// absent. This matches the `urllib.request.getproxies()` precedence used
-/// by the Python compatibility facade.
-///
-/// # Routing
-///
-/// - `https` targets use `HTTPS_PROXY` / `https_proxy`, falling back to
-///   `ALL_PROXY` / `all_proxy`.
-/// - `http` targets use `HTTP_PROXY` / `http_proxy`, falling back to
-///   `ALL_PROXY` / `all_proxy`.
-/// - An `http://` proxy URL serves as the CONNECT proxy for HTTPS targets;
-///   `socks5://` / `socks5h://` values work wherever the existing proxy
-///   parser accepts them (no new SOCKS implementation).
-/// - `NO_PROXY` / `no_proxy` is parsed with the native [`NoProxy::parse`]
-///   (not the HTTPX-compat parser) and applied before proxy dispatch: a
-///   bypassed URL resolves to direct transport (`None`).
-///
-/// Proxy URLs without a scheme (e.g. `proxy:8080`) are normalized with an
-/// `http://` prefix, mirroring the Python facade's environment helper.
-/// Invalid proxy or `NO_PROXY` values fail closed with a redacted
-/// [`Error::InvalidProxyUrl`] rather than silently falling back to direct
-/// transport.
-///
-/// The snapshot owns its strings: later process-environment changes do not
-/// affect an already-constructed value.
+/// Lowercase keys win, empty values are absent, and scheme-specific keys
+/// precede `ALL_PROXY`. `NO_PROXY` uses native semantics; invalid settings
+/// fail closed with redacted errors.
 #[derive(Clone, Default)]
 #[allow(
     clippy::struct_field_names,
@@ -849,14 +696,7 @@ impl ProxyEnvironment {
         Self::default()
     }
 
-    /// Parse a supplied environment snapshot.
-    ///
-    /// Takes any iterator of `(key, value)` pairs so tests can supply maps
-    /// without mutating process environment. Only the eight conventional
-    /// keys are read (`HTTP_PROXY` / `http_proxy`, `HTTPS_PROXY` /
-    /// `https_proxy`, `ALL_PROXY` / `all_proxy`, `NO_PROXY` / `no_proxy`);
-    /// all other entries are ignored and no broader environment capture
-    /// occurs.
+    /// Build a snapshot from the conventional proxy environment keys.
     #[must_use]
     pub fn from_map<I, K, V>(vars: I) -> Self
     where
@@ -899,21 +739,13 @@ impl ProxyEnvironment {
         }
     }
 
-    /// Snapshot the current process environment once.
-    ///
-    /// This is the only entry point that touches `std::env`, and it copies
-    /// the relevant values into an owned snapshot. Prefer
-    /// [`ProxyEnvironment::from_map`] in tests to avoid global environment
-    /// mutation under parallelism.
+    /// Copy conventional proxy settings from the current process environment.
     #[must_use]
     pub fn from_env() -> Self {
         Self::from_map(std::env::vars())
     }
 
     /// Returns `true` when no proxy route is configured.
-    ///
-    /// A `NO_PROXY`-only snapshot still counts as empty: without an
-    /// `HTTP(S)_PROXY` / `ALL_PROXY` value there is nothing to route.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.http_proxy.is_none() && self.https_proxy.is_none() && self.all_proxy.is_none()
@@ -923,21 +755,12 @@ impl ProxyEnvironment {
     fn no_proxy_rules(&self) -> Result<Option<NoProxy>> {
         environment::parse_no_proxy(self.no_proxy.as_deref())
     }
-    /// Resolve the explicit proxy route for `url`.
+    /// Resolve an explicit proxy route, or `None` for direct transport.
     ///
-    /// Returns `Ok(None)` for direct transport: no proxy configured for the
-    /// URL's scheme, or `NO_PROXY` bypasses it. Returns `Ok(Some(proxy))`
-    /// with the proxy's `NO_PROXY` rules attached. Returns a redacted
-    /// [`Error::InvalidProxyUrl`] for invalid proxy or `NO_PROXY` values
-    /// (fail closed; never silently direct).
-    ///
-    /// Only `http` and `https` targets are proxied; other schemes resolve
-    /// to direct transport.
+    /// Invalid proxy settings fail closed.
     ///
     /// # Errors
-    ///
-    /// Returns [`Error::InvalidProxyUrl`] when a configured proxy URL or
-    /// the `NO_PROXY` value cannot be parsed.
+    /// Returns [`Error::InvalidProxyUrl`] for malformed proxy or bypass settings.
     pub fn resolve(&self, url: &url::Url) -> Result<Option<Proxy>> {
         let no_proxy = self.no_proxy_rules()?;
         if let Some(ref rules) = no_proxy {
@@ -967,18 +790,10 @@ impl ProxyEnvironment {
         Ok(Some(proxy))
     }
 
-    /// Expand the snapshot into explicit scheme-scoped proxies.
-    ///
-    /// Returns up to three proxies (`Http`, `Https`, `All` for the
-    /// configured values) in specific-before-fallback order, each carrying
-    /// the snapshot's `NO_PROXY` rules. Used by
-    /// [`crate::client::ClientBuilder::proxy_environment`]. Fails closed on
-    /// invalid values with a redacted error.
+    /// Build scheme-scoped proxies with the snapshot's bypass rules.
     ///
     /// # Errors
-    ///
-    /// Returns [`Error::InvalidProxyUrl`] when any configured proxy URL or
-    /// the `NO_PROXY` value cannot be parsed.
+    /// Returns [`Error::InvalidProxyUrl`] for malformed settings.
     pub fn client_proxies(&self) -> Result<Vec<Proxy>> {
         let no_proxy = self.no_proxy_rules()?;
         let mut proxies = Vec::new();
@@ -1011,22 +826,9 @@ impl ProxyEnvironment {
     }
 }
 
-/// Parse and validate a proxy URL.
-///
-/// Requirements:
-/// - scheme must be `http`, `https`, `socks5`, or `socks5h`
-/// - host must be present
-/// - no fragment
-/// - no query string
-/// - for `http`/`https`: userinfo is rejected here (use the `*_compat`
-///   constructors, which extract it into [`ProxyAuth`])
-/// - for `socks5`/`socks5h`: inline userinfo is accepted and validated
+/// Validate proxy URL scheme, host, query, fragment, and credential policy.
 fn parse_proxy_url(url_str: &str) -> Result<url::Url> {
-    // Deliberately do not echo `url_str` into the error: parsing has
-    // failed, so `redact_url_string` would fall back to the raw input
-    // (potentially containing credentials). `url::ParseError` renders
-    // only a static description and never embeds the input. This mirrors
-    // the client-side URL parser's handling of the same hazard.
+    // Parse errors omit the raw URL to avoid leaking embedded credentials.
     let url = url::Url::parse(url_str)
         .map_err(|e| Error::InvalidProxyUrl(format!("invalid proxy URL: {e}")))?;
 
@@ -1039,10 +841,7 @@ fn parse_proxy_url(url_str: &str) -> Result<url::Url> {
             }
         }
         "socks5" | "socks5h" => {
-            // SOCKS5 proxies accept inline credentials in the URL.
-            // Validate them at construction so CR/LF never reaches the
-            // SOCKS5 username/password subnegotiation payload (the
-            // `config()` extractor cannot fail).
+            // Reject controls before credentials reach SOCKS5 subnegotiation.
             let username = percent_encoding::percent_decode_str(url.username()).decode_utf8_lossy();
             let password = percent_encoding::percent_decode_str(url.password().unwrap_or(""))
                 .decode_utf8_lossy();
@@ -1132,8 +931,6 @@ mod tests {
         assert_eq!(proxy.rule(), ProxyRule::Http);
         assert!(proxy.config().auth().is_some());
     }
-
-    // --- ProxyEnvironment tests (supplied snapshots; never mutate process env) ---
 
     fn https_url() -> url::Url {
         url::Url::parse("https://example.com/resource").unwrap()
@@ -1551,10 +1348,7 @@ mod tests {
 
     #[test]
     fn proxy_auth_control_domain_remains_intentionally_narrower() {
-        // ProxyAuth predates the wire helper and its accepted domain is part
-        // of the existing core contract.  Keep the difference explicit:
-        // the wire owner rejects all controls, while ProxyAuth only rejects
-        // CR/LF/NUL before its value reaches the CONNECT serializer.
+        // These accepted control bytes differ from the CONNECT helper's policy.
         assert!(ProxyAuth::basic("u\t", "p").is_ok());
         assert!(eggfetch_http_connect::basic_auth_value("u\t", "p").is_err());
         assert!(ProxyAuth::basic("u\u{7f}", "p").is_ok());
@@ -2077,15 +1871,7 @@ mod tests {
     }
 }
 
-/// Parse a raw proxy CONNECT response from bytes.
-///
-/// Feed arbitrary bytes through the proxy response parser. Returns
-/// `(status_code, headers)` on success, or an error for malformed input.
-///
-/// # Internal use
-///
-/// This is a testing/fuzzing entry point. It is not part of the stable
-/// public API.
+/// Parse a bounded raw CONNECT response for tests and fuzzing.
 #[doc(hidden)]
 pub fn parse_proxy_response_bytes(
     data: &[u8],
@@ -2094,22 +1880,26 @@ pub fn parse_proxy_response_bytes(
         let newline = data.iter().position(|&byte| byte == b'\n').ok_or_else(|| {
             Error::MalformedProxyResponse("proxy closed connection before end of line".into())
         })?;
-        let (line, remaining) = data.split_at(newline + 1);
-        let mut line = &line[..newline];
-        if line.last() == Some(&b'\r') {
-            line = &line[..line.len() - 1];
+        let line = &data[..newline];
+        let Some(line) = line.strip_suffix(b"\r") else {
+            return Err(Error::MalformedProxyResponse(
+                "proxy response line did not end with CRLF".into(),
+            ));
+        };
+        if line.contains(&b'\r') {
+            return Err(Error::MalformedProxyResponse(
+                "proxy response line contains an embedded CR".into(),
+            ));
         }
         if line.len() > max_len {
             return Err(Error::MalformedProxyResponse(format!(
                 "proxy response line exceeded maximum length of {max_len} bytes"
             )));
         }
-        Ok((line, remaining))
+        Ok((line, &data[newline + 1..]))
     }
 
-    // This adapter intentionally retains its core error taxonomy and UTF-8
-    // result shape for fuzz/tests, but its bounds are owned by the shared
-    // wire crate so they cannot silently drift from production CONNECT.
+    // Share production CONNECT bounds while preserving this adapter's result shape.
     let limits = eggfetch_http_connect::ConnectResponseLimits::default();
 
     let (status_line, mut remaining) = read_line(data, limits.max_status_line)?;
@@ -2121,14 +1911,27 @@ pub fn parse_proxy_response_bytes(
             "proxy closed connection before response".into(),
         ));
     }
-    let mut parts = status_line.splitn(3, ' ');
-    let _version = parts.next();
-    let status_code = parts
-        .next()
-        .and_then(|part| part.parse::<u16>().ok())
-        .ok_or_else(|| {
-            Error::MalformedProxyResponse(format!("invalid status line: {status_line}"))
-        })?;
+    let space = status_line.find(' ').ok_or_else(|| {
+        Error::MalformedProxyResponse(format!("invalid status line: {status_line}"))
+    })?;
+    let version = &status_line[..space];
+    if version != "HTTP/1.0" && version != "HTTP/1.1" {
+        return Err(Error::MalformedProxyResponse(format!(
+            "invalid status line: {status_line}"
+        )));
+    }
+    let rest = &status_line[space + 1..];
+    if rest.len() < 3
+        || !rest.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+        || (rest.len() > 3 && rest.as_bytes()[3] != b' ')
+    {
+        return Err(Error::MalformedProxyResponse(format!(
+            "invalid status line: {status_line}"
+        )));
+    }
+    let status_code = rest[..3].parse::<u16>().map_err(|_| {
+        Error::MalformedProxyResponse(format!("invalid status line: {status_line}"))
+    })?;
 
     let mut headers = Vec::new();
     let mut total_header_bytes = 0usize;

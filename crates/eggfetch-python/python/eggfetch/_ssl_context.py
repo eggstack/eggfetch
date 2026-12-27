@@ -1,15 +1,12 @@
 """SSL context snapshot model and representability classifier.
 
-This module provides:
-- ``_SSLContextSnapshot``: a frozen representation of the extractable state
-  from a Python ``ssl.SSLContext``.
-- ``_classify_context``: a conservative classifier that determines whether
-  a context can be faithfully translated to eggfetch's rustls backend.
-- ``_eggfetch_ssl_registry``: a weak-keyed registry that remembers metadata
-  for contexts created by ``eggfetch.compat.httpx.create_ssl_context()``.
+Provides ``_SSLContextSnapshot`` (frozen extractable state),
+``_classify_context`` (conservative rustls representability classifier), and
+``_eggfetch_ssl_registry`` (weak-keyed metadata for contexts created by
+``eggfetch.compat.httpx.create_ssl_context()``).
 
-No ``unsafe`` code, no OpenSSL pointer extraction, no logging of private
-key material.
+No ``unsafe`` code, no OpenSSL pointer extraction, no logging of private key
+material.
 """
 
 from __future__ import annotations
@@ -26,13 +23,11 @@ if typing.TYPE_CHECKING:
     from typing import Any
 
 
-# ── Maximum extraction bounds ─────────────────────────────────────────
 
 _MAX_CA_CERTS = 256
 _MAX_CA_TOTAL_BYTES = 2 * 1024 * 1024  # 2 MiB
 
 
-# ── Snapshot model ────────────────────────────────────────────────────
 
 
 class _SSLContextSnapshot:
@@ -147,19 +142,10 @@ def _options_fingerprint(ctx: ssl.SSLContext) -> str | None:
 def _detect_client_cert(ctx: ssl.SSLContext) -> bool:
     """Return True if the context appears to have a loaded client cert.
 
-    This is a coarse public-API-only check. Python's ``ssl.SSLContext``
-    does not expose whether ``load_cert_chain()`` has been called through
-    any documented public API, so the only safe answer is ``False``:
-    detection of true mTLS provenance belongs to the registry layer
-    (helper-created contexts carry ``cert_path``/``key_path`` metadata),
-    and external contexts are rejected upstream in ``_classify_context``
-    when we cannot prove their exact state.
-
-    Returning ``False`` unconditionally keeps the fingerprint stable
-    across registration and lookups. The ``has_client_cert`` snapshot
-    field is therefore effectively unused for safety; the actual
-    fail-closed behavior comes from the registry's classification path
-    and the conservative external-context rejection.
+    Python's public ``ssl.SSLContext`` API does not expose whether
+    ``load_cert_chain()`` ran, so this always returns ``False`` and keeps the
+    fingerprint stable. Client-cert provenance comes from registry metadata;
+    external contexts without provable state are rejected upstream.
     """
     return False
 
@@ -222,7 +208,6 @@ def _extract_version(ctx: ssl.SSLContext, attr: str) -> int | None:
     return None
 
 
-# ── Representability classifier ───────────────────────────────────────
 
 
 class Classification:
@@ -242,26 +227,18 @@ def _classify_context(
 ) -> str:
     """Classify an SSLContext for eggfetch transport translation.
 
-    Returns one of:
-    - ``Classification.EXACTLY_REPRESENTABLE``
-    - ``Classification.REPRESENTABLE_WITH_DEFAULTS``
-    - ``Classification.UNREPRESENTABLE``
-
-    The classification is conservative: any state that cannot be proven
-    to map exactly to rustls triggers rejection.  This is the second
-    line of defense behind the construction fingerprint stored in the
-    registry; classification is also used for caller-created contexts
-    that the registry does not know about.
+    Returns ``Classification.EXACTLY_REPRESENTABLE``,
+    ``REPRESENTABLE_WITH_DEFAULTS``, or ``UNREPRESENTABLE``. Conservative:
+    any state that cannot be proven to map exactly to rustls is rejected.
+    This backs up the registry construction fingerprint and also classifies
+    caller-created contexts unknown to the registry.
     """
     if snapshot is None:
         snapshot = snapshot_context(ctx)
 
-    # ── TLS version bounds ────────────────────────────────────────
-    # Python ssl module uses two value systems:
-    # - Default sentinels: minimum_version=-2 (TLSv1_2), maximum_version=-1 (TLSv1_3)
-    # - Explicit constants: ssl.TLSVersion.TLSv1_1=770, TLSv1_2=771, TLSv1_3=772
-    # Only TLS 1.2 (771) and 1.3 (772) are representable by rustls.
-    # Default sentinels (-2, -1) are safe and should not trigger rejection.
+    # Two version systems: default sentinels (-2 min/-1 max) and explicit wire
+    # constants (TLS 1.2=771, 1.3=772). Only 1.2/1.3 are representable by
+    # rustls; sentinels are safe and must not reject.
     _TLS_1_2_WIRE = 771
     _TLS_1_3_WIRE = 772
     if snapshot.min_version is not None:
@@ -273,7 +250,6 @@ def _classify_context(
             # Explicit version above TLS 1.3
             return Classification.UNREPRESENTABLE
 
-    # ── Verification mode ─────────────────────────────────────────
     if snapshot.verify_mode == ssl.CERT_NONE:
         if snapshot.check_hostname:
             # CERT_NONE + check_hostname is an invalid combination in
@@ -286,21 +262,16 @@ def _classify_context(
         # Unknown verify mode value
         return Classification.UNREPRESENTABLE
 
-    # ── Custom ciphers ────────────────────────────────────────────
     # Compare the captured fingerprint, not a second live read.  The
     # snapshot is the consistency boundary for all classifier decisions.
     if snapshot.cipher_fingerprint != _DEFAULT_CIPHER_FINGERPRINT:
         return Classification.UNREPRESENTABLE
 
-    # ── Options flags ─────────────────────────────────────────────
     if hasattr(ctx, "options"):
         options = ctx.options
-        # Reject options that change handshake or security semantics in
-        # ways rustls cannot represent. Version-disable flags
-        # (OP_NO_SSLv*/OP_NO_TLSv1*), OP_NO_COMPRESSION, bug-workaround
-        # toggles, and OP_CIPHER_SERVER_PREFERENCE (server-side only;
-        # present in CPython's default client options bitmask) are safe
-        # to ignore; everything security-semantic below fails closed.
+        # Version-disable flags, OP_NO_COMPRESSION, bug-workaround toggles, and
+        # server-only OP_CIPHER_SERVER_PREFERENCE are safe to ignore; all other
+        # security-semantic options fail closed.
         _BLOCKED_OPTIONS = 0
         for name in (
             "OP_PRIORITIZE_CHACHA",
@@ -315,35 +286,22 @@ def _classify_context(
         if _BLOCKED_OPTIONS and (options & _BLOCKED_OPTIONS):
             return Classification.UNREPRESENTABLE
 
-    # ── ALPN / NPN ───────────────────────────────────────────────
-    # ALPN is owned by eggfetch's transport layer.  We cannot inspect
-    # configured ALPN via public Python APIs, so we rely on the registry
-    # for contexts created by our helper and conservative rejection of
-    # unknown subclasses for third-party contexts.
+    # ALPN is owned by eggfetch's transport layer; public Python APIs cannot
+    # inspect configured ALPN, so helper-created contexts rely on the registry
+    # and third-party contexts fail closed.
 
-    # ── External context unobservable state ──────────────────────
-    # For external (non-EggFetch-registered) contexts, we cannot
-    # observe client cert loading, ALPN mutations, or other opaque
-    # state through public Python APIs.  We reject non-standard
-    # subclasses (class_name != "SSLContext") because we cannot
-    # prove every connection-relevant semantic is represented.
-    # Standard ssl.SSLContext instances are accepted as a bounded
-    # difference: their verify_mode, check_hostname, CA certs,
-    # min/max_version, and cipher state are all observable through
-    # documented public APIs.
+    # External contexts can hide client certs or ALPN mutations, so reject
+    # non-standard subclasses (class_name != "SSLContext"); plain SSLContext
+    # instances are observable enough for bounded translation.
     if not _eggfetch_ssl_registry.is_eggfetch_context(ctx):
         if snapshot.class_name != "SSLContext":
             return Classification.UNREPRESENTABLE
 
-    # ── CA certificates ───────────────────────────────────────────
-    # The CA count is no longer compared against the default trust
-    # store.  Custom CAs (regardless of count) are always passed
-    # through as DER bytes so rustls builds an exact trust store
-    # from the actual anchors.
+    # Custom CAs are passed as DER anchors regardless of count, so rustls
+    # builds an exact trust store; no default-store comparison is needed.
     if snapshot.ca_certs_der:
         return Classification.EXACTLY_REPRESENTABLE
 
-    # ── Default context ───────────────────────────────────────────
     # A standard ``ssl.SSLContext`` subclass (e.g. ``create_default_context()``
     # with no custom trust) uses system/WebPKI roots and is exactly
     # representable.
@@ -354,7 +312,6 @@ def _classify_context(
     return Classification.UNREPRESENTABLE
 
 
-# ── Weak registry for EggFetch-created contexts ───────────────────────
 
 
 class _EggfetchSSLRegistry:
@@ -435,11 +392,8 @@ class _EggfetchSSLRegistry:
                 return {"passthrough": True}
             current_fp = snapshot_context(ctx).fingerprint()
             if current_fp != meta["fingerprint"]:
-                # Live mutation detected.  The caller might have
-                # replaced CAs, changed verify_mode, swapped ciphers,
-                # or loaded an external client cert.  We must not reuse
-                # the stored construction metadata because it no
-                # longer describes the live context.
+                # Live mutation (CAs, verify_mode, ciphers, client cert):
+                # drop the entry so stale construction metadata is not reused.
                 del self._entries[ctx]
                 return None
             return dict(meta)
@@ -498,7 +452,6 @@ def _export_ssl_context_state(ctx: ssl.SSLContext) -> dict[str, Any]:
     }
 
 
-# ── Convenience: build eggfetch verify/cert kwargs from context ───────
 
 
 def context_to_eggfetch_kwargs(
@@ -506,29 +459,13 @@ def context_to_eggfetch_kwargs(
 ) -> dict[str, Any]:
     """Convert an SSLContext to kwargs suitable for ``eggfetch.Client()``.
 
-    Translation rules (fail-closed):
-
-    - Helper-created contexts whose live public state matches the
-      construction fingerprint reuse the stored metadata.  mTLS
-      identity is only carried when the stored ``cert_path`` is set.
-    - Helper-created contexts whose live state has been mutated lose
-      their stored metadata and are reclassified from the live
-      snapshot.  mTLS identity is dropped (no path provenance).
-    - Caller-created contexts are classified from a live snapshot.
-      Custom CAs (any count) are passed as DER bytes — never compared
-      against default-trust heuristics.  Custom ciphers, ALPN, or
-      client certificates without extraction-safe provenance cause
-      rejection.
-    - External client certificates (mTLS) without helper path
-      provenance cannot be exported safely and are NOT carried:
-      translation is verify-only (no ``cert`` key). A server that
-      requires mTLS will then fail the handshake for lack of client
-      identity; where the server makes client certs optional the
-      request proceeds without client identity. Callers needing
-      mTLS must use ``create_ssl_context(cert=...)`` or pass
-      ``cert=`` explicitly.
-
-    Raises ``TypeError`` if the context cannot be represented.
+    Fail-closed: helper contexts matching their construction fingerprint reuse
+    stored metadata (mTLS identity only when ``cert_path`` is set); mutated or
+    caller-created contexts are classified from a live snapshot, with custom CAs
+    passed as DER anchors. External client certs without helper path provenance
+    are not carried (verify-only, no ``cert`` key), so mTLS callers must use
+    ``create_ssl_context(cert=...)`` or pass ``cert=`` explicitly. Raises
+    ``TypeError`` when unrepresentable.
     """
     # Check the registry first.
     meta = _eggfetch_ssl_registry.get(ctx)
@@ -566,10 +503,8 @@ def context_to_eggfetch_kwargs(
     if snapshot.verify_mode == ssl.CERT_NONE:
         kwargs["verify"] = False
     elif snapshot.ca_certs_der:
-        # Always carry the actual DER anchors.  We never infer default
-        # trust from CA count or from a comparison to the system/certifi
-        # store; two CA stores with similar cardinality are not
-        # equivalent.
+        # Carry the actual DER anchors: CA count or system-store similarity
+        # does not imply trust-store equivalence.
         kwargs["verify"] = snapshot.ca_certs_der
     else:
         # Standard verified context (certifi, system roots, or

@@ -76,9 +76,13 @@ class TestStreamBaseClasses:
         assert chunks == [b"hello"]
 
     def test_byte_stream_empty(self):
-        stream = ByteStream()
+        stream = ByteStream(b"")
         chunks = list(stream)
         assert chunks == [b""]
+
+    def test_byte_stream_requires_stream_argument(self):
+        with pytest.raises(TypeError):
+            ByteStream()  # type: ignore[call-arg]
 
     def test_byte_stream_close(self):
         stream = ByteStream(b"test")

@@ -15,9 +15,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     """Minimal test server that echoes request details."""
@@ -86,9 +83,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Package imports
-# ---------------------------------------------------------------------------
 
 class TestPackageImports:
     def test_import_version(self):
@@ -129,9 +123,6 @@ class TestPackageImports:
         assert issubclass(eggfetch.HTTPStatusError, eggfetch.EggfetchError)
 
 
-# ---------------------------------------------------------------------------
-# Top-level helpers
-# ---------------------------------------------------------------------------
 
 class TestTopLevelGet:
     def test_get_returns_response(self, server):
@@ -232,9 +223,6 @@ class TestParams:
             eggfetch.get(f"{server}/search", params=123)
 
 
-# ---------------------------------------------------------------------------
-# Client
-# ---------------------------------------------------------------------------
 
 class TestClient:
     def test_client_context_manager(self, server):
@@ -276,9 +264,6 @@ class TestClient:
         assert client.is_closed
 
 
-# ---------------------------------------------------------------------------
-# Timeout
-# ---------------------------------------------------------------------------
 
 class TestTimeout:
     def test_scalar_timeout(self, server):
@@ -319,9 +304,6 @@ class TestTimeout:
             eggfetch.get(f"{server}/hello", timeout=True)
 
 
-# ---------------------------------------------------------------------------
-# Socket options validation
-# ---------------------------------------------------------------------------
 
 class TestSocketOptionsValidation:
     def test_four_element_forms_rejected_uniformly_with_value_error(self):
@@ -343,9 +325,6 @@ class TestSocketOptionsValidation:
             eggfetch.Client(socket_options=malformed)
 
 
-# ---------------------------------------------------------------------------
-# Limits validation
-# ---------------------------------------------------------------------------
 
 class TestLimitsValidation:
     def test_keepalive_expiry_rejects_non_finite_and_negative(self):
@@ -361,9 +340,6 @@ class TestLimitsValidation:
         assert limits.keepalive_expiry == 0.0
 
 
-# ---------------------------------------------------------------------------
-# Error mapping
-# ---------------------------------------------------------------------------
 
 class TestErrors:
     def test_invalid_url(self):
@@ -386,9 +362,6 @@ class TestErrors:
         assert issubclass(eggfetch.HTTPStatusError, eggfetch.EggfetchError)
 
 
-# ---------------------------------------------------------------------------
-# Unsupported kwargs
-# ---------------------------------------------------------------------------
 
 class TestUnsupportedKwargs:
     def test_unsupported_kwarg_top_level(self, server):
@@ -401,9 +374,6 @@ class TestUnsupportedKwargs:
                 client.get(f"{server}/hello", json={"key": "value"})
 
 
-# ---------------------------------------------------------------------------
-# Body kwargs: content, data, json
-# ---------------------------------------------------------------------------
 
 class TestContent:
     def test_content_dict_rejected(self, server):
@@ -522,9 +492,6 @@ class TestBodyConflict:
             )
 
 
-# ---------------------------------------------------------------------------
-# Client body kwargs
-# ---------------------------------------------------------------------------
 
 class TestClientBodyKwargs:
     def test_client_json(self, server):

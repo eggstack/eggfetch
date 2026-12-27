@@ -1,15 +1,7 @@
-//! Unified response-body timeout: per-chunk read inactivity plus the
-//! absolute native total deadline.
+//! Response-body read inactivity and absolute total deadline enforcement.
 //!
-//! The total deadline is an absolute `std::time::Instant` computed once at
-//! request preparation and never reset. Timers are created lazily on first
-//! body poll in the consuming runtime so a response handed to another
-//! runtime (e.g. the synchronous Python adapter) never carries a
-//! runtime-bound `Sleep` across the boundary. An already-expired total
-//! deadline wins before polling the inner body, and when both deadlines are
-//! observably expired at the same poll boundary `Total` is preferred as the
-//! outer lifecycle cap. A ready chunk that arrives at or after the absolute
-//! deadline never extends the request.
+//! Timers start on the consuming runtime's first poll; the total deadline
+//! remains absolute and takes precedence when expired.
 
 use std::future::Future as _;
 use std::pin::Pin;
@@ -25,22 +17,116 @@ use crate::body::BoxBytesStream;
 use crate::error::{Error, Result};
 use crate::timeout::{ResponseDeadline, TimeoutPhase};
 
+pub(crate) struct BodyDeadlineGate {
+    read: Option<Duration>,
+    read_sleep: Option<Pin<Box<Sleep>>>,
+    total: Option<ResponseDeadline>,
+    total_sleep: Option<Pin<Box<Sleep>>>,
+    started: bool,
+}
+
+impl BodyDeadlineGate {
+    pub(crate) fn new(read: Option<Duration>, total: Option<ResponseDeadline>) -> Self {
+        Self {
+            read,
+            read_sleep: None,
+            total,
+            total_sleep: None,
+            started: false,
+        }
+    }
+
+    pub(crate) fn read_timeout(&self) -> Option<Duration> {
+        self.read
+    }
+
+    fn total_timeout_error(total: &ResponseDeadline) -> Error {
+        Error::Timeout {
+            phase: TimeoutPhase::Total,
+            elapsed: total.elapsed(),
+        }
+    }
+
+    pub(crate) fn start(&mut self) -> Option<Error> {
+        if self.started {
+            return None;
+        }
+        self.started = true;
+        if let Some(total) = self.total.as_ref() {
+            if total.is_expired() {
+                return Some(Self::total_timeout_error(total));
+            }
+            let tokio_deadline = Instant::from_std(total.deadline());
+            self.total_sleep = Some(Box::pin(tokio::time::sleep_until(tokio_deadline)));
+        }
+        if let Some(read) = self.read {
+            self.read_sleep = Some(Box::pin(tokio::time::sleep(read)));
+        }
+        None
+    }
+
+    pub(crate) fn check_total(&mut self) -> Option<Error> {
+        let expired = match self.total.as_ref() {
+            Some(total) if total.is_expired() => Some(Self::total_timeout_error(total)),
+            _ => None,
+        };
+        if expired.is_some() {
+            self.clear_timers();
+        }
+        expired
+    }
+
+    pub(crate) fn on_ready(&mut self) -> Option<Error> {
+        if let Some(error) = self.check_total() {
+            return Some(error);
+        }
+        if let (Some(read_sleep), Some(read)) = (self.read_sleep.as_mut(), self.read.as_ref()) {
+            let next = crate::timeout::saturating_tokio_now_plus(*read);
+            read_sleep.as_mut().reset(next);
+        }
+        None
+    }
+
+    pub(crate) fn clear_timers(&mut self) {
+        self.read_sleep = None;
+        self.total_sleep = None;
+    }
+
+    pub(crate) fn poll_pending(&mut self, cx: &mut Context<'_>) -> Poll<Error> {
+        let total_fired = match self.total_sleep.as_mut() {
+            Some(sleep) => sleep.as_mut().poll(cx).is_ready(),
+            None => false,
+        };
+        if total_fired {
+            if let Some(total) = self.total.as_ref() {
+                let error = Self::total_timeout_error(total);
+                self.clear_timers();
+                return Poll::Ready(error);
+            }
+        }
+        if let (Some(read_sleep), Some(read)) = (self.read_sleep.as_mut(), self.read.as_ref()) {
+            if read_sleep.as_mut().poll(cx).is_ready() {
+                let elapsed = *read;
+                self.clear_timers();
+                return Poll::Ready(Error::Timeout {
+                    phase: TimeoutPhase::Read,
+                    elapsed,
+                });
+            }
+        }
+        Poll::Pending
+    }
+}
+
 pin_project! {
-    /// Stream wrapper enforcing read inactivity and absolute total deadlines.
+    /// Stream wrapper enforcing read inactivity and total deadlines.
     ///
-    /// After emitting a timeout error the stream fuses: the next poll
-    /// returns `None` so repeated polling does not repeatedly emit errors.
-    /// The outer lease wrapper releases the pool permit on that terminal
-    /// error/EOF; dropping remains ordinary cancellation.
+    /// Fuses after a timeout error; dropping remains cancellation.
     #[must_use = "streams do nothing unless polled"]
     pub struct BodyTimeoutStream<S> {
         #[pin]
         inner: S,
-        read: Option<Duration>,
-        read_deadline: Option<Pin<Box<Sleep>>>,
-        total: Option<ResponseDeadline>,
-        total_sleep: Option<Pin<Box<Sleep>>>,
-        started: bool,
+        gate: BodyDeadlineGate,
         timed_out: bool,
     }
 }
@@ -51,19 +137,8 @@ impl<S> BodyTimeoutStream<S> {
     pub(crate) fn new(stream: S, read: Option<Duration>, total: Option<ResponseDeadline>) -> Self {
         Self {
             inner: stream,
-            read,
-            read_deadline: None,
-            total,
-            total_sleep: None,
-            started: false,
+            gate: BodyDeadlineGate::new(read, total),
             timed_out: false,
-        }
-    }
-
-    fn total_timeout_error(total: &ResponseDeadline) -> Error {
-        Error::Timeout {
-            phase: TimeoutPhase::Total,
-            elapsed: total.elapsed(),
         }
     }
 }
@@ -81,112 +156,44 @@ where
             return Poll::Ready(None);
         }
 
-        // First poll in the consuming runtime: materialize timers here so
-        // no Tokio sleep crosses a runtime boundary. An already-expired
-        // total deadline wins without polling the inner transport.
-        if !*me.started {
-            *me.started = true;
-            if let Some(total) = me.total.as_ref() {
-                if total.is_expired() {
-                    *me.timed_out = true;
-                    let err = Self::total_timeout_error(total);
-                    return Poll::Ready(Some(Err(err)));
-                }
-                let tokio_deadline = Instant::from_std(total.deadline());
-                *me.total_sleep = Some(Box::pin(tokio::time::sleep_until(tokio_deadline)));
-            }
-            if let Some(read) = *me.read {
-                *me.read_deadline = Some(Box::pin(tokio::time::sleep(read)));
-            }
+        if let Some(error) = me.gate.start() {
+            *me.timed_out = true;
+            return Poll::Ready(Some(Err(error)));
         }
 
-        // Absolute deadline is authoritative: a ready chunk at or after the
-        // deadline must not extend the request. Check wall-clock before
-        // polling the inner source.
-        if let Some(total) = me.total.as_ref() {
-            if total.is_expired() {
-                *me.read_deadline = None;
-                *me.total_sleep = None;
-                *me.timed_out = true;
-                let err = Self::total_timeout_error(total);
-                return Poll::Ready(Some(Err(err)));
-            }
+        if let Some(error) = me.gate.check_total() {
+            *me.timed_out = true;
+            return Poll::Ready(Some(Err(error)));
         }
 
-        // Poll the inner stream. A ready chunk wins over a pending
-        // deadline, but never over an already-expired absolute deadline
-        // (checked above and re-checked below for the same-poll race).
         match me.inner.as_mut().poll_next(cx) {
             Poll::Ready(Some(Ok(bytes))) => {
-                // Same-poll race: the chunk and the absolute deadline
-                // became observable together; the outer lifecycle cap wins.
-                if let Some(total) = me.total.as_ref() {
-                    if total.is_expired() {
-                        *me.read_deadline = None;
-                        *me.total_sleep = None;
-                        *me.timed_out = true;
-                        let err = Self::total_timeout_error(total);
-                        return Poll::Ready(Some(Err(err)));
-                    }
+                if let Some(error) = me.gate.on_ready() {
+                    *me.timed_out = true;
+                    return Poll::Ready(Some(Err(error)));
                 }
-                if let (Some(read_deadline), Some(read)) =
-                    (me.read_deadline.as_mut(), me.read.as_ref())
-                {
-                    let next = crate::timeout::saturating_tokio_now_plus(*read);
-                    read_deadline.as_mut().reset(next);
-                }
-                return Poll::Ready(Some(Ok(bytes)));
+                Poll::Ready(Some(Ok(bytes)))
             }
-            Poll::Ready(Some(Err(e))) => {
-                *me.read_deadline = None;
-                *me.total_sleep = None;
-                return Poll::Ready(Some(Err(e)));
+            Poll::Ready(Some(Err(error))) => {
+                me.gate.clear_timers();
+                Poll::Ready(Some(Err(error)))
             }
             Poll::Ready(None) => {
-                *me.read_deadline = None;
-                *me.total_sleep = None;
-                return Poll::Ready(None);
+                me.gate.clear_timers();
+                Poll::Ready(None)
             }
-            Poll::Pending => {}
-        }
-
-        // Inner is pending: whichever deadline fires first surfaces. When
-        // both are observably expired, prefer Total as the outer cap.
-        let total_fired = match me.total_sleep.as_mut() {
-            Some(sleep) => sleep.as_mut().poll(cx).is_ready(),
-            None => false,
-        };
-        if total_fired {
-            if let Some(total) = me.total.as_ref() {
-                let err = Self::total_timeout_error(total);
-                *me.read_deadline = None;
-                *me.total_sleep = None;
-                *me.timed_out = true;
-                return Poll::Ready(Some(Err(err)));
-            }
-        }
-        match me.read_deadline.as_mut() {
-            Some(read_deadline) => match read_deadline.as_mut().poll(cx) {
-                Poll::Ready(()) => {
-                    *me.read_deadline = None;
-                    *me.total_sleep = None;
+            Poll::Pending => match me.gate.poll_pending(cx) {
+                Poll::Ready(error) => {
                     *me.timed_out = true;
-                    Poll::Ready(Some(Err(Error::Timeout {
-                        phase: TimeoutPhase::Read,
-                        elapsed: me.read.unwrap_or(Duration::ZERO),
-                    })))
+                    Poll::Ready(Some(Err(error)))
                 }
                 Poll::Pending => Poll::Pending,
             },
-            None => Poll::Pending,
         }
     }
 }
 
-/// Wrap a type-erased response stream with read and/or total deadlines.
-///
-/// Returns the original stream ordering unchanged when neither deadline is
-/// configured.
+/// Wrap a response stream with read and/or total deadlines.
 pub(crate) fn body_timeout_stream(
     stream: BoxBytesStream,
     read: Option<Duration>,

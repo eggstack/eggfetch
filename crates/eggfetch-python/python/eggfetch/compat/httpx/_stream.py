@@ -25,8 +25,8 @@ class AsyncByteStream:
 
 
 class ByteStream(AsyncByteStream, SyncByteStream):
-    def __init__(self, stream: bytes | None = None) -> None:
-        self._content = stream if stream is not None else b""
+    def __init__(self, stream: bytes) -> None:
+        self._content = stream
         self._is_closed = False
 
     def __iter__(self) -> Iterator[bytes]:

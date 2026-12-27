@@ -1,4 +1,4 @@
-"""Tests for the eggfetch Python retry subsystem (Milestone U)."""
+"""Tests for the eggfetch Python retry subsystem."""
 
 import http.server
 import threading
@@ -10,9 +10,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Test server with retry endpoints
-# ---------------------------------------------------------------------------
 
 _call_count = 0
 
@@ -106,9 +103,6 @@ def reset_count():
     _call_count = 0
 
 
-# ---------------------------------------------------------------------------
-# Retry class construction
-# ---------------------------------------------------------------------------
 
 
 class TestRetryConstruction:
@@ -174,9 +168,6 @@ class TestRetryConstruction:
             eggfetch.Retry(max_elapsed=float("inf"))
 
 
-# ---------------------------------------------------------------------------
-# Sync retry tests
-# ---------------------------------------------------------------------------
 
 
 class TestSyncRetry:
@@ -218,9 +209,6 @@ class TestSyncRetry:
             assert _call_count == 3
 
 
-# ---------------------------------------------------------------------------
-# Async retry tests
-# ---------------------------------------------------------------------------
 
 
 class TestAsyncRetry:
@@ -247,9 +235,6 @@ class TestAsyncRetry:
             assert _call_count == 3
 
 
-# ---------------------------------------------------------------------------
-# POST/PUT retry tests
-# ---------------------------------------------------------------------------
 
 
 class TestUnsafeMethodRetry:
@@ -284,9 +269,6 @@ class TestUnsafeMethodRetry:
             assert _call_count == 2
 
 
-# ---------------------------------------------------------------------------
-# Client-level retry configuration
-# ---------------------------------------------------------------------------
 
 
 class TestClientRetryConfig:
@@ -314,9 +296,6 @@ class TestClientRetryConfig:
             assert _call_count == 1
 
 
-# ---------------------------------------------------------------------------
-# Exception types
-# ---------------------------------------------------------------------------
 
 
 class TestRetryExceptions:

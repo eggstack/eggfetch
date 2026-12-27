@@ -102,13 +102,8 @@ pub(crate) enum AuthOverride {
 
 /// Parse a Python `auth` argument into an `AuthOverride`.
 ///
-/// Accepts:
-/// - Omitted or `None` → `AuthOverride::Inherit`
-/// - `eggfetch.NOAUTH` → `AuthOverride::Disable`
-/// - `("username", "password")` tuple → `AuthOverride::Override(...)`
-/// - `BasicAuth` instance → `AuthOverride::Override(...)`
-/// - `BearerAuth` instance → `AuthOverride::Override(...)`
-/// - Anything else → `Err`
+/// `None`/omitted inherits, `NOAUTH` disables, a `("user", "pass")` tuple or
+/// `BasicAuth`/`BearerAuth` overrides; anything else is an error.
 pub fn parse_auth(auth: Option<&Bound<'_, PyAny>>) -> PyResult<AuthOverride> {
     match auth {
         None => Ok(AuthOverride::Inherit),

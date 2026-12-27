@@ -1,4 +1,4 @@
-"""Tests for the eggfetch Python redirect engine (Milestone J)."""
+"""Tests for the eggfetch Python redirect engine."""
 
 import http.server
 import threading
@@ -11,9 +11,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Test server with redirect endpoints
-# ---------------------------------------------------------------------------
 
 
 class _RedirectHandler(http.server.BaseHTTPRequestHandler):
@@ -112,9 +109,6 @@ def redirect_server():
     server.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Sync redirect tests
-# ---------------------------------------------------------------------------
 
 
 class TestSyncRedirectDefault:

@@ -25,9 +25,6 @@ def _request_with_runtime(runtime, target):
         return client.get(target)
 
 
-# ---------------------------------------------------------------------------
-# trust_env parameter
-# ---------------------------------------------------------------------------
 
 
 class TestTrustEnv:
@@ -52,9 +49,6 @@ class TestTrustEnv:
         assert client.trust_env is False
 
 
-# ---------------------------------------------------------------------------
-# Proxy environment variables
-# ---------------------------------------------------------------------------
 
 
 class TestProxyEnvVars:
@@ -113,9 +107,6 @@ class TestProxyEnvNegative:
             assert client.trust_env is True
 
 
-# ---------------------------------------------------------------------------
-# Explicit proxy overrides env
-# ---------------------------------------------------------------------------
 
 
 class TestExplicitProxyOverridesEnv:
@@ -170,9 +161,6 @@ def test_scheme_less_environment_proxy_is_normalized(runtime):
             assert handler.recorded_requests
 
 
-# ---------------------------------------------------------------------------
-# Base URL resolution
-# ---------------------------------------------------------------------------
 
 
 class TestBaseUrlResolution:

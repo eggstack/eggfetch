@@ -1,17 +1,4 @@
-//! Incoming response type.
-//!
-//! A `Response` holds the HTTP status, version, headers, final URL, and a
-//! body handle. The body can be consumed in two ways:
-//!
-//! - **Buffered**: `bytes()` or `text()` collects the entire body.
-//! - **Streaming**: `bytes_stream()` yields decoded body chunks incrementally;
-//!   `raw_bytes_stream()` selects encoded chunks for compressed responses.
-//!
-//! # Body ownership
-//!
-//! The body can be consumed exactly once. After calling `bytes()`,
-//! `text()`, `bytes_stream()`, or `raw_bytes_stream()`, further reads return
-//! an error.
+//! Incoming HTTP responses with buffered or streaming body access.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -25,11 +12,7 @@ use crate::body::{BoxBytesStream, ResponseBody, SharedTrailers};
 use crate::error::Result;
 use crate::network_stream::NetworkStream;
 
-/// A metadata-only snapshot of a redirect response.
-///
-/// History entries intentionally omit the response body. This makes it
-/// structurally impossible for redirect history to retain active body
-/// streams or pool permits.
+/// Metadata snapshot of a redirect response, without its body.
 #[derive(Clone)]
 pub struct HistoryEntry {
     status: StatusCode,
@@ -52,11 +35,6 @@ impl std::fmt::Debug for HistoryEntry {
 }
 
 impl HistoryEntry {
-    /// Create a history entry from a response that has already been
-    /// drained (body consumed).
-    ///
-    /// Only available with the `redirects` feature; the lean profile
-    /// constructs no redirect history.
     #[cfg(feature = "redirects")]
     pub(crate) fn from_response(response: &Response) -> Self {
         let reason = response
@@ -104,66 +82,21 @@ impl HistoryEntry {
     }
 }
 
-/// An HTTP response.
+/// An HTTP response with a single-consumption body.
 ///
-/// # Trailers
-///
-/// HTTP trailers (HTTP/1.1 chunked trailers, HTTP/2 trailing HEADERS, and
-/// HTTP/3 trailing headers where the h3 crate exposes them) are captured
-/// without buffering the body. The body stream yields data frames exactly
-/// as before; when the trailing-headers frame arrives it is stored and the
-/// stream ends normally. Use [`Self::trailers`] after fully consuming the
-/// body (`bytes()`, `bytes_stream()` to EOF) to retrieve them.
-///
-/// Lifecycle: `trailers()` returns `None` until the body has advanced far
-/// enough for trailers to arrive, when the response carried no trailers,
-/// or when a body error occurred before trailers (errors remain body
-/// errors, never fabricated trailer state). Partial consumption or early
-/// drop never reports trailers and releases the pool permit without
-/// waiting for them. Read timeouts apply while waiting for trailers at
-/// the body boundary; the absolute native `total` deadline spans the full
-/// lifecycle through body EOF/trailers, never resets per trailer wait, and
-/// reports `Total` when polled after expiry. Dropping before EOF remains
-/// ordinary cancellation.
+/// Trailers become available after the body reaches EOF; partial reads do
+/// not report trailer state.
 pub struct Response {
     status: StatusCode,
     version: Version,
     headers: HeaderMap,
     url: Url,
-    /// Original wire value retained for compatibility adapters that expose
-    /// response metadata after automatic decompression.
     wire_content_encoding: Option<String>,
-    /// Original wire value retained for compatibility adapters that expose
-    /// response metadata after automatic decompression.
     wire_content_length: Option<String>,
-    /// Original wire reason phrase from the HTTP status line.
-    ///
-    /// HTTP/1.x responses include a reason phrase after the status code.
-    /// This field preserves the original wire bytes so compatibility
-    /// adapters can expose the exact phrase rather than deriving one from
-    /// the status code alone. HTTP/2 has no wire reason phrase; this
-    /// field will be `None` for H2 responses.
     wire_reason_phrase: Option<String>,
     pub(crate) body: ResponseBody,
     history: Vec<HistoryEntry>,
-    /// Shared trailer store populated as the body stream advances.
-    ///
-    /// Cloned into the body stream at construction so `trailers()` stays
-    /// available after `bytes()` collection. `None` until trailers arrive.
     trailers: SharedTrailers,
-    /// Optional network stream handle for connection metadata and
-    /// upgraded-connection IO. Set for responses where the underlying
-    /// transport metadata is available:
-    ///
-    /// - **101 Switching Protocols**: set to `NetworkStream::Upgraded`
-    ///   with full IO access.
-    /// - **Successful CONNECT (200)**: set to `NetworkStream::Upgraded`
-    ///   when the tunnel is established (handled in the proxy path).
-    /// - **Ordinary HTTP/1.1 and HTTP/2 responses**: always `None`.
-    ///   Hyper's connection pool retains ownership of the socket and
-    ///   does not expose per-response socket metadata. Raw IO would
-    ///   corrupt pool state. This is a documented bounded difference
-    ///   from httpcore, which owns its connections directly.
     network_stream: Option<NetworkStream>,
 }
 
@@ -200,7 +133,6 @@ fn redacted_url(url: &Url) -> String {
 }
 
 impl Response {
-    /// Create a new response (crate-internal).
     pub(crate) fn new(
         status: StatusCode,
         version: Version,
@@ -208,11 +140,7 @@ impl Response {
         url: Url,
         body: ResponseBody,
     ) -> Self {
-        // Non-UTF8 wire values are dropped here (defensible: headers are
-        // opaque bytes); emit a trace event so corrupt-wire debugging has a
-        // signal instead of a silent absence. Laziness is load-bearing: the
-        // trace event must fire only when the value is dropped, so eager
-        // evaluation is not equivalent here.
+        // Keep this lazy so only dropped values emit a trace event.
         #[allow(
             clippy::unnecessary_lazy_evaluations,
             reason = "the trace event must fire only when the value is dropped, so the lazy closure is not equivalent to eager evaluation"
@@ -227,8 +155,7 @@ impl Response {
                 })
             })
             .map(ToOwned::to_owned);
-        // Laziness is load-bearing here as above: eager evaluation would
-        // emit the drop trace event even for valid values.
+        // Keep this lazy so valid values do not emit drop traces.
         #[allow(
             clippy::unnecessary_lazy_evaluations,
             reason = "the trace event must fire only when the value is dropped, so the lazy closure is not equivalent to eager evaluation"
@@ -258,30 +185,17 @@ impl Response {
         }
     }
 
-    /// Replace the body of this response. Crate-internal: used to attach
-    /// a leased body after pool acquisition.
     pub(crate) fn set_body(&mut self, body: ResponseBody) {
         self.body = body;
     }
 
-    /// Attach the shared trailer store linked to the body stream.
-    ///
-    /// Transports create one [`SharedTrailers`], hand a clone to the
-    /// streaming adapter, and install the same instance here so
-    /// [`Self::trailers`] observes trailers populated during streaming.
     pub(crate) fn set_trailers(&mut self, trailers: SharedTrailers) {
         self.trailers = trailers;
     }
 
-    /// Returns received HTTP trailers, if any.
+    /// Returns trailers after the body reaches EOF, preserving duplicates.
     ///
-    /// Returns `None` until the body has been fully consumed and trailers
-    /// have arrived, when the response carried no trailers, or when a body
-    /// error occurred before trailers. Duplicate/multi-value trailing
-    /// headers are preserved in the returned [`HeaderMap`].
-    ///
-    /// This never buffers the body: drive the body to EOF via `bytes()` or
-    /// `bytes_stream()` first, then call this method.
+    /// Returns `None` before EOF, when absent, or after an earlier body error.
     #[must_use]
     pub fn trailers(&self) -> Option<HeaderMap> {
         self.trailers.get()
@@ -310,49 +224,30 @@ impl Response {
         &mut self.headers
     }
 
-    /// Returns the original wire `Content-Encoding` value, if present.
-    ///
-    /// Automatic decompression may remove this value from [`Self::headers`];
-    /// compatibility adapters can use this read-only snapshot to preserve
-    /// wire metadata without changing the core decoded-header policy.
+    /// Returns the original wire `Content-Encoding`, even after decompression.
     #[must_use]
     pub fn wire_content_encoding(&self) -> Option<&str> {
         self.wire_content_encoding.as_deref()
     }
 
-    /// Returns the original wire `Content-Length` value, if present.
-    ///
-    /// The value describes encoded wire bytes and is never derived from the
-    /// decompressed response body.
+    /// Returns the original wire `Content-Length`, if present.
     #[must_use]
     pub fn wire_content_length(&self) -> Option<&str> {
         self.wire_content_length.as_deref()
     }
 
-    /// Returns the declared wire `Content-Length` as an unsigned integer.
-    ///
-    /// This parses only the original header value. It never reports the
-    /// collected or decompressed body length and returns `None` when the
-    /// header is absent or invalid.
+    /// Parses the original wire `Content-Length`, if valid.
     #[must_use]
     pub fn content_length(&self) -> Option<u64> {
         self.wire_content_length.as_deref()?.parse().ok()
     }
 
-    /// Returns the original wire reason phrase, if present.
-    ///
-    /// HTTP/1.x responses include a reason phrase after the status code.
-    /// This preserves the original wire bytes rather than deriving from
-    /// the status code alone. HTTP/2 has no wire reason phrase.
+    /// Returns the original HTTP/1.x wire reason phrase, if present.
     #[must_use]
     pub fn wire_reason_phrase(&self) -> Option<&str> {
         self.wire_reason_phrase.as_deref()
     }
 
-    /// Set the wire reason phrase for this response.
-    ///
-    /// Used by transports that parse the HTTP/1.x status line directly
-    /// and can extract the original reason phrase.
     #[allow(
         dead_code,
         reason = "the wire reason phrase is only set by the proxy and CONNECT transports, which are compiled out when the proxy feature is disabled"
@@ -379,9 +274,6 @@ impl Response {
     }
 
     /// Set the redirect history.
-    ///
-    /// Only available with the `redirects` feature; the lean profile leaves
-    /// history empty.
     #[cfg(feature = "redirects")]
     pub(crate) fn set_history(&mut self, history: Vec<HistoryEntry>) {
         self.history = history;
@@ -404,15 +296,10 @@ impl Response {
         &mut self.body
     }
 
-    /// Consume the response and return the body bytes.
-    ///
-    /// For buffered bodies, this is O(1). For streaming bodies, this
-    /// collects all chunks.
+    /// Consume the response and collect the body bytes.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the body has already been consumed or if a
-    /// stream chunk fails.
+    /// Returns an error if the body was consumed or a stream chunk fails.
     pub async fn bytes(&mut self) -> Result<Bytes> {
         self.body.bytes().await
     }
@@ -429,15 +316,8 @@ impl Response {
 
     /// Consume and deserialize the response body as JSON.
     ///
-    /// This follows [`Self::bytes`] single-consumption and decoded-body-limit
-    /// semantics. Media type is not checked; calling this method is explicit
-    /// caller intent. The body is parsed directly from bytes without a lossy
-    /// UTF-8 conversion.
-    ///
     /// # Errors
-    ///
-    /// Returns a body error when the response cannot be consumed, or
-    /// [`crate::Error::JsonDeserialize`] when the bytes are not valid JSON.
+    /// Returns a body error or [`crate::Error::JsonDeserialize`].
     #[cfg(feature = "json")]
     pub async fn json<T: serde::de::DeserializeOwned>(&mut self) -> Result<T> {
         let bytes = self.bytes().await?;
@@ -450,51 +330,34 @@ impl Response {
         })
     }
 
-    /// Consume the response body and return a stream of byte chunks.
-    ///
-    /// For buffered bodies, yields the entire body as a single chunk.
-    /// For streaming bodies, yields chunks incrementally.
+    /// Consume the response body as a stream of byte chunks.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the body has already been consumed.
+    /// Returns an error if the body was already consumed.
     pub fn bytes_stream(&mut self) -> Result<BoxBytesStream> {
         self.body.bytes_stream()
     }
 
-    /// Consume the response body and return encoded byte chunks.
+    /// Consume the response body as encoded byte chunks.
     ///
-    /// Compressed streaming responses select the original encoded transport
-    /// body. Raw and decoded body selection are mutually exclusive and
-    /// single-consumption operations.
+    /// Raw and decoded body access are mutually exclusive.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the response body has already been consumed.
+    /// Returns an error if the body was already consumed.
     pub fn raw_bytes_stream(&mut self) -> Result<BoxBytesStream> {
         self.body.raw_bytes_stream()
     }
 
-    /// Consume the response body and return a stream of text lines.
-    ///
-    /// Each line is decoded as UTF-8 without the trailing newline.
-    /// Incomplete lines at chunk boundaries are buffered until the
-    /// next chunk completes them.
+    /// Consume the response body as UTF-8 lines without trailing newlines.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the body has already been consumed or if a
-    /// chunk contains invalid UTF-8.
+    /// Returns an error if consumed or if a chunk is invalid UTF-8.
     pub fn text_lines(&mut self) -> Result<impl Stream<Item = Result<String>>> {
         let byte_stream = self.bytes_stream()?;
         Ok(LineStream::new(byte_stream))
     }
 
-    /// Returns a reference to the network stream handle, if available.
-    ///
-    /// For upgraded connections (101/CONNECT), this provides full
-    /// IO access. For ordinary pooled connections, this provides
-    /// read-only metadata.
+    /// Returns the network stream handle, if available.
     #[must_use]
     pub fn network_stream(&self) -> Option<&NetworkStream> {
         self.network_stream.as_ref()
@@ -505,9 +368,7 @@ impl Response {
         self.network_stream.as_mut()
     }
 
-    /// Take the network stream out of the response, leaving `None` in
-    /// its place. This is the canonical way to obtain ownership of an
-    /// upgraded stream while still keeping the rest of the response.
+    /// Take the network stream, leaving the rest of the response intact.
     #[must_use]
     pub fn take_network_stream(&mut self) -> Option<NetworkStream> {
         self.network_stream.take()
@@ -518,10 +379,7 @@ impl Response {
         self.network_stream = Some(stream);
     }
 
-    /// Consume the response and return the network stream, if any.
-    ///
-    /// This is the primary way to obtain ownership of an upgraded
-    /// stream (101 Switching Protocols or successful CONNECT).
+    /// Consume the response and return its network stream, if any.
     #[must_use]
     pub fn into_network_stream(self) -> Option<NetworkStream> {
         self.network_stream
@@ -545,80 +403,56 @@ impl LineStream {
     }
 }
 
+fn line_too_long() -> crate::error::Error {
+    crate::error::Error::Body(format!(
+        "response line exceeded maximum length of {MAX_LINE_LENGTH} bytes"
+    ))
+}
+
+fn finish_line(mut line: &[u8]) -> Result<String> {
+    if let Some(stripped) = line.strip_suffix(b"\r") {
+        line = stripped;
+    }
+    std::str::from_utf8(line)
+        .map(str::to_owned)
+        .map_err(|e| crate::error::Error::Body(e.to_string()))
+}
+
 impl Stream for LineStream {
     type Item = Result<String>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         loop {
-            // Fast path: emit a line already sitting in the buffer. The
-            // length cap applies here too — a single chunk may carry an
-            // over-long line piggybacked behind a valid one.
+            // Enforce the cap even when one chunk contains multiple lines.
             if let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
                 if pos > MAX_LINE_LENGTH {
-                    return Poll::Ready(Some(Err(crate::error::Error::Body(format!(
-                        "response line exceeded maximum length of {MAX_LINE_LENGTH} bytes"
-                    )))));
+                    return Poll::Ready(Some(Err(line_too_long())));
                 }
                 let line_bytes = self.buffer.split_to(pos + 1);
-                let mut line = &line_bytes[..line_bytes.len() - 1]; // strip \n
-                if line.ends_with(b"\r") {
-                    line = &line[..line.len() - 1];
-                }
-                let line = std::str::from_utf8(line)
-                    .map(str::to_owned)
-                    .map_err(|e| crate::error::Error::Body(e.to_string()))?;
+                let line = finish_line(&line_bytes[..line_bytes.len() - 1])?;
                 return Poll::Ready(Some(Ok(line)));
             }
 
-            // No newline yet; a partially assembled line must stay bounded.
             if self.buffer.len() > MAX_LINE_LENGTH {
-                return Poll::Ready(Some(Err(crate::error::Error::Body(format!(
-                    "response line exceeded maximum length of {MAX_LINE_LENGTH} bytes"
-                )))));
+                return Poll::Ready(Some(Err(line_too_long())));
             }
 
-            // Pull more data. Ready chunks are drained in this loop rather
-            // than rescheduling through the executor per chunk.
             match Pin::new(&mut self.stream).poll_next(cx) {
                 Poll::Ready(Some(Ok(chunk))) => {
                     if chunk.is_empty() {
-                        // Empty chunks carry no data. Ignore them and let the
-                        // upstream stream determine whether another wake is
-                        // needed.
                         continue;
                     }
-                    // Bound the buffer before extending: a single chunk of
-                    // size `MAX+1` without a newline would otherwise push the
-                    // buffer to `MAX + chunk` before the next loop's limit
-                    // check. If the combined buffer would exceed `MAX` and
-                    // there is no newline within the first `MAX` bytes, reject
-                    // immediately without allocating the oversize tail.
+                    // Reject overlong lines before extending the buffer.
                     if self.buffer.len().saturating_add(chunk.len()) > MAX_LINE_LENGTH {
                         let remaining = MAX_LINE_LENGTH.saturating_sub(self.buffer.len());
-                        // `buffer` is known to contain no newline (otherwise
-                        // we would have emitted at the top of the loop), so
-                        // only need to inspect the prefix of `chunk` that fits
-                        // within the limit.
                         let prefix = &chunk[..remaining.min(chunk.len())];
                         if !prefix.contains(&b'\n') {
-                            // Also check if chunk itself contains an overlong
-                            // line that straddles the boundary: if the first
-                            // newline in the full chunk is beyond `MAX`, the
-                            // first line is already overlong.
                             if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
                                 if self.buffer.len() + pos > MAX_LINE_LENGTH {
-                                    return Poll::Ready(Some(Err(
-                                        crate::error::Error::Body(format!(
-                                            "response line exceeded maximum length of {MAX_LINE_LENGTH} bytes"
-                                        )),
-                                    )));
+                                    return Poll::Ready(Some(Err(line_too_long())));
                                 }
                             } else {
-                                return Poll::Ready(Some(Err(
-                                    crate::error::Error::Body(format!(
-                                        "response line exceeded maximum length of {MAX_LINE_LENGTH} bytes"
-                                    )),
-                                )));
+                                return Poll::Ready(Some(Err(line_too_long())));
                             }
                         }
                     }
@@ -626,23 +460,14 @@ impl Stream for LineStream {
                 }
                 Poll::Ready(Some(Err(e))) => return Poll::Ready(Some(Err(e))),
                 Poll::Ready(None) => {
-                    // Stream ended; flush remaining buffer as a final line.
                     if self.buffer.is_empty() {
                         return Poll::Ready(None);
                     }
                     let remaining = std::mem::take(&mut self.buffer);
                     if remaining.len() > MAX_LINE_LENGTH {
-                        return Poll::Ready(Some(Err(crate::error::Error::Body(format!(
-                            "response line exceeded maximum length of {MAX_LINE_LENGTH} bytes"
-                        )))));
+                        return Poll::Ready(Some(Err(line_too_long())));
                     }
-                    let mut line = &remaining[..remaining.len()];
-                    if line.ends_with(b"\r") {
-                        line = &line[..line.len() - 1];
-                    }
-                    let line = std::str::from_utf8(line)
-                        .map(str::to_owned)
-                        .map_err(|e| crate::error::Error::Body(e.to_string()))?;
+                    let line = finish_line(&remaining)?;
                     return Poll::Ready(Some(Ok(line)));
                 }
                 Poll::Pending => return Poll::Pending,
@@ -789,9 +614,7 @@ mod tests {
 
     #[tokio::test]
     async fn response_text_lines_rejects_overlong_line_after_valid_line() {
-        // A single chunk carrying a valid line followed by an over-long
-        // line must not smuggle the second line past MAX_LINE_LENGTH via
-        // the buffered fast path.
+        // The length cap also applies to a second line in the same chunk.
         let mut payload = b"ok\n".to_vec();
         payload.extend_from_slice(&vec![b'a'; MAX_LINE_LENGTH + 1]);
         payload.push(b'\n');
@@ -811,9 +634,7 @@ mod tests {
 
     #[tokio::test]
     async fn response_text_lines_rejects_unbounded_terminal_line() {
-        // The terminal flush path (`Poll::Ready(None)`) must enforce
-        // `MAX_LINE_LENGTH` even when the over-long buffer never sees a
-        // trailing newline.
+        // Enforce the line cap on the unterminated final line too.
         let stream = Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(vec![
             b'a'; MAX_LINE_LENGTH + 1
         ]))]));
@@ -960,8 +781,7 @@ mod tests {
     #[tokio::test]
     async fn trailers_available_after_bytes_collection() {
         use crate::body::SharedTrailers;
-        // Simulate a transport that populates trailers when the body is
-        // driven to EOF (same contract as `wrap_incoming`).
+
         let shared = SharedTrailers::new();
         let shared_for_stream = shared.clone();
         let stream = Box::pin(futures_util::stream::unfold(0, move |step| {
@@ -1010,7 +830,6 @@ mod tests {
             Url::parse("http://example.com").unwrap(),
             ResponseBody::streaming(stream),
         );
-        // No trailers wired; even after partial read there must be none.
         let mut s = resp.bytes_stream().unwrap();
         assert_eq!(s.next().await.unwrap().unwrap(), "a");
         assert!(resp.trailers().is_none());

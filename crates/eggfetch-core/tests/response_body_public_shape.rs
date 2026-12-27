@@ -3,10 +3,9 @@
 //!
 //! `ResponseBody` is public and not `#[non_exhaustive]`, so downstream Rust
 //! code may exhaustively destructure its variants. This test compiles as an
-//! external crate and matches the exact 0.1.6 / pre-corrective field shapes
-//! without `..`. Adding a public field (as `dd52f8c4` did with
-//! `read_timeout` / `total_deadline`) fails here with E0027 instead of
-//! shipping a patch-level source break.
+//! external crate and matches the exact field shapes without `..`. Adding
+//! a public field fails here with E0027 instead of shipping a patch-level
+//! source break.
 
 use eggfetch_core::ResponseBody;
 

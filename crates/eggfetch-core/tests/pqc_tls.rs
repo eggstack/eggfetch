@@ -156,8 +156,7 @@ async fn get_http3(policy: Option<PqcPolicy>, classical: bool) {
                     .await
                     .unwrap();
                 stream.finish().await.unwrap();
-                // Keep the H3 connection driver alive until the product client
-                // confirms receipt; abort this fixture task after the check.
+                // Keep the H3 driver alive until the client consumes the response.
                 let _ = h3.accept().await;
             }
             Err(err) => assert!(reject, "expected QUIC TLS success: {err}"),
@@ -176,8 +175,7 @@ async fn get_http3(policy: Option<PqcPolicy>, classical: bool) {
         assert!(result.is_err());
         server.await.unwrap();
     } else {
-        // A successful request with the server restricted to exactly one group
-        // proves hybrid negotiation; Quinn does not expose the group here.
+        // A successful request proves negotiation with the server's only group.
         let mut response = result.unwrap();
         assert_eq!(response.status().as_u16(), 200);
         assert_eq!(response.text().await.unwrap(), "ok");

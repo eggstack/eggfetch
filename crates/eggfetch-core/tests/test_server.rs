@@ -21,7 +21,7 @@
     clippy::new_without_default,
     clippy::map_unwrap_or
 )]
-//! Local TCP test server for connection management and streaming tests.
+//! Local TCP server for connection and streaming tests.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -30,29 +30,25 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// Configuration for a test server instance.
+/// Configuration for a test server.
 pub struct TestServerConfig {
-    /// If true, send `Connection: close` in responses.
+    /// Whether responses close the connection.
     pub close_connection: bool,
-    /// Delay before responding (ms). 0 = immediate.
+    /// Response delay in milliseconds.
     pub response_delay_ms: u64,
-    /// If true, read and discard the request body.
+    /// Whether to consume request bodies.
     pub consume_body: bool,
-    /// Custom response body. If None, defaults to b"OK".
+    /// Optional response body; defaults to `OK`.
     pub response_body: Option<Vec<u8>>,
-    /// If true, send response using chunked transfer encoding.
-    /// Each chunk is sent with an optional inter-chunk delay.
+    /// Whether to use chunked transfer encoding.
     pub chunked: bool,
-    /// Delay between chunked response chunks (ms). 0 = no delay.
+    /// Delay between chunks in milliseconds.
     pub chunk_delay_ms: u64,
-    /// After this many chunks have been sent, sleep `chunk_stall_ms`
-    /// milliseconds before the next chunk (only meaningful when
-    /// `chunked` is true).
+    /// Number of chunks sent before the optional stall.
     pub chunk_stall_after: Option<usize>,
-    /// Stall duration in ms after `chunk_stall_after` chunks.
+    /// Stall duration in milliseconds.
     pub chunk_stall_ms: u64,
-    /// If set, send a redirect response with this status code and the
-    /// value as the Location header. The body is empty for redirects.
+    /// Optional redirect status and `Location` value.
     pub redirect: Option<(u16, String)>,
 }
 
@@ -79,13 +75,6 @@ pub struct TestServer {
     connections_accepted: Arc<AtomicUsize>,
     #[allow(dead_code)]
     requests_served: Arc<AtomicUsize>,
-    /// Currently open TCP connections (accepted minus closed).
-    ///
-    /// Incremented on accept and decremented when the per-connection handler
-    /// exits. Used by idle-eviction tests to observe background pool expiry
-    /// without issuing a second request: when Hyper's idle timer evicts a
-    /// pooled connection it closes the socket, which the handler observes
-    /// as EOF and exits.
     #[allow(dead_code)]
     open_connections: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
@@ -93,18 +82,10 @@ pub struct TestServer {
 }
 
 impl TestServer {
-    /// Start a test server on a random available port.
-    ///
-    /// Uses a blocking accept loop. The blocking accept is intentional: a
-    /// non-blocking accept with a busy-sleep thread interferes with
-    /// hyper-util's connection pool in `#[tokio::test]` (current-thread
-    /// runtime). To shut down, we open a dummy connection from this thread
-    /// to ourselves, which unblocks `accept` and lets the loop observe the
-    /// shutdown flag.
+    /// Starts a server on a random port.
     ///
     /// # Panics
-    ///
-    /// Panics if the server cannot bind to a local port.
+    /// Panics if binding fails.
     pub fn start(config: &TestServerConfig) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("failed to bind");
         let port = listener.local_addr().unwrap().port();
@@ -171,41 +152,41 @@ impl TestServer {
         }
     }
 
-    /// Returns the port the server is listening on.
+    /// Returns the listening port.
     #[allow(dead_code)]
     #[must_use]
     pub fn port(&self) -> u16 {
         self.port
     }
 
-    /// Returns the base URL of the server (e.g. `http://127.0.0.1:12345/`).
+    /// Returns the server's base URL.
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/", self.port)
     }
 
-    /// Returns the number of TCP connections accepted so far.
+    /// Returns the accepted connection count.
     #[allow(dead_code)]
     #[must_use]
     pub fn connections_accepted(&self) -> usize {
         self.connections_accepted.load(Ordering::SeqCst)
     }
 
-    /// Returns the total number of HTTP requests served.
+    /// Returns the number of requests served.
     #[allow(dead_code)]
     #[must_use]
     pub fn requests_served(&self) -> usize {
         self.requests_served.load(Ordering::SeqCst)
     }
 
-    /// Returns the number of currently open TCP connections.
+    /// Returns the number of open connections.
     #[allow(dead_code)]
     #[must_use]
     pub fn open_connections(&self) -> usize {
         self.open_connections.load(Ordering::SeqCst)
     }
 
-    /// Shut down the server and wait for the accept loop to exit.
+    /// Shuts down the server and waits for its accept loop.
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(("127.0.0.1", self.port));
@@ -399,7 +380,6 @@ fn handle_connection(
     }
 }
 
-/// Per-connection configuration derived from `TestServerConfig`.
 struct ConnectionConfig {
     close_connection: bool,
     response_delay_ms: u64,

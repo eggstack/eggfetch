@@ -5,7 +5,7 @@
     clippy::large_futures
 )]
 
-//! Native transport failure classification fixtures (M007).
+//! Native transport failure classification fixtures.
 //!
 //! Deterministic loopback/local-TLS/protocol coverage for
 //! `Error::transport_failure_kind()` through `Client::execute_http_body()`
@@ -117,19 +117,9 @@ async fn native_dispatch_tls_verification_failure_classifies_tls() {
 
 #[tokio::test]
 async fn native_dispatch_stale_idle_reuse_surfaces_typed_failure() {
-    // A pooled idle connection that the origin closes server-side must never
-    // turn into a silent success: the reuse attempt fails, the failure is
-    // never retried, and the origin never serves a second request.
-    //
-    // Hyper's *internal* category for that failure is scheduling dependent.
-    // The pool either hands out the stale entry - the reuse is then either
-    // cancelled before a byte is sent or fails mid-request once the closed
-    // connection resets - or observes the close first and opens a fresh
-    // connection to the now-closed origin. This is the same stale-idle
-    // pattern the retry fixtures in `retry_integration.rs` already retired
-    // for exactly that reason ("on unmodified `main` as well as here"), so
-    // this fixture pins the contract eggfetch owns instead of Hyper's
-    // internal classification.
+    // A pooled connection closed by the origin must fail typed, with no retry
+    // and no second request served; Hyper's internal category is scheduling
+    // dependent, so pin the contract eggfetch owns instead.
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::sync::oneshot;
 
@@ -213,13 +203,9 @@ async fn native_dispatch_stale_idle_reuse_surfaces_typed_failure() {
 #[cfg(feature = "transport-http1")]
 #[tokio::test]
 async fn native_cancelled_hyper_error_classifies_cancelled() {
-    // Hyper's documented HTTP/1 cancellation: dropping an in-flight request
-    // closes the shared connection, and every later request on the same
-    // `SendRequest` fails with Hyper's typed "canceled" error.
-    //
-    // This is the deterministic source of the typed cancellation fact. The
-    // stale-idle reuse above cannot force it, because Hyper picks between
-    // "canceled" and "incomplete message" by scheduling.
+    // Dropping an in-flight request closes the shared HTTP/1 connection; later
+    // requests fail with Hyper's typed cancellation. This is deterministic,
+    // unlike the scheduling-dependent stale-idle classification above.
     use hyper_util::rt::TokioIo;
     use std::future::Future;
     use std::task::Poll;

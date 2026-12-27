@@ -1,21 +1,10 @@
 //! Python-side extension extraction helpers.
 //!
-//! HTTPX's `request.extensions` dict carries arbitrary user data alongside a
-//! few typed transport hints the engine can act on.  This module is the
-//! single boundary that converts the Python dict into the typed
-//! [`eggfetch_core::TransportHints`] used by `eggfetch-core`.
-//!
-//! Behavior:
-//!
-//! - `target` (str or bytes) is forwarded as the wire request target.
-//! - `sni_hostname` (str) is forwarded as the TLS SNI override.
-//! - `trace` (callable) is split off and converted into a
-//!   [`TraceObserver`](eggfetch_core::trace::TraceObserver) implementation
-//!   that bridges core events to the Python callable.  Python callables
-//!   never enter `eggfetch-core`.
-//! - All other keys are accepted but ignored at this layer; the HTTPX
-//!   compatibility facade keeps the original dict on the `Request` object
-//!   so callers can read them back from `response.request.extensions`.
+//! Converts HTTPX's `request.extensions` dict into core [`TransportHints`]:
+//! `target` becomes the wire request target, `sni_hostname` the TLS SNI
+//! override, and `trace` a
+//! [`TraceObserver`](eggfetch_core::trace::TraceObserver) bridging core events
+//! to the Python callable. Unknown keys stay on the HTTPX request object.
 
 use std::sync::Arc;
 
@@ -93,11 +82,8 @@ pub(crate) fn extract_native_extensions(
                         "target extension must be a str or bytes value",
                     ));
                 };
-                // Pre-validate the target to surface smuggling characters
-                // before any wire dispatch is attempted.  This mirrors
-                // `eggfetch_core::pipeline::validate_target` (not exported)
-                // so the same set of bytes is rejected at the binding
-                // boundary and at the wire boundary.
+                // Pre-validate so smuggling characters fail at the binding
+                // boundary, matching core's unexported `validate_target`.
                 if bytes.is_empty() {
                     return Err(PyTypeError::new_err("target extension must not be empty"));
                 }
@@ -151,8 +137,5 @@ pub(crate) fn extract_native_extensions(
     })
 }
 
-// Rust-level unit tests require linking the Python interpreter, which is
-// not available when running `cargo test --lib` against the eggfetch-python
-// crate.  Equivalent coverage is provided by the Python tests in
-// `crates/eggfetch-python/tests/compat/test_corrective_02_extensions_and_wire_metadata.py`,
-// which drive the same code paths through the public Python API.
+// Rust unit tests need the Python interpreter; equivalent coverage lives in
+// the Python API tests under `crates/eggfetch-python/tests/`.

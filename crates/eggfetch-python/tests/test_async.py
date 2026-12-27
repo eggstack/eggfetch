@@ -13,9 +13,6 @@ import eggfetch
 from conftest import _ThreadingHTTPServer
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     """Minimal test server that echoes request details."""
@@ -98,9 +95,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Package imports
-# ---------------------------------------------------------------------------
 
 class TestAsyncPackageImports:
     def test_import_async_client(self):
@@ -110,9 +104,6 @@ class TestAsyncPackageImports:
         assert isinstance(eggfetch.AsyncClient, type)
 
 
-# ---------------------------------------------------------------------------
-# AsyncClient basic behavior
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientBasic:
     def test_async_context_manager(self, server):
@@ -154,9 +145,6 @@ class TestAsyncClientBasic:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# AsyncClient POST
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientPost:
     def test_async_post_content(self, server):
@@ -291,9 +279,6 @@ class TestAsyncClientPost:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Headers and params
-# ---------------------------------------------------------------------------
 
 class TestAsyncHeadersAndParams:
     def test_headers_reach_server(self, server):
@@ -389,9 +374,6 @@ class TestAsyncHeadersAndParams:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Client reuse and default headers
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientReuse:
     def test_client_reuses_connection(self, server):
@@ -414,9 +396,6 @@ class TestAsyncClientReuse:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# HTTP methods
-# ---------------------------------------------------------------------------
 
 class TestAsyncHTTPMethods:
     def test_put(self, server):
@@ -455,9 +434,6 @@ class TestAsyncHTTPMethods:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Closed client
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientClosed:
     def test_closed_client_raises(self, server):
@@ -492,9 +468,6 @@ class TestAsyncClientClosed:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Error mapping
-# ---------------------------------------------------------------------------
 
 class TestAsyncErrors:
     def test_invalid_url(self):
@@ -512,9 +485,6 @@ class TestAsyncErrors:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Timeout
-# ---------------------------------------------------------------------------
 
 class TestAsyncTimeout:
     def test_scalar_timeout(self, server):
@@ -533,9 +503,6 @@ class TestAsyncTimeout:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Concurrent requests
-# ---------------------------------------------------------------------------
 
 class TestAsyncConcurrent:
     def test_many_concurrent_requests(self, server):
@@ -551,9 +518,6 @@ class TestAsyncConcurrent:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Cancellation
-# ---------------------------------------------------------------------------
 
 class TestAsyncCancellation:
     def test_cancellation_does_not_poison_client(self, server):
@@ -577,9 +541,6 @@ class TestAsyncCancellation:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Unsupported kwargs
-# ---------------------------------------------------------------------------
 
 class TestAsyncUnsupportedKwargs:
     def test_unsupported_kwarg(self, server):
@@ -590,9 +551,6 @@ class TestAsyncUnsupportedKwargs:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# Body kwargs: content, data, json
-# ---------------------------------------------------------------------------
 
 class TestAsyncContent:
     def test_content_dict_rejected(self, server):
@@ -699,9 +657,6 @@ class TestAsyncBodyConflict:
         asyncio.run(_test())
 
 
-# ---------------------------------------------------------------------------
-# AsyncClient body kwargs
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientBodyKwargs:
     def test_client_json(self, server):

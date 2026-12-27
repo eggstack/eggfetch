@@ -1,40 +1,7 @@
-//! Body model for requests and responses.
+//! Request and response body types.
 //!
-//! # Body ownership rules
-//!
-//! Both request and response bodies follow single-consumption semantics:
-//! a body can be consumed exactly once (by buffering or streaming). Once
-//! consumed, further reads return an error or produce no data.
-//!
-//! # Streaming vs buffering
-//!
-//! Response bodies can be consumed in two ways:
-//!
-//! - **Buffered**: `bytes()` or `text()` collects the entire body into
-//!   memory. Suitable for small-to-medium responses.
-//! - **Streaming**: `bytes_stream()` yields body chunks incrementally.
-//!   Suitable for large responses or when incremental processing is needed.
-//!
-//! Request bodies can be:
-//!
-//! - **Empty**: no body sent.
-//! - **Bytes**: a fixed-size byte buffer with known length. Sent as a
-//!   `Content-Length`-delimited body.
-//! - **Stream**: an async stream of bytes. Piped through to the transport
-//!   incrementally (no eager buffering). When `length` is `Some(n)`, the
-//!   body is sent as a `Content-Length`-delimited body. When `length` is
-//!   `None`, hyper's HTTP/1.1 machinery selects a safe transfer mode
-//!   (e.g. chunked transfer encoding for HTTP/1.1).
-//!
-//! # Response lease (pool permit lifecycle)
-//!
-//! Streaming response bodies carry an internal `Arc<PoolGuard>` that
-//! holds the pool permits acquired for the request. The permits are
-//! released when the response body is dropped or fully consumed. This
-//! guarantees that per-origin concurrency limits remain meaningful while
-//! response bodies are in flight: a streaming response that is held
-//! but not consumed continues to occupy its pool slot. Buffered and
-//! already-consumed responses do not carry a lease.
+//! Request streams are consumed once and are never implicitly buffered.
+//! Streaming response bodies hold their pool lease until EOF, error, or drop.
 
 use std::future::Future as _;
 use std::pin::Pin;
@@ -50,23 +17,16 @@ use pin_project_lite::pin_project;
 
 use crate::compression::DecompressionLimit;
 use crate::error::{Error, Result};
+use crate::stream::BodyDeadlineGate;
 use crate::timeout::ResponseDeadline;
-
-// ---------------------------------------------------------------------------
-// Request body
-// ---------------------------------------------------------------------------
 
 /// A type-erased async stream of `Result<Bytes>` chunks.
 pub type BoxBytesStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
-/// Request body.
+/// Empty, byte-buffered, or streamed request body.
 ///
-/// Supports empty bodies, fixed-size byte buffers, and async streams.
-/// `Stream` bodies are **piped through** to the transport incrementally:
-/// each chunk is sent as soon as it is produced, with no eager buffering.
-/// The optional `length` hint drives `Content-Length` for known-size
-/// streams; unknown-length streams use HTTP/1.1 chunked transfer encoding
-/// (selected by hyper).
+/// Stream chunks are forwarded as produced; known lengths drive
+/// `Content-Length`, while unknown lengths use the transport's safe framing.
 #[derive(Default)]
 pub enum RequestBody {
     /// Empty body.
@@ -74,19 +34,10 @@ pub enum RequestBody {
     Empty,
     /// Byte body with known length.
     Bytes(Bytes),
-    /// Async stream body.
+    /// One-shot stream forwarded incrementally to the transport.
     ///
-    /// Chunks are sent incrementally as the stream produces them. If
-    /// `length` is `Some(n)`, a `Content-Length: n` header is set when
-    /// the user has not supplied a conflicting value. If `length` is
-    /// `None`, no `Content-Length` is set; the transport selects a
-    /// safe transfer mode (chunked for HTTP/1.1).
-    ///
-    /// Note: stream bodies are never replayable, even with
-    /// `length = Some(n)` — the bytes are consumed on first send and
-    /// retry/redirect degrades to a single attempt
-    /// (`BodyNotReplayableForRedirect` / no retry). Callers needing
-    /// retried uploads must buffer into `Bytes` first.
+    /// `length` sets `Content-Length` when known. Streams cannot be replayed
+    /// for retries or redirects; buffer them as `Bytes` to allow replay.
     Stream {
         /// The stream of body chunks.
         stream: BoxBytesStream,
@@ -144,15 +95,9 @@ impl RequestBody {
         }
     }
 
-    /// Returns the known length of the body, if available.
+    /// Return the known body length, or `0` when a stream has no length hint.
     ///
-    /// Stream bodies may not have a known length until fully consumed.
-    /// Returns `0` for unknown-length streams; callers that need to
-    /// distinguish "empty" from "unknown length" must check
-    /// [`has_known_length`](Self::has_known_length) first and must not use
-    /// `len() == 0` to decide emptiness (use [`is_empty`](Self::is_empty),
-    /// which returns `false` for streams). Internal Content-Length logic
-    /// matches on the `Stream { length }` variant directly, never on `len()`.
+    /// Use [`Self::has_known_length`] to distinguish unknown length from empty.
     #[must_use]
     pub fn len(&self) -> usize {
         match self {
@@ -188,15 +133,10 @@ impl RequestBody {
         }
     }
 
-    /// Attempt to clone this body for use in a redirect request.
-    ///
-    /// Returns a cloned body if the body is replayable (empty or bytes),
-    /// or an error if the body is a live stream that cannot be resent.
+    /// Clone this body for a redirect if it is replayable.
     ///
     /// # Errors
-    ///
-    /// Returns [`Error::BodyNotReplayableForRedirect`] if the body is a
-    /// live stream that cannot be replayed for a redirect.
+    /// Returns [`Error::BodyNotReplayableForRedirect`] for a live stream.
     pub fn try_clone_for_redirect(&self) -> Result<Self> {
         match self {
             Self::Empty => Ok(Self::Empty),
@@ -205,19 +145,10 @@ impl RequestBody {
         }
     }
 
-    /// Attempt to clone this body for use in a retry attempt.
-    ///
-    /// Only available with the `logical-retry` feature (or `proxy`, whose
-    /// CONNECT multi-address fallback reuses the same replay check). This
-    /// is the retry counterpart to [`Self::try_clone_for_redirect`]:
-    /// only replayable bodies (`Empty`/`Bytes`) succeed. One-shot streams
-    /// return the retry-specific error classification so callers preserve
-    /// the existing retry error taxonomy.
+    /// Clone this body for a retry if it is replayable.
     ///
     /// # Errors
-    ///
-    /// Returns [`Error::BodyNotReplayableForRetry`] if the body is a
-    /// live stream that cannot be replayed for another attempt.
+    /// Returns [`Error::BodyNotReplayableForRetry`] for a live stream.
     #[cfg(any(feature = "logical-retry", feature = "proxy"))]
     pub(crate) fn try_clone_for_retry(&self) -> Result<Self> {
         match self {
@@ -488,38 +419,21 @@ impl http_body::Body for NativeRequestBody {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Response body
-// ---------------------------------------------------------------------------
-
 /// A handle to a pool permit. Cloning the handle is cheap; dropping the
 /// last handle releases the permit back to the pool.
 pub(crate) type PoolGuardArc = Arc<crate::pool::PoolGuard>;
 
 pin_project! {
-    /// A native frame-preserving response body.
+    /// Opaque native response body that preserves HTTP data and trailer frames.
     ///
-    /// Unlike [`ResponseBody`], this type exposes the `http_body` frame
-    /// boundary directly. DATA and trailer frames are returned unchanged,
-    /// while the internal pool lease remains held until EOF, an error, or
-    /// drop. The type is opaque so Hyper's `Incoming` does not become part
-    /// of eggfetch's public API.
-    ///
-    /// Enforces the per-frame read inactivity timeout (starts on first
-    /// frame poll, resets per frame) and the absolute native total deadline
-    /// (starts with the logical request, never resets, may already be
-    /// expired on first poll). Total wins when already expired or when both
-    /// deadlines fire together. Timers are created on first poll in the
-    /// consuming runtime; no Tokio sleep crosses a runtime boundary.
+    /// Holds its pool lease through EOF, error, or drop. Read inactivity
+    /// resets per frame; the absolute total deadline does not reset. Timers
+    /// are created on first poll in the consuming runtime.
     pub struct NativeResponseBody {
         #[pin]
         inner: Pin<Box<dyn http_body::Body<Data = Bytes, Error = Error> + Send>>,
         lease: Option<PoolGuardArc>,
-        read_timeout: Option<Duration>,
-        total_deadline: Option<ResponseDeadline>,
-        read_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
-        total_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
-        started: bool,
+        gate: BodyDeadlineGate,
         done: bool,
     }
 }
@@ -527,7 +441,7 @@ pin_project! {
 impl std::fmt::Debug for NativeResponseBody {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeResponseBody")
-            .field("read_timeout", &self.read_timeout)
+            .field("read_timeout", &self.gate.read_timeout())
             .field("done", &self.done)
             .finish_non_exhaustive()
     }
@@ -547,19 +461,8 @@ impl NativeResponseBody {
         Self {
             inner: Box::pin(body),
             lease,
-            read_timeout,
-            total_deadline,
-            read_sleep: None,
-            total_sleep: None,
-            started: false,
+            gate: BodyDeadlineGate::new(read_timeout, total_deadline),
             done: false,
-        }
-    }
-
-    fn total_timeout_error(total: &ResponseDeadline) -> Error {
-        Error::Timeout {
-            phase: crate::timeout::TimeoutPhase::Total,
-            elapsed: total.elapsed(),
         }
     }
 }
@@ -577,100 +480,47 @@ impl http_body::Body for NativeResponseBody {
             return Poll::Ready(None);
         }
 
-        // First poll in the consuming runtime: materialize timers here so
-        // no Tokio sleep crosses a runtime boundary. An already-expired
-        // total deadline wins without polling the inner transport.
-        if !*this.started {
-            *this.started = true;
-            if let Some(total) = this.total_deadline.as_ref() {
-                if total.is_expired() {
-                    *this.done = true;
-                    this.lease.take();
-                    return Poll::Ready(Some(Err(Self::total_timeout_error(total))));
-                }
-                let tokio_deadline = tokio::time::Instant::from_std(total.deadline());
-                *this.total_sleep = Some(Box::pin(tokio::time::sleep_until(tokio_deadline)));
-            }
-            if let Some(timeout) = *this.read_timeout {
-                *this.read_sleep = Some(Box::pin(tokio::time::sleep(timeout)));
-            }
+        if let Some(error) = this.gate.start() {
+            *this.done = true;
+            this.lease.take();
+            return Poll::Ready(Some(Err(error)));
         }
 
-        // Absolute deadline is authoritative: a ready frame at or after the
-        // deadline must not extend the request.
-        if let Some(total) = this.total_deadline.as_ref() {
-            if total.is_expired() {
-                *this.read_sleep = None;
-                *this.total_sleep = None;
-                *this.done = true;
-                this.lease.take();
-                return Poll::Ready(Some(Err(Self::total_timeout_error(total))));
-            }
+        if let Some(error) = this.gate.check_total() {
+            *this.done = true;
+            this.lease.take();
+            return Poll::Ready(Some(Err(error)));
         }
 
         match this.inner.as_mut().poll_frame(cx) {
             Poll::Ready(Some(Ok(frame))) => {
-                // Same-poll race: frame and absolute deadline observable
-                // together; the outer lifecycle cap wins.
-                if let Some(total) = this.total_deadline.as_ref() {
-                    if total.is_expired() {
-                        *this.read_sleep = None;
-                        *this.total_sleep = None;
-                        *this.done = true;
-                        this.lease.take();
-                        return Poll::Ready(Some(Err(Self::total_timeout_error(total))));
-                    }
-                }
-                if let (Some(read_sleep), Some(timeout)) =
-                    (this.read_sleep.as_mut(), this.read_timeout.as_ref())
-                {
-                    let next = crate::timeout::saturating_tokio_now_plus(*timeout);
-                    read_sleep.as_mut().reset(next);
+                if let Some(error) = this.gate.on_ready() {
+                    *this.done = true;
+                    this.lease.take();
+                    return Poll::Ready(Some(Err(error)));
                 }
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Ready(Some(Err(error))) => {
+                this.gate.clear_timers();
                 *this.done = true;
                 this.lease.take();
                 Poll::Ready(Some(Err(error)))
             }
             Poll::Ready(None) => {
+                this.gate.clear_timers();
                 *this.done = true;
                 this.lease.take();
                 Poll::Ready(None)
             }
-            Poll::Pending => {
-                // Total wins when both deadlines fire together.
-                let total_fired = match this.total_sleep.as_mut() {
-                    Some(sleep) => sleep.as_mut().poll(cx).is_ready(),
-                    None => false,
-                };
-                if total_fired {
-                    if let Some(total) = this.total_deadline.as_ref() {
-                        let err = Self::total_timeout_error(total);
-                        *this.read_sleep = None;
-                        *this.total_sleep = None;
-                        *this.done = true;
-                        this.lease.take();
-                        return Poll::Ready(Some(Err(err)));
-                    }
+            Poll::Pending => match this.gate.poll_pending(cx) {
+                Poll::Ready(error) => {
+                    *this.done = true;
+                    this.lease.take();
+                    Poll::Ready(Some(Err(error)))
                 }
-                if let (Some(read_sleep), Some(timeout)) =
-                    (this.read_sleep.as_mut(), this.read_timeout.as_ref())
-                {
-                    if read_sleep.as_mut().poll(cx).is_ready() {
-                        *this.read_sleep = None;
-                        *this.total_sleep = None;
-                        *this.done = true;
-                        this.lease.take();
-                        return Poll::Ready(Some(Err(Error::Timeout {
-                            phase: crate::timeout::TimeoutPhase::Read,
-                            elapsed: *timeout,
-                        })));
-                    }
-                }
-                Poll::Pending
-            }
+                Poll::Pending => Poll::Pending,
+            },
         }
     }
 
@@ -732,20 +582,10 @@ impl NativeResponseBody {
     }
 }
 
-/// Shared trailer store populated during body streaming.
+/// Shared trailer state populated when the response body reaches its trailer frame.
 ///
-/// Hyper yields trailers as a final `Frame::trailers` after data frames
-/// (HTTP/1.1 chunked trailers and HTTP/2 trailing HEADERS). The store is
-/// filled exactly once when that frame arrives; it stays `None` until the
-/// body has advanced far enough, when no trailers were sent, or when a body
-/// error occurred before trailers. It never buffers the body to obtain
-/// trailers and never fabricates trailer state on errors.
-///
-/// Cloning is cheap (`Arc`); the [`crate::Response`] holds one clone while
-/// the body stream holds another, so `Response::trailers()` remains
-/// available after `bytes()` collection. Dropping the body early leaves the
-/// store as `None` and releases the pool permit without waiting for
-/// trailers.
+/// Clones share the store; early body drop leaves it empty. Reading trailers
+/// never buffers the body or fabricates state after an error.
 #[derive(Debug, Clone, Default)]
 pub struct SharedTrailers {
     inner: Arc<std::sync::Mutex<Option<http::HeaderMap>>>,
@@ -830,11 +670,7 @@ impl Stream for LimitedResponseStream {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         let mut this = self.project();
-        // Once the limit trips, fuse without polling the inner transport
-        // again (releases the connection earlier and avoids unbounded
-        // inner buffering under hostile streams). Returning `None`
-        // (rather than repeating the error) keeps combinators like
-        // `collect` terminating: callers observe the first error, then EOF.
+        // Fuse after the limit error so callers see EOF without re-polling the transport.
         if *this.limit_exceeded {
             return std::task::Poll::Ready(None);
         }
@@ -853,22 +689,11 @@ impl Stream for LimitedResponseStream {
     }
 }
 
-/// Response body handle.
+/// Response body handle with buffered and streaming consumption modes.
 ///
-/// Supports two consumption modes:
-///
-/// - **Buffered**: the entire body is held in memory. Created by
-///   `ResponseBody::buffered()`. Calling `bytes()` or `text()` is O(1).
-/// - **Streaming**: body chunks are yielded incrementally. Created by
-///   `ResponseBody::streaming()`. The stream must be fully consumed or
-///   dropped before the attached pool lease is released.
-///
-/// # Single-consumption semantics
-///
-/// A response body can be consumed once via `bytes()`, `text()`,
-/// `bytes_stream()`, or `raw_bytes_stream()`. For compressed streaming bodies,
-/// raw and decoded selection are mutually exclusive. After consumption,
-/// further reads return an error.
+/// A body can be consumed once. Streaming bodies retain their pool lease
+/// until fully consumed or dropped; compressed streams select raw or decoded
+/// consumption, not both.
 pub enum ResponseBody {
     /// Fully buffered body.
     Buffered {
@@ -1042,25 +867,13 @@ impl ResponseBody {
 
     /// Consume the body and return all bytes.
     ///
-    /// For buffered bodies, this is O(1). For streaming bodies, this
-    /// collects all chunks into a single `Bytes` buffer.
-    ///
-    /// # Limits
-    ///
-    /// The configured decoded-body limit is enforced for both encoded and
-    /// unencoded response bodies.
-    ///
-    /// [`DecompressionLimit`]: crate::compression::DecompressionLimit
+    /// Buffered bodies return in O(1); streaming bodies are collected. The
+    /// decoded-body limit applies to encoded and unencoded responses.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the body has already been consumed or if a
-    /// stream chunk fails.
+    /// Returns an error if already consumed or if a stream chunk fails.
     pub async fn bytes(&mut self) -> Result<Bytes> {
-        // Buffered fast path stays O(1); streaming paths share the final
-        // stream boundary (`take_stream`) so timeouts, decompression,
-        // limits, and lease release cannot diverge between `bytes()` and
-        // `bytes_stream()`.
+        // Share the stream boundary so both APIs enforce the same lifecycle policy.
         if matches!(self, Self::Buffered { .. }) {
             let old = std::mem::replace(self, Self::Consumed);
             if let Self::Buffered { bytes } = old {
@@ -1135,18 +948,13 @@ impl ResponseBody {
         self.take_stream(false)
     }
 
-    /// Consume the body and return the encoded response byte stream.
+    /// Consume the body as an encoded byte stream.
     ///
-    /// For compressed streaming responses, this selects the original encoded
-    /// transport body and bypasses the existing decoder chain. The selection
-    /// is one-shot; a body cannot subsequently be consumed in decoded mode.
-    /// Buffered bodies follow the ordinary streaming path because their
-    /// encoded representation is no longer available.
+    /// Compressed streams bypass decoding and cannot later be consumed in
+    /// decoded mode. Buffered bodies use the ordinary streaming path.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the body has already been consumed or if the
-    /// decoder configuration is invalid while selecting a stream.
+    /// Returns an error if already consumed or stream selection fails.
     pub fn raw_bytes_stream(&mut self) -> Result<BoxBytesStream> {
         self.take_stream(true)
     }
@@ -1163,12 +971,7 @@ impl ResponseBody {
             Self::Streaming { .. } => {
                 let old = std::mem::replace(self, Self::Consumed);
                 if let Self::Streaming { stream, lease } = old {
-                    // Final stream boundary: read the private lifecycle
-                    // policy from the lease and cover it with one unified
-                    // timeout wrapper; the lease wrapper then releases the
-                    // pool permit on terminal timeout/EOF/error.
-                    // Lease-free manually constructed bodies carry no
-                    // implicit client timeout.
+                    // Apply the lease's timeout policy at the final stream boundary.
                     let (read_timeout, total_deadline) =
                         lease.as_ref().map_or((None, None), |guard| {
                             (
@@ -1215,10 +1018,7 @@ impl ResponseBody {
                             limit,
                         )
                     }?;
-                    // Same single mechanism on the final selected stream:
-                    // raw encoded bytes and decoded bytes share total/read
-                    // semantics; decoder buffering cannot bypass the outer
-                    // absolute deadline because it sits outside the decoder.
+                    // Keep the absolute deadline outside the decoder to bound buffered output.
                     let timed =
                         crate::stream::body_timeout_stream(stream, read_timeout, total_deadline);
                     Ok(Box::pin(LeasedResponseStream {
@@ -1236,10 +1036,6 @@ impl ResponseBody {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

@@ -1,41 +1,14 @@
 #!/usr/bin/env python3
 """Run a downstream package's tests in an isolated virtual environment.
 
-Creates a temporary venv, installs the eggfetch wheel AND the controlled
-replacement httpx wheel, installs the target package, and runs its tests
-with network disabled. Verifies shim identity at multiple points.
-
-Usage:
-    run_isolated_downstream.py --package <name> --artifact-manifest <manifest.json> \
-        [--candidate-identity <identity.json>] [--timeout <seconds>] [--keep-env]
-
-The package name must exist in compat/downstream/manifest.toml.
-The artifact-manifest must list both the eggfetch wheel and the httpx
-controlled replacement wheel with verified SHA-256 hashes.
-
-Exit codes:
-    0 — tests passed or package not found (graceful skip)
-    1 — tests failed
-    2 — argument or manifest error
-    3 — structured diagnostic (see diagnostic_code in result JSON)
-
-Diagnostic codes:
-    E001 unknown-package          Package not found in downstream manifest
-    E002 empty-selection          Package selection filter yielded no matches
-    E003 missing-test-command     Required package has no test-command
-    E004 import-only-required     Required package has import-only test-command
-    E005 source-hash-missing      Package has no source-hash in manifest
-    E006 source-hash-mismatch     Downloaded source hash does not match manifest
-    E007 upstream-httpx-detected  Upstream httpx found instead of shim
-    E008 shim-identity-mismatch   httpx does not resolve to eggfetch shim
-    E009 pip-check-failure        pip check found dependency conflicts
-    E010 zero-tests              Zero tests collected for required package
-    E011 skipped-required         Required suite was skipped
-    E012 xfailed-required         Required suite was xfailed (expected failures)
-    E013 below-min-count         Collected/passed below manifest minimum
-    E014 malformed-result        Runner produced unparseable output
-    E015 identity-mismatch       Candidate identity does not match
-    E016 artifact-mismatch       Artifact hash mismatch
+Creates a temp venv, installs the eggfetch and controlled-replacement httpx
+wheels plus the target package, and runs tests with network disabled while
+verifying shim identity. The package must exist in compat/downstream/manifest.toml
+and the artifact manifest must list both wheels with verified SHA-256 hashes.
+Usage: run_isolated_downstream.py --package NAME --artifact-manifest FILE
+    [--candidate-identity FILE] [--timeout SECONDS] [--keep-env]
+Exit codes: 0 passed or graceful skip, 1 tests failed, 2 argument/manifest
+error, 3 structured diagnostic (`diagnostic_code` in result JSON).
 """
 
 from __future__ import annotations
@@ -110,7 +83,28 @@ def find_package(manifest: dict, name: str) -> dict | None:
     return None
 
 
-def find_wheels(artifact_manifest: dict, bundle_root: Path | None = None) -> tuple[Path | None, Path | None]:
+def _matching_artifact_records(
+    artifact_manifest: dict, bundle_root: Path | None = None
+) -> dict[str, dict]:
+    """Return hash-verified artifact records keyed by role."""
+    records: dict[str, dict] = {}
+    for art in artifact_manifest.get("artifacts", []):
+        art_type = art.get("role", art.get("artifact_type", ""))
+        rel_path = art.get("relative_path", art.get("path", ""))
+        if not rel_path:
+            continue
+        path = bundle_root / rel_path if bundle_root else Path(rel_path)
+        if not path.exists():
+            continue
+        if _compute_sha256(path) != art.get("sha256", ""):
+            continue
+        records[art_type] = {"path": path, "entry": art}
+    return records
+
+
+def find_wheels(
+    artifact_manifest: dict, bundle_root: Path | None = None
+) -> tuple[Path | None, Path | None]:
     """Find the eggfetch wheel and the httpx controlled replacement wheel.
 
     Reads paths from the artifact manifest and verifies their SHA-256 hashes.
@@ -118,35 +112,31 @@ def find_wheels(artifact_manifest: dict, bundle_root: Path | None = None) -> tup
 
     Returns (eggfetch_wheel, httpx_wheel).
     """
-    eggfetch_wheel = None
-    httpx_wheel = None
+    records = _matching_artifact_records(artifact_manifest, bundle_root)
+    eggfetch = records.get("eggfetch")
+    httpx = records.get("httpx-controlled-replacement")
+    return (
+        eggfetch["path"] if eggfetch else None,
+        httpx["path"] if httpx else None,
+    )
 
-    for art in artifact_manifest.get("artifacts", []):
-        # Support schema v3 (role) and schema v2 (artifact_type)
-        art_type = art.get("role", art.get("artifact_type", ""))
-        # Support schema v3 (relative_path) and schema v2 (path)
-        rel_path = art.get("relative_path", art.get("path", ""))
-        expected_hash = art.get("sha256", "")
 
-        if bundle_root and rel_path:
-            path = bundle_root / rel_path
-        else:
-            path = Path(rel_path)
+def _wheel_filename_version(filename: str) -> str | None:
+    """Return the version component of a wheel filename, or None."""
+    if not filename.endswith(".whl"):
+        return None
+    parts = filename[:-4].split("-")
+    if len(parts) in (5, 6) and parts[0] and parts[1]:
+        return parts[1]
+    return None
 
-        if not path.exists():
-            continue
 
-        actual_hash = _compute_sha256(path)
-        if actual_hash != expected_hash:
-            continue
-
-        if art_type == "eggfetch":
-            eggfetch_wheel = path
-        elif art_type == "httpx-controlled-replacement":
-            httpx_wheel = path
-
-    return eggfetch_wheel, httpx_wheel
-
+def _expected_wheel_version(entry: dict, wheel_path: Path) -> str:
+    """Return the pinned artifact version, falling back to the filename."""
+    version = str(entry.get("version", "") or "")
+    if version:
+        return version
+    return _wheel_filename_version(wheel_path.name) or ""
 
 def _compute_sha256(path: Path) -> str:
     """Compute SHA-256 hash of a file."""
@@ -222,6 +212,185 @@ def pip_show_dist(venv_dir: Path, package_name: str) -> dict:
                 key, _, val = line.partition(":")
                 info[key.strip().lower()] = val.strip()
     return info
+
+
+def _normalize_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
+def validate_installed_distribution(
+    dist_info: dict,
+    *,
+    expected_name: str,
+    expected_version: str,
+    label: str,
+) -> list[str]:
+    """Return errors when an installed distribution is missing or mismatched."""
+    errors: list[str] = []
+    installed_name = str(dist_info.get("name", "") or "")
+    installed_version = str(dist_info.get("version", "") or "")
+    if not installed_name:
+        errors.append(f"{label} distribution is not installed")
+    elif _normalize_dist_name(installed_name) != _normalize_dist_name(expected_name):
+        errors.append(
+            f"{label} distribution name '{installed_name}' != expected '{expected_name}'"
+        )
+    if not installed_version:
+        errors.append(f"{label} distribution has no installed version")
+    elif expected_version and installed_version != expected_version:
+        errors.append(
+            f"{label} installed version '{installed_version}' != expected '{expected_version}'"
+        )
+    return errors
+
+
+def validate_candidate_identity(
+    candidate_identity: dict,
+    *,
+    package_name: str,
+    package_version: str,
+    expected_eggfetch_version: str,
+    expected_httpx_version: str,
+    eggfetch_wheel: dict,
+    httpx_wheel: dict,
+    artifact_manifest_sha256: str,
+    installed_eggfetch: dict,
+    installed_httpx: dict,
+    installed_downstream: dict,
+) -> list[str]:
+    """Compare candidate identity fields with installed and artifact state."""
+    if not isinstance(candidate_identity, dict):
+        return ["candidate identity must be a JSON object"]
+
+    errors: list[str] = []
+    recognized = False
+
+    def text_field(obj: dict, key: str) -> str | None:
+        if key not in obj:
+            return None
+        value = obj.get(key)
+        if not isinstance(value, str) or not value:
+            errors.append(f"candidate identity field '{key}' must be a non-empty string")
+            return ""
+        return value
+
+    legacy_name = text_field(candidate_identity, "package_name")
+    if legacy_name is not None:
+        recognized = True
+        if legacy_name and _normalize_dist_name(legacy_name) != _normalize_dist_name(package_name):
+            errors.append(
+                f"candidate identity package '{legacy_name}' != manifest package '{package_name}'"
+            )
+
+    legacy_version = text_field(candidate_identity, "version")
+    if legacy_version is not None:
+        recognized = True
+        if legacy_version and package_version and legacy_version != package_version:
+            errors.append(
+                f"candidate identity version '{legacy_version}' != manifest version '{package_version}'"
+            )
+        installed_version = str(installed_downstream.get("version", "") or "")
+        if legacy_version and not package_version and installed_version:
+            if legacy_version != installed_version:
+                errors.append(
+                    f"candidate identity version '{legacy_version}' != installed version "
+                    f"'{installed_version}'"
+                )
+
+    schema_value = candidate_identity.get("schema_version", "")
+    schema_version = "" if schema_value is None else str(schema_value)
+    if schema_version not in ("", "1", "2", "3", "4"):
+        errors.append(f"unsupported candidate identity schema_version '{schema_version}'")
+
+    required_fields: list[str] = []
+    if schema_version in ("3", "4"):
+        required_fields = [
+            "candidate_sha",
+            "eggfetch_version",
+            "reference_httpx_version",
+            "eggfetch_wheel",
+            "httpx_replacement_wheel",
+        ]
+        if schema_version == "4":
+            required_fields.append("artifact_manifest_sha256")
+    for field in required_fields:
+        if field not in candidate_identity:
+            errors.append(f"candidate identity missing required field '{field}'")
+
+    candidate_sha = text_field(candidate_identity, "candidate_sha")
+    if candidate_sha is not None:
+        recognized = True
+
+    eggfetch_version = text_field(candidate_identity, "eggfetch_version")
+    if eggfetch_version is not None:
+        recognized = True
+        if eggfetch_version:
+            if expected_eggfetch_version and eggfetch_version != expected_eggfetch_version:
+                errors.append(
+                    f"candidate identity eggfetch_version '{eggfetch_version}' != "
+                    f"artifact version '{expected_eggfetch_version}'"
+                )
+            installed_version = str(installed_eggfetch.get("version", "") or "")
+            if installed_version and eggfetch_version != installed_version:
+                errors.append(
+                    f"candidate identity eggfetch_version '{eggfetch_version}' != "
+                    f"installed version '{installed_version}'"
+                )
+
+    httpx_version = text_field(candidate_identity, "reference_httpx_version")
+    if httpx_version is not None:
+        recognized = True
+        if httpx_version:
+            if expected_httpx_version and httpx_version != expected_httpx_version:
+                errors.append(
+                    f"candidate identity reference_httpx_version '{httpx_version}' != "
+                    f"artifact version '{expected_httpx_version}'"
+                )
+            installed_version = str(installed_httpx.get("version", "") or "")
+            if installed_version and httpx_version != installed_version:
+                errors.append(
+                    f"candidate identity reference_httpx_version '{httpx_version}' != "
+                    f"installed version '{installed_version}'"
+                )
+
+    def check_wheel(key: str, actual: dict) -> None:
+        nonlocal recognized
+        if key not in candidate_identity:
+            return
+        recognized = True
+        value = candidate_identity.get(key)
+        if not isinstance(value, dict):
+            errors.append(f"candidate identity field '{key}' must be an object")
+            return
+        filename = value.get("filename")
+        sha256 = value.get("sha256")
+        if not isinstance(filename, str) or not filename:
+            errors.append(f"candidate identity field '{key}.filename' must be a non-empty string")
+        elif filename != actual.get("filename"):
+            errors.append(
+                f"candidate identity {key} filename '{filename}' != actual '{actual.get('filename')}'"
+            )
+        if not isinstance(sha256, str) or not sha256:
+            errors.append(f"candidate identity field '{key}.sha256' must be a non-empty string")
+        elif sha256 != actual.get("sha256"):
+            errors.append(
+                f"candidate identity {key} sha256 '{sha256}' != actual '{actual.get('sha256')}'"
+            )
+
+    check_wheel("eggfetch_wheel", eggfetch_wheel)
+    check_wheel("httpx_replacement_wheel", httpx_wheel)
+
+    manifest_sha = text_field(candidate_identity, "artifact_manifest_sha256")
+    if manifest_sha is not None:
+        recognized = True
+        if manifest_sha and manifest_sha != artifact_manifest_sha256:
+            errors.append(
+                f"candidate identity artifact_manifest_sha256 '{manifest_sha}' != "
+                f"actual '{artifact_manifest_sha256}'"
+            )
+    if not recognized:
+        errors.append("candidate identity has no recognized identity fields")
+    return errors
 
 
 def verify_source_hash(pkg: dict, timeout: int) -> tuple[bool, str]:
@@ -363,43 +532,50 @@ else:
     return errors
 
 
+_PYTEST_SUMMARY_TOKEN_RE = re.compile(
+    r"(\d+)\s+(passed|failed|errors?|skipped|xfail(?:ed)?|xpass(?:ed)?|warnings?|deselected)"
+)
+_PYTEST_SUMMARY_TAIL_RE = re.compile(r"\bin\s+\d+(?:\.\d+)?s\b")
+
+
 def parse_pytest_counts(output: str) -> dict:
-    """Parse pytest short output for test counts.
-
-    Looks for lines like: '5 passed, 2 failed, 1 error in 0.34s'
-    or 'no tests ran' or '1 passed in 0.01s'.
-    """
-    counts = {"passed": 0, "failed": 0, "error": 0, "skipped": 0, "xfailed": 0, "total": 0}
-
-    # Match the summary line: e.g. "5 passed, 2 failed, 1 error in 0.34s"
-    # or "1 passed in 0.01s"
-    summary_pattern = re.compile(
-        r"(\d+)\s+(passed|failed|error|skipped|xfail(?:ed)?|warnings?)"
-    )
-    for match in summary_pattern.finditer(output):
-        num = int(match.group(1))
-        kind = match.group(2).rstrip("s")  # normalize 'warnings' -> 'warning'
-        if kind == "xfailed":
-            kind = "xfailed"
-        if kind in counts:
-            counts[kind] = num
-            counts["total"] += num
-
+    """Parse pytest's final summary line, including xfail/xpass counts."""
+    counts = {key: 0 for key in ("passed", "failed", "error", "skipped", "xfailed", "xpassed")}
+    summary = None
+    for line in output.splitlines():
+        stripped = line.strip().strip("=").strip()
+        if stripped.startswith("no tests ran"):
+            summary = ""
+            continue
+        if not _PYTEST_SUMMARY_TAIL_RE.search(stripped):
+            continue
+        tokens = _PYTEST_SUMMARY_TOKEN_RE.findall(stripped)
+        if tokens:
+            summary = stripped
+    if summary:
+        for number, raw_kind in _PYTEST_SUMMARY_TOKEN_RE.findall(summary):
+            kind = raw_kind.lower()
+            if kind in ("error", "errors"):
+                kind = "error"
+            elif kind in ("warning", "warnings", "deselected"):
+                continue
+            elif kind == "xfail":
+                kind = "xfailed"
+            elif kind == "xpass":
+                kind = "xpassed"
+            if kind in counts:
+                counts[kind] += int(number)
+    counts["total"] = sum(counts.values())
     return counts
 
 
 def run_tests(venv_dir: Path, pkg: dict, timeout: int) -> subprocess.CompletedProcess:
     """Run the package's test command from the manifest.
 
-    The manifest test-command is ALWAYS used when present. We never fall back
-    to pytest --pyargs when a command is specified.
-
-    Commands are executed through the shell to preserve shell quoting (e.g.
-    ``python -c 'import foo; print(foo.__version__)'``).
-
-    pytest commands are redirected to the isolated venv's python -m pytest
-    to avoid using the outer workflow's pytest binary. The cwd is set to the
-    repo root so relative test file paths resolve correctly.
+    Always uses the manifest test-command when present (never falls back to
+    ``pytest --pyargs``). Commands run through the shell to preserve quoting;
+    pytest uses the outer binary with the isolated site-packages on
+    ``PYTHONPATH``, cwd ``/tmp``, and ``--rootdir=/tmp``.
     """
     test_command = pkg.get("test-command", "")
     if not test_command:
@@ -408,12 +584,9 @@ def run_tests(venv_dir: Path, pkg: dict, timeout: int) -> subprocess.CompletedPr
         normalized = pkg["name"].replace("-", "_")
         test_command = f"{python_bin} -c \"import {normalized}; print(f'{normalized} OK')\""
 
-    # For pytest commands, add --tb=short for structured output
-    # Remove --co/--collect-only (we want to actually run tests, not just collect)
-    # Use the outer venv's pytest via PATH, NOT the isolated venv's python.
-    # The isolated venv's site-packages is set in PYTHONPATH so imports resolve there.
-    # --rootdir=/tmp prevents pytest from adding the source tree to sys.path,
-    # which would shadow the installed eggfetch wheel with the source eggfetch/.
+    # The outer venv's pytest runs via PATH with the isolated site-packages on
+    # PYTHONPATH; --rootdir=/tmp and cwd=/tmp keep the source tree from
+    # shadowing the installed eggfetch wheel.
     if "pytest" in test_command:
         test_command = test_command.replace(" --co", "").replace(" --collect-only", "")
         # Add --tb=short but do NOT add -q (it suppresses the summary line
@@ -471,9 +644,176 @@ def _is_import_only_command(test_command: str) -> bool:
     return False
 
 
+def self_test() -> int:
+    """Verify count parsing, installed metadata, and identity helpers."""
+    failures: list[str] = []
+
+    def expect(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+
+    counts = parse_pytest_counts(
+        "==== 5 passed, 2 failed, 1 error, 1 skipped, 1 xfailed, 1 xpassed, 2 warnings in 0.34s ===="
+    )
+    expect(
+        counts == {
+            "passed": 5,
+            "failed": 2,
+            "error": 1,
+            "skipped": 1,
+            "xfailed": 1,
+            "xpassed": 1,
+            "total": 11,
+        },
+        f"summary counts wrong: {counts}",
+    )
+    expect(
+        parse_pytest_counts("no tests ran in 0.01s")["total"] == 0,
+        "no-tests summary should be zero",
+    )
+    noisy = parse_pytest_counts(
+        "log: 10 passed in 1.00s\n"
+        "==== 1 passed, 2 xpassed in 0.02s ====\n"
+    )
+    expect(
+        noisy["passed"] == 1 and noisy["xpassed"] == 2 and noisy["total"] == 3,
+        f"last summary should win: {noisy}",
+    )
+    expect(
+        parse_pytest_counts("3 passed, 1 deselected in 0.01s")["total"] == 3,
+        "deselected must not count toward total",
+    )
+    expect(
+        _wheel_filename_version("eggfetch-0.4.1-cp314-cp314-linux_x86_64.whl") == "0.4.1",
+        "eggfetch wheel version not parsed",
+    )
+    expect(
+        _wheel_filename_version("httpx-0.28.1-py3-none-any.whl") == "0.28.1",
+        "httpx wheel version not parsed",
+    )
+    expect(
+        _wheel_filename_version("not-a-wheel.zip") is None,
+        "non-wheel filename accepted",
+    )
+
+    installed_errors = validate_installed_distribution(
+        {"name": "Demo_Pkg", "version": "1.0.0"},
+        expected_name="demo-pkg",
+        expected_version="1.0.0",
+        label="demo",
+    )
+    expect(not installed_errors, f"normalized distribution rejected: {installed_errors}")
+    expect(
+        validate_installed_distribution(
+            {"name": "demo", "version": "2.0.0"},
+            expected_name="demo",
+            expected_version="1.0.0",
+            label="demo",
+        ),
+        "version mismatch accepted",
+    )
+    expect(
+        validate_installed_distribution(
+            {},
+            expected_name="demo",
+            expected_version="1.0.0",
+            label="demo",
+        ),
+        "missing distribution accepted",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="eggfetch-runner-self-test-") as raw:
+        root = Path(raw)
+        eggfetch_wheel = root / "eggfetch-0.4.1-cp314-cp314-linux_x86_64.whl"
+        httpx_wheel = root / "httpx-0.28.1-py3-none-any.whl"
+        eggfetch_wheel.write_bytes(b"eggfetch")
+        httpx_wheel.write_bytes(b"httpx")
+        eggfetch_sha = _compute_sha256(eggfetch_wheel)
+        httpx_sha = _compute_sha256(httpx_wheel)
+        manifest_sha = "b" * 64
+        identity = {
+            "schema_version": "4",
+            "candidate_sha": "a" * 40,
+            "package_name": "demo",
+            "version": "1.0.0",
+            "eggfetch_version": "0.4.1",
+            "reference_httpx_version": "0.28.1",
+            "eggfetch_wheel": {"filename": eggfetch_wheel.name, "sha256": eggfetch_sha},
+            "httpx_replacement_wheel": {"filename": httpx_wheel.name, "sha256": httpx_sha},
+            "artifact_manifest_sha256": manifest_sha,
+        }
+        kwargs = {
+            "package_name": "demo",
+            "package_version": "1.0.0",
+            "expected_eggfetch_version": "0.4.1",
+            "expected_httpx_version": "0.28.1",
+            "eggfetch_wheel": {"filename": eggfetch_wheel.name, "sha256": eggfetch_sha},
+            "httpx_wheel": {"filename": httpx_wheel.name, "sha256": httpx_sha},
+            "artifact_manifest_sha256": manifest_sha,
+            "installed_eggfetch": {"name": "eggfetch", "version": "0.4.1"},
+            "installed_httpx": {"name": "httpx", "version": "0.28.1"},
+            "installed_downstream": {"name": "demo", "version": "1.0.0"},
+        }
+        expect(
+            not validate_candidate_identity(identity, **kwargs),
+            "valid candidate identity rejected",
+        )
+        mutations = {
+            "package_name": {"package_name": "other"},
+            "version": {"version": "2.0.0"},
+            "eggfetch_version": {"eggfetch_version": "9.9.9"},
+            "reference_httpx_version": {"reference_httpx_version": "9.9.9"},
+            "eggfetch_sha": {
+                "eggfetch_wheel": {"filename": eggfetch_wheel.name, "sha256": "0" * 64}
+            },
+            "httpx_filename": {
+                "httpx_replacement_wheel": {
+                    "filename": "other.whl",
+                    "sha256": httpx_sha,
+                }
+            },
+            "manifest_sha": {"artifact_manifest_sha256": "0" * 64},
+            "wheel_type": {"eggfetch_wheel": "bad"},
+        }
+        for label, mutation in mutations.items():
+            mutated = {**identity, **mutation}
+            expect(
+                validate_candidate_identity(mutated, **kwargs),
+                f"candidate identity mutation accepted: {label}",
+            )
+        missing_manifest = dict(identity)
+        missing_manifest.pop("artifact_manifest_sha256", None)
+        expect(
+            validate_candidate_identity(missing_manifest, **kwargs),
+            "schema v4 identity without manifest digest accepted",
+        )
+        missing_version = dict(identity)
+        missing_version.pop("eggfetch_version", None)
+        expect(
+            validate_candidate_identity(missing_version, **kwargs),
+            "schema v4 identity without eggfetch_version accepted",
+        )
+        expect(
+            validate_candidate_identity({}, **kwargs),
+            "empty candidate identity accepted",
+        )
+        legacy = {"package_name": "demo", "version": "1.0.0"}
+        expect(
+            not validate_candidate_identity(legacy, **kwargs),
+            "legacy candidate identity rejected",
+        )
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1
+    print("Isolated downstream runner self-test passed")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run downstream tests in isolation")
-    parser.add_argument("--package", "--package-id", dest="package", required=True,
+    parser.add_argument("--package", "--package-id", dest="package", default=None,
                         help="Package name from manifest")
     parser.add_argument("--artifact-manifest", default=None,
                         help="Path to artifact-manifest.json listing built wheels with hashes")
@@ -489,7 +829,13 @@ def main() -> int:
                         help="Keep virtual environment after tests")
     parser.add_argument("--output", default=None,
                         help="Path to write structured result JSON (default: stdout)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="Run runner helper self-tests and exit")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.package:
+        parser.error("--package is required")
 
     # Resolve artifact manifest path
     artifact_manifest_arg = args.artifact_manifest
@@ -515,7 +861,11 @@ def main() -> int:
                 candidate_identity = json.load(f)
 
     bundle_root = Path(args.bundle_root).resolve() if args.bundle_root else None
-    eggfetch_wheel, httpx_wheel = find_wheels(artifact_manifest, bundle_root=bundle_root)
+    wheel_records = _matching_artifact_records(artifact_manifest, bundle_root=bundle_root)
+    eggfetch_record = wheel_records.get("eggfetch")
+    httpx_record = wheel_records.get("httpx-controlled-replacement")
+    eggfetch_wheel = eggfetch_record["path"] if eggfetch_record else None
+    httpx_wheel = httpx_record["path"] if httpx_record else None
     if eggfetch_wheel is None:
         _emit_result(
             {**_diagnostic("artifact-mismatch", "No valid eggfetch wheel found in artifact manifest (hash mismatch or missing)")},  # noqa: E501
@@ -528,6 +878,20 @@ def main() -> int:
             args.output,
         )
         return 3
+
+    expected_eggfetch_version = _expected_wheel_version(eggfetch_record["entry"], eggfetch_wheel)
+    expected_httpx_version = _expected_wheel_version(httpx_record["entry"], httpx_wheel)
+    wheel_identity = {
+        "eggfetch": {
+            "filename": eggfetch_wheel.name,
+            "sha256": _compute_sha256(eggfetch_wheel),
+        },
+        "httpx_replacement": {
+            "filename": httpx_wheel.name,
+            "sha256": _compute_sha256(httpx_wheel),
+        },
+    }
+    artifact_manifest_sha256 = _compute_sha256(manifest_path)
 
     manifest = load_manifest()
     if not manifest:
@@ -602,6 +966,10 @@ def main() -> int:
         "candidate_identity": candidate_identity,
         "install": {"success": False, "stdout": "", "stderr": ""},
         "installed_dist": {"name": "", "version": "", "location": ""},
+        "installed_runtime": {
+            "eggfetch": {"name": "", "version": ""},
+            "httpx": {"name": "", "version": ""},
+        },
         "source_hash_verification": {"success": False, "hash": "", "error": ""},
         "shim_identity": {"pre_install": {"success": False, "errors": []},
                           "post_install": {"success": False, "errors": []},
@@ -609,7 +977,8 @@ def main() -> int:
         "upstream_check": {"success": False, "errors": []},
         "pip_check": {"success": False, "output": ""},
         "tests": {"success": False, "returncode": -1, "stdout": "", "stderr": "",
-                  "collected": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0, "xfailed": 0},
+                  "collected": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0,
+                  "xfailed": 0, "xpassed": 0},
         "status": "error",
         "diagnostic_code": "",
         "diagnostic_name": "",
@@ -643,6 +1012,39 @@ def main() -> int:
             _emit_result(result, args.output)
             return 1
 
+        # --- Step 2b: Verify installed runtime distributions ---
+        installed_eggfetch = pip_show_dist(venv_dir, "eggfetch")
+        installed_httpx = pip_show_dist(venv_dir, "httpx")
+        result["installed_runtime"] = {
+            "eggfetch": {
+                "name": installed_eggfetch.get("name", ""),
+                "version": installed_eggfetch.get("version", ""),
+            },
+            "httpx": {
+                "name": installed_httpx.get("name", ""),
+                "version": installed_httpx.get("version", ""),
+            },
+        }
+        runtime_errors = validate_installed_distribution(
+            installed_eggfetch,
+            expected_name="eggfetch",
+            expected_version=expected_eggfetch_version,
+            label="eggfetch",
+        )
+        runtime_errors.extend(validate_installed_distribution(
+            installed_httpx,
+            expected_name="httpx",
+            expected_version=expected_httpx_version,
+            label="httpx controlled replacement",
+        ))
+        if runtime_errors:
+            result["status"] = "identity-mismatch"
+            diag = _diagnostic("identity-mismatch", "; ".join(runtime_errors))
+            result["diagnostic_code"] = diag["diagnostic_code"]
+            result["diagnostic_name"] = diag["diagnostic_name"]
+            result["duration_seconds"] = round(time.monotonic() - start_time, 2)
+            _emit_result(result, args.output)
+            return 3
         # --- Step 3: Verify shim identity BEFORE downstream deps ---
         pre_shim_errors = verify_shim_identity_strict(venv_dir)
         result["shim_identity"]["pre_install"] = {
@@ -689,11 +1091,8 @@ def main() -> int:
             _emit_result(result, args.output)
             return 3
 
-        # --- Step 6: Install the downstream package ---
-        # Use --no-deps to prevent pip from replacing the controlled httpx
-        # wheel. The downstream package's httpx version constraint may not
-        # match the controlled replacement (0.28.1), causing pip to install
-        # the real httpx from PyPI.
+        # Install without dependencies so pip cannot replace the controlled
+        # httpx wheel with real httpx from PyPI when version constraints differ.
         downstream_deps = [d for d in pkg.get("optional-dependencies", []) if d != "httpx"]
         downstream_spec = pkg.get("source-locator") or pkg["name"]
         downstream_install = pip_install_no_deps(
@@ -707,18 +1106,14 @@ def main() -> int:
             _emit_result(result, args.output)
             return 1
 
-        # --- Step 6b: Install declared helper dependencies ---
-        # The downstream package itself is installed without dependencies so
-        # pip cannot replace the controlled HTTPX wheel. Install the remaining
-        # declared helpers normally; in particular, pydantic must resolve its
-        # matching pydantic-core pair.
+        # Install declared helpers normally (pydantic needs its matching
+        # pydantic-core pair); the package itself stays dependency-free so the
+        # controlled HTTPX wheel is preserved.
         if downstream_deps:
             pip_install(venv_dir, downstream_deps, args.timeout)
 
-        # --- Step 6c: Install safe transitive deps ---
-        # The --no-deps install above skips all transitive dependencies.
-        # Install safe ones (excluding httpx) so the downstream package can
-        # import its own dependencies. Use --no-deps to avoid pulling httpx.
+        # Install allowlisted transitive dependencies without deps so the
+        # downstream package can import its own imports without pulling httpx.
         safe_transitive = []
         for dep_name in ["httpcore", "anyio", "sniffio", "idna", "certifi",
                          "h11", "h2", "pydantic", "typing-extensions",
@@ -740,6 +1135,20 @@ def main() -> int:
             "version": dist_info.get("version", ""),
             "location": dist_info.get("location", ""),
         }
+        downstream_errors = validate_installed_distribution(
+            result["installed_dist"],
+            expected_name=pkg["name"],
+            expected_version=str(pkg.get("version", "") or ""),
+            label=f"downstream package '{pkg['name']}'",
+        )
+        if downstream_errors:
+            result["status"] = "identity-mismatch"
+            diag = _diagnostic("identity-mismatch", "; ".join(downstream_errors))
+            result["diagnostic_code"] = diag["diagnostic_code"]
+            result["diagnostic_name"] = diag["diagnostic_name"]
+            result["duration_seconds"] = round(time.monotonic() - start_time, 2)
+            _emit_result(result, args.output)
+            return 3
 
         # --- Step 7: Re-verify shim identity AFTER downstream deps ---
         post_shim_errors = verify_shim_identity_strict(venv_dir)
@@ -765,15 +1174,23 @@ def main() -> int:
             )
 
         # --- Step 9: Verify candidate identity if provided ---
-        if candidate_identity:
-            expected_name = candidate_identity.get("package_name", "")
-            expected_version = candidate_identity.get("version", "")
-            if expected_name and expected_name != pkg["name"]:
+        if candidate_identity is not None:
+            identity_errors = validate_candidate_identity(
+                candidate_identity,
+                package_name=pkg["name"],
+                package_version=str(pkg.get("version", "") or ""),
+                expected_eggfetch_version=expected_eggfetch_version,
+                expected_httpx_version=expected_httpx_version,
+                eggfetch_wheel=wheel_identity["eggfetch"],
+                httpx_wheel=wheel_identity["httpx_replacement"],
+                artifact_manifest_sha256=artifact_manifest_sha256,
+                installed_eggfetch=result["installed_runtime"]["eggfetch"],
+                installed_httpx=result["installed_runtime"]["httpx"],
+                installed_downstream=result["installed_dist"],
+            )
+            if identity_errors:
                 result["status"] = "identity-mismatch"
-                diag = _diagnostic(
-                    "identity-mismatch",
-                    f"Candidate identity package '{expected_name}' != manifest package '{pkg['name']}'",
-                )
+                diag = _diagnostic("identity-mismatch", "; ".join(identity_errors))
                 result["diagnostic_code"] = diag["diagnostic_code"]
                 result["diagnostic_name"] = diag["diagnostic_name"]
                 result["duration_seconds"] = round(time.monotonic() - start_time, 2)
@@ -797,6 +1214,7 @@ def main() -> int:
                 "error": 0,
                 "skipped": 0,
                 "xfailed": 0,
+                "xpassed": 0,
                 "total": 1 if test_result.returncode == 0 else 0,
             }
             no_tests_collected = False
@@ -812,6 +1230,7 @@ def main() -> int:
             "error": counts["error"],
             "skipped": counts["skipped"],
             "xfailed": counts.get("xfailed", 0),
+            "xpassed": counts.get("xpassed", 0),
         }
 
         # --- Step 11: Enforce min-collected ---

@@ -1,4 +1,4 @@
-"""Track 4: Client state and mutable configuration.
+"""Client state and mutable configuration.
 
 Tests that client state transitions are enforced, property setters work
 correctly, and default headers are present on built requests.
@@ -24,9 +24,6 @@ from eggfetch.compat.httpx import (
 )
 
 
-# ---------------------------------------------------------------------------
-# Local test server
-# ---------------------------------------------------------------------------
 
 class _StateHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -59,9 +56,6 @@ def server():
     srv.shutdown()
 
 
-# ---------------------------------------------------------------------------
-# Client state transitions
-# ---------------------------------------------------------------------------
 
 class TestClientState:
     def test_closed_client_cannot_reopen(self):
@@ -107,9 +101,6 @@ class TestClientState:
         assert client.is_closed
 
 
-# ---------------------------------------------------------------------------
-# AsyncClient state transitions
-# ---------------------------------------------------------------------------
 
 class TestAsyncClientState:
     @pytest.mark.asyncio
@@ -152,9 +143,6 @@ class TestAsyncClientState:
             client._ensure_client()
 
 
-# ---------------------------------------------------------------------------
-# Property setters
-# ---------------------------------------------------------------------------
 
 class TestPropertySetters:
     def test_auth_setter(self):
@@ -250,9 +238,6 @@ class TestPropertySetters:
             client.event_hooks = "invalid"
 
 
-# ---------------------------------------------------------------------------
-# Base URL trailing-slash semantics
-# ---------------------------------------------------------------------------
 
 class TestBaseUrlSemantics:
     def test_base_url_with_trailing_slash(self):
@@ -278,9 +263,6 @@ class TestBaseUrlSemantics:
         assert req.url.host == "api.example.com"
 
 
-# ---------------------------------------------------------------------------
-# Default headers
-# ---------------------------------------------------------------------------
 
 class TestDefaultHeaders:
     def test_client_has_default_headers(self):
