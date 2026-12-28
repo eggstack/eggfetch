@@ -54,6 +54,21 @@ CREDENTIAL_PATTERNS = [
         r"\b(?:password|secret|token)\s*(?<![=<>!])=(?!=)\s*[\"'][^\"']+[\"']",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"^\s*(?:(?:export|set)\s+)?[A-Za-z0-9_.-]*(?:password|secret|token)\s*"
+        r"(?<![=<>!])[:=](?!=)\s*[\"'][^\"']+[\"']",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\s*(?:(?:export|set)\s+)?[A-Za-z0-9_.-]*(?:password|secret|token)\s*=\s*"
+        r"[A-Za-z0-9_./+\-]{3,}={0,2}(?:\s+#.*)?\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\s*(?:(?:export|set)\s+)?[A-Za-z0-9_.-]*(?:password|secret|token)\s*:\s*"
+        r"[A-Za-z0-9_./+\-]{3,}={0,2}(?:\s+#.*)?\s*$",
+        re.IGNORECASE,
+    ),
 ]
 SECRET_PATTERNS = LOCAL_PATH_PATTERNS + CREDENTIAL_PATTERNS
 
@@ -61,6 +76,7 @@ TEXT_EXTENSIONS = {
     ".py", ".pyi", ".toml", ".cfg", ".txt", ".md", ".rst", ".json",
     ".yaml", ".yml", ".ini", ".sh", ".bat", ".cmd", ".ps1",
     ".c", ".h", ".rs", ".js", ".ts", ".html", ".css",
+    ".conf", ".env", ".properties",
 }
 
 BINARY_EXTENSIONS = {
@@ -508,6 +524,52 @@ def self_test() -> int:
         expect(
             any("secret-or-path" in message for message in messages),
             f"wheel credential not detected: {messages}",
+        )
+
+        unquoted_cases = {
+            "password": "password = hunter2\n",
+            "token": "TOKEN=supersecret\n",
+            "secret_colon": "secret: topsecret\n",
+            "prefixed": "DB_PASSWORD=hunter2\n",
+            "exported": "export API_TOKEN=supersecret\n",
+            "quoted_colon": 'secret: "hunter2"\n',
+        }
+        for label, line in unquoted_cases.items():
+            case_entries = dict(wheel_entries)
+            case_entries["eggfetch/leak.py"] = line
+            case_wheel = root / f"leak-{label}.whl"
+            _write_zip(case_wheel, case_entries)
+            case_messages = [str(err) for err in validate_wheel(case_wheel)]
+            expect(
+                any("secret-or-path" in message for message in case_messages),
+                f"wheel unquoted credential not detected ({label}): {case_messages}",
+            )
+
+        clean_entries = dict(wheel_entries)
+        clean_entries["eggfetch/clean.py"] = (
+            'password = entry.get("password", "")\n'
+            "password = pwd\n"
+            "let password = parts[2];\n"
+            "password: str,\n"
+            "password: The password credential.\n"
+            'password = _quote(kwargs.pop("password", "") or "", _PASSWORD_SAFE)\n'
+        )
+        clean_wheel = root / "clean.whl"
+        _write_zip(clean_wheel, clean_entries)
+        clean_messages = [str(err) for err in validate_wheel(clean_wheel)]
+        expect(
+            not clean_messages,
+            f"allowlisted credential false positives: {clean_messages}",
+        )
+
+        env_entries = dict(wheel_entries)
+        env_entries["eggfetch/leak.env"] = "PASSWORD=hunter2\n"
+        env_wheel = root / "env-leak.whl"
+        _write_zip(env_wheel, env_entries)
+        env_messages = [str(err) for err in validate_wheel(env_wheel)]
+        expect(
+            any("secret-or-path" in message for message in env_messages),
+            f"wheel .env credential not detected: {env_messages}",
         )
 
         good_tar = root / "eggfetch-1.0.tar.gz"

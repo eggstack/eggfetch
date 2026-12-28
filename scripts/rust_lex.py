@@ -132,6 +132,13 @@ def iter_tokens(text: str) -> Iterator[RustToken]:
                 yield RustToken(kind, i, end, text[i:end])
                 i = end
                 continue
+            if ch == "r" and i + 2 < size and text[i + 1] == "#" and _is_ident_start(text[i + 2]):
+                j = i + 3
+                while j < size and _is_ident_continue(text[j]):
+                    j += 1
+                yield RustToken("ident", i, j, text[i + 2 : j])
+                i = j
+                continue
             j = i + 1
             while j < size and _is_ident_continue(text[j]):
                 j += 1
@@ -283,6 +290,33 @@ def self_test() -> int:
 
     source = '#[cfg_attr(feature = "x", allow(clippy::pedantic))]'
     expect(len(attributes(source)) == 1, "cfg_attr attribute not balanced")
+
+    source = "fn f(r#type: u8) {}"
+    raw_start = source.index("r#type")
+    raw_tokens = [
+        token
+        for token in iter_tokens(source)
+        if token.start == raw_start
+    ]
+    expect(
+        len(raw_tokens) == 1
+        and raw_tokens[0].kind == "ident"
+        and raw_tokens[0].text == "type"
+        and raw_tokens[0].end == raw_start + len("r#type"),
+        "raw identifier not tokenized as a single normalized ident",
+    )
+    expect(
+        attributes("#[r#allow(r#warnings)]") == ["allow(warnings)"],
+        "raw attribute name or lint not normalized",
+    )
+    expect(
+        attributes("#[allow(r#warnings, clippy::pedantic)]") == ["allow(warnings,clippy::pedantic)"],
+        "raw lint in combined list not normalized",
+    )
+    expect(
+        attributes("#[r#expect(r#warnings, clippy::all)]") == ["expect(warnings,clippy::all)"],
+        "raw expect form not normalized",
+    )
 
     expect(comments("/* unterminated") == ["/* unterminated"], "unterminated block comment failed")
 

@@ -44,6 +44,10 @@ DIAGNOSTIC_CODES = {
     "malformed-result": "E014",
     "identity-mismatch": "E015",
     "artifact-mismatch": "E016",
+    "source-pin-missing": "E017",
+    "source-pin-mismatch": "E018",
+    "source-download-failed": "E019",
+    "downstream-install-failed": "E020",
 }
 
 
@@ -67,12 +71,13 @@ def _emit_result(result: dict, output_path: str | None = None) -> None:
         print(payload)
 
 
-def load_manifest() -> dict:
+def load_manifest(path: Path | None = None) -> dict:
     import tomllib
 
-    if not MANIFEST_PATH.exists():
+    manifest_path = path or MANIFEST_PATH
+    if not manifest_path.exists():
         return {}
-    with open(MANIFEST_PATH, "rb") as f:
+    with open(manifest_path, "rb") as f:
         return tomllib.load(f)
 
 
@@ -81,6 +86,21 @@ def find_package(manifest: dict, name: str) -> dict | None:
         if pkg.get("name") == name:
             return pkg
     return None
+
+
+def load_candidate_identity(path_value: str) -> tuple[dict | None, str]:
+    """Load a candidate identity JSON file, returning (identity, error)."""
+    path = Path(path_value).resolve()
+    if not path.exists():
+        return None, f"Candidate identity not found: {path}"
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, f"Invalid candidate identity JSON at {path}: {exc}"
+    if not isinstance(data, dict):
+        return None, f"Candidate identity at {path} must be a JSON object"
+    return data, ""
 
 
 def _matching_artifact_records(
@@ -176,6 +196,28 @@ def pip_install_no_deps(venv_dir: Path, packages: list[str], timeout: int) -> su
     pip = venv_dir / "bin" / "pip"
     return subprocess.run(
         [str(pip), "install", "--quiet", "--disable-pip-version-check", "--no-deps", *packages],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def pip_install_local_wheel_no_deps(
+    venv_dir: Path, wheel_path: Path, timeout: int
+) -> subprocess.CompletedProcess:
+    """Install a verified local wheel without index access or dependency resolution."""
+    pip = venv_dir / "bin" / "pip"
+    return subprocess.run(
+        [
+            str(pip),
+            "install",
+            "--quiet",
+            "--disable-pip-version-check",
+            "--no-deps",
+            "--no-index",
+            "--no-cache-dir",
+            str(wheel_path),
+        ],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -393,71 +435,63 @@ def validate_candidate_identity(
     return errors
 
 
-def verify_source_hash(pkg: dict, timeout: int) -> tuple[bool, str]:
-    """Verify the source hash of a package by downloading its wheel.
+def validate_source_pin(pkg: dict) -> tuple[dict, str, str]:
+    """Validate declared source-pin fields, returning (pin, diagnostic_name, error)."""
+    pin = {
+        "url": str(pkg.get("source-url", "") or "").strip(),
+        "filename": str(pkg.get("source-filename", "") or "").strip(),
+        "hash": str(pkg.get("source-hash", "") or "").strip(),
+    }
+    name = pkg.get("name", "<unknown>")
+    missing = [field for field in ("url", "filename", "hash") if not pin[field]]
+    if missing:
+        fields = {"url": "source-url", "filename": "source-filename", "hash": "source-hash"}
+        labels = ", ".join(fields[field] for field in missing)
+        return pin, "source-pin-missing", f"Package '{name}' has missing {labels}"
+    filename = pin["filename"]
+    if Path(filename).name != filename or filename in (".", ".."):
+        return pin, "source-pin-mismatch", (
+            f"Package '{name}' source-filename '{filename}' is not a plain basename"
+        )
+    from urllib.parse import unquote, urlparse
 
-    Returns (ok, error_message). Downloads the wheel to a temp directory,
-    computes its SHA-256, and compares against the manifest's source-hash.
-    """
-    import hashlib
-    import tempfile
+    url_basename = Path(unquote(urlparse(pin["url"]).path)).name
+    if url_basename != filename:
+        return pin, "source-pin-mismatch", (
+            f"Package '{name}' source-url basename '{url_basename}' != "
+            f"source-filename '{filename}'"
+        )
+    return pin, "", ""
+
+
+def download_and_verify_source(
+    pkg: dict, work_dir: Path, timeout: int
+) -> tuple[Path | None, str, str]:
+    """Download the declared artifact once, verify its SHA-256, and return its path."""
     import urllib.request
 
-    source_hash = pkg.get("source-hash", "")
-    if not source_hash:
-        return False, f"Package '{pkg['name']}' has empty source-hash"
-
-    source_locator = pkg.get("source-locator", "")
-    if not source_locator:
-        return False, f"Package('{pkg['name']}') has empty source-locator"
-
-    # Parse package name and version from source-locator (e.g., "respx==0.21.1")
-    if "==" in source_locator:
-        pkg_name, pkg_version = source_locator.split("==", 1)
-    else:
-        pkg_name, pkg_version = source_locator, ""
-
-    # Fetch wheel URL from PyPI JSON API
-    url = f"https://pypi.org/pypi/{pkg_name}/{pkg_version}/json"
+    pin, diagnostic_name, error = validate_source_pin(pkg)
+    if error:
+        return None, diagnostic_name, error
+    work_dir.mkdir(parents=True, exist_ok=True)
+    destination = work_dir / pin["filename"]
+    if destination.exists():
+        destination.unlink()
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            data = json.loads(resp.read())
-    except Exception as e:
-        return False, f"Failed to fetch PyPI metadata for {pkg_name}=={pkg_version}: {e}"
-
-    # Find the py3-none-any wheel
-    wheel_url = None
-    wheel_filename = None
-    for f in data.get("urls", []):
-        if f["filename"].endswith(".whl") and "py3-none-any" in f["filename"]:
-            wheel_url = f["url"]
-            wheel_filename = f["filename"]
-            break
-    if not wheel_url:
-        for f in data.get("urls", []):
-            if f["filename"].endswith(".whl"):
-                wheel_url = f["url"]
-                wheel_filename = f["filename"]
-                break
-    if not wheel_url:
-        return False, f"No wheel found for {pkg_name}=={pkg_version}"
-
-    # Download and hash
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".whl") as tmp:
-        try:
-            urllib.request.urlretrieve(wheel_url, tmp.name)
-        except Exception as e:
-            return False, f"Failed to download wheel: {e}"
-
-        actual_hash = hashlib.sha256(open(tmp.name, "rb").read()).hexdigest()
-
-    if actual_hash != source_hash:
-        return False, (
-            f"Source hash mismatch for {pkg_name}=={pkg_version}: "
-            f"expected {source_hash}, got {actual_hash}"
+        with urllib.request.urlopen(pin["url"], timeout=timeout) as response:
+            with open(destination, "wb") as handle:
+                shutil.copyfileobj(response, handle)
+    except Exception as exc:
+        return None, "source-download-failed", (
+            f"Failed to download declared source {pin['url']}: {exc}"
         )
-
-    return True, wheel_filename or ""
+    actual_hash = _compute_sha256(destination)
+    if actual_hash != pin["hash"]:
+        return None, "source-hash-mismatch", (
+            f"Source hash mismatch for {pin['filename']}: "
+            f"expected {pin['hash']}, got {actual_hash}"
+        )
+    return destination, "", ""
 
 
 def verify_shim_identity_strict(venv_dir: Path) -> list[str]:
@@ -569,6 +603,178 @@ def parse_pytest_counts(output: str) -> dict:
     return counts
 
 
+_NETWORK_GUARD_SOURCE = '''"""Fail-closed socket guard for isolated downstream test runs."""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+
+
+class NetworkIsolationError(RuntimeError):
+    """Raised when isolated code attempts external network access."""
+
+
+def _normalized_host(host):
+    if host is None:
+        return ""
+    if isinstance(host, bytes):
+        try:
+            return host.decode("ascii")
+        except UnicodeDecodeError:
+            return host.decode("utf-8", "replace")
+    return str(host)
+
+
+def _lookup_allowed(host):
+    name = _normalized_host(host).strip()
+    if not name:
+        return True
+    try:
+        ipaddress.ip_address(name.split("%", 1)[0])
+    except ValueError:
+        pass
+    else:
+        return True
+    lowered = name.lower().rstrip(".")
+    return lowered == "localhost" or lowered.endswith(".localhost")
+
+
+def _is_local_host(host):
+    name = _normalized_host(host).strip()
+    if not name:
+        return True
+    try:
+        address = ipaddress.ip_address(name.split("%", 1)[0])
+    except ValueError:
+        lowered = name.lower().rstrip(".")
+        return lowered == "localhost" or lowered.endswith(".localhost")
+    if address.is_loopback or address.is_unspecified:
+        return True
+    mapped = getattr(address, "ipv4_mapped", None)
+    return bool(mapped and (mapped.is_loopback or mapped.is_unspecified))
+
+
+def _address_host(family, address):
+    if family == getattr(socket, "AF_UNIX", None):
+        return None
+    if isinstance(address, tuple) and address:
+        return address[0]
+    return None
+
+
+def _check_address(sock, address, action="connect"):
+    host = _address_host(sock.family, address)
+    if host is not None and not _is_local_host(host):
+        raise NetworkIsolationError(
+            f"network isolation: blocked external {action} to {address!r}"
+        )
+
+
+_ORIGINAL_GETADDRINFO = socket.getaddrinfo
+_ORIGINAL_GETHOSTBYNAME = socket.gethostbyname
+_ORIGINAL_GETHOSTBYNAME_EX = socket.gethostbyname_ex
+_ORIGINAL_GETHOSTBYADDR = socket.gethostbyaddr
+_ORIGINAL_CONNECT = socket.socket.connect
+_ORIGINAL_CONNECT_EX = socket.socket.connect_ex
+_ORIGINAL_SENDTO = socket.socket.sendto
+
+
+def _guarded_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    if not _lookup_allowed(host):
+        raise NetworkIsolationError(
+            f"network isolation: blocked external DNS lookup for {host!r}"
+        )
+    return _ORIGINAL_GETADDRINFO(host, port, family, type, proto, flags)
+
+
+def _guarded_gethostbyname(host):
+    if not _lookup_allowed(host):
+        raise NetworkIsolationError(
+            f"network isolation: blocked external DNS lookup for {host!r}"
+        )
+    return _ORIGINAL_GETHOSTBYNAME(host)
+
+
+def _guarded_gethostbyname_ex(host):
+    if not _lookup_allowed(host):
+        raise NetworkIsolationError(
+            f"network isolation: blocked external DNS lookup for {host!r}"
+        )
+    return _ORIGINAL_GETHOSTBYNAME_EX(host)
+
+
+def _guarded_gethostbyaddr(host):
+    name = _normalized_host(host).strip()
+    try:
+        address = ipaddress.ip_address(name.split("%", 1)[0])
+    except ValueError:
+        if not _lookup_allowed(name):
+            raise NetworkIsolationError(
+                f"network isolation: blocked external reverse DNS lookup for {name!r}"
+            )
+    else:
+        if not (
+            address.is_loopback
+            or address.is_unspecified
+            or (
+                getattr(address, "ipv4_mapped", None)
+                and address.ipv4_mapped.is_loopback
+            )
+        ):
+            raise NetworkIsolationError(
+                f"network isolation: blocked external reverse DNS lookup for {name!r}"
+            )
+    return _ORIGINAL_GETHOSTBYADDR(host)
+
+
+def _guarded_connect(sock, address):
+    _check_address(sock, address)
+    return _ORIGINAL_CONNECT(sock, address)
+
+
+def _guarded_connect_ex(sock, address):
+    _check_address(sock, address)
+    return _ORIGINAL_CONNECT_EX(sock, address)
+
+
+def _guarded_sendto(sock, data, *args):
+    if args:
+        candidate = args[-1]
+        if isinstance(candidate, tuple) and candidate:
+            _check_address(sock, candidate, "sendto")
+    return _ORIGINAL_SENDTO(sock, data, *args)
+
+
+socket.getaddrinfo = _guarded_getaddrinfo
+socket.gethostbyname = _guarded_gethostbyname
+socket.gethostbyname_ex = _guarded_gethostbyname_ex
+socket.gethostbyaddr = _guarded_gethostbyaddr
+socket.socket.connect = _guarded_connect
+socket.socket.connect_ex = _guarded_connect_ex
+socket.socket.sendto = _guarded_sendto
+'''
+
+
+def write_network_guard(work_dir: Path) -> Path:
+    """Materialize the isolated-network sitecustomize guard and return its directory."""
+    guard_dir = work_dir / "network-guard"
+    guard_dir.mkdir(parents=True, exist_ok=True)
+    (guard_dir / "sitecustomize.py").write_text(_NETWORK_GUARD_SOURCE, encoding="utf-8")
+    return guard_dir
+
+
+def build_test_pythonpath(venv_dir: Path, pkg: dict) -> list[str]:
+    """Return ordered PYTHONPATH entries for a downstream test process."""
+    entries: list[str] = []
+    if pkg.get("network-policy") == "isolated":
+        entries.append(str(write_network_guard(venv_dir.parent)))
+    site_packages = list((venv_dir / "lib").rglob("site-packages"))
+    if site_packages:
+        entries.append(str(site_packages[0]))
+    return entries
+
+
 def run_tests(venv_dir: Path, pkg: dict, timeout: int) -> subprocess.CompletedProcess:
     """Run the package's test command from the manifest.
 
@@ -617,9 +823,9 @@ def run_tests(venv_dir: Path, pkg: dict, timeout: int) -> subprocess.CompletedPr
     # replacement intentionally does not provide.
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 
-    site_packages = list((venv_dir / "lib").rglob("site-packages"))
-    if site_packages:
-        env["PYTHONPATH"] = str(site_packages[0])
+    pythonpath = build_test_pythonpath(venv_dir, pkg)
+    if pythonpath:
+        env["PYTHONPATH"] = os.pathsep.join(pythonpath)
 
     # Run from /tmp to avoid Python finding the source tree's eggfetch/
     # before the installed wheel. Use absolute test file paths.
@@ -803,6 +1009,143 @@ def self_test() -> int:
             "legacy candidate identity rejected",
         )
 
+    with tempfile.TemporaryDirectory(prefix="eggfetch-runner-self-test-pins-") as raw:
+        root = Path(raw)
+        source_dir = root / "source"
+        source_dir.mkdir()
+        artifact = source_dir / "demo-1.0.0-py3-none-any.whl"
+        artifact.write_bytes(b"demo-wheel-bytes")
+        good = {
+            "name": "demo",
+            "source-url": artifact.as_uri(),
+            "source-filename": artifact.name,
+            "source-hash": _compute_sha256(artifact),
+        }
+        pin, diag_name, error = validate_source_pin(good)
+        expect(
+            not error and pin["filename"] == artifact.name,
+            f"valid source pin rejected: {diag_name} {error}",
+        )
+        pin_cases = (
+            ("missing-url", {"source-url": ""}, "source-pin-missing"),
+            ("missing-filename", {"source-filename": ""}, "source-pin-missing"),
+            ("missing-hash", {"source-hash": ""}, "source-pin-missing"),
+            ("basename-mismatch", {"source-filename": "other.whl"}, "source-pin-mismatch"),
+            (
+                "traversal",
+                {"source-filename": "../demo-1.0.0-py3-none-any.whl"},
+                "source-pin-mismatch",
+            ),
+        )
+        for label, patch, expected in pin_cases:
+            mutated = {**good, **patch}
+            _, diag, err = validate_source_pin(mutated)
+            expect(
+                diag == expected and bool(err),
+                f"source pin {label} not rejected: {diag} {err}",
+            )
+        work = root / "work"
+        downloaded, diag, err = download_and_verify_source(good, work, 10)
+        expect(
+            downloaded is not None
+            and downloaded.read_bytes() == artifact.read_bytes()
+            and not err,
+            f"declared source download failed: {diag} {err}",
+        )
+        _, diag, _ = download_and_verify_source(
+            {**good, "source-hash": "0" * 64}, work, 10
+        )
+        expect(diag == "source-hash-mismatch", f"source hash mismatch not rejected: {diag}")
+        missing = source_dir / "missing.whl"
+        _, diag, _ = download_and_verify_source(
+            {
+                **good,
+                "source-url": missing.as_uri(),
+                "source-filename": missing.name,
+            },
+            work,
+            10,
+        )
+        expect(diag == "source-download-failed", f"download failure not rejected: {diag}")
+
+        missing_identity, identity_error = load_candidate_identity(str(root / "missing.json"))
+        expect(
+            missing_identity is None and "not found" in identity_error,
+            f"missing candidate identity accepted: {identity_error}",
+        )
+        bad_identity = root / "bad.json"
+        bad_identity.write_text("{not json", encoding="utf-8")
+        parsed, identity_error = load_candidate_identity(str(bad_identity))
+        expect(
+            parsed is None and "Invalid candidate identity JSON" in identity_error,
+            f"invalid candidate identity JSON accepted: {identity_error}",
+        )
+        list_identity = root / "list.json"
+        list_identity.write_text("[]", encoding="utf-8")
+        parsed, identity_error = load_candidate_identity(str(list_identity))
+        expect(
+            parsed is None and "JSON object" in identity_error,
+            f"non-object candidate identity accepted: {identity_error}",
+        )
+        valid_identity = root / "identity.json"
+        valid_identity.write_text('{"package_name": "demo"}', encoding="utf-8")
+        parsed, identity_error = load_candidate_identity(str(valid_identity))
+        expect(
+            parsed == {"package_name": "demo"} and not identity_error,
+            f"valid candidate identity rejected: {identity_error}",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="eggfetch-runner-self-test-guard-") as raw:
+        import socket
+
+        root = Path(raw)
+        guard_dir = write_network_guard(root)
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            port = server.getsockname()[1]
+            child_script = f"""
+import socket
+
+def check_blocked(label, action):
+    try:
+        action()
+    except Exception as exc:
+        if "network isolation:" not in str(exc):
+            raise SystemExit(f"{{label}} wrong error: {{exc!r}}")
+    else:
+        raise SystemExit(f"{{label}} was not blocked")
+
+check_blocked("external-connect", lambda: socket.create_connection(("192.0.2.1", 80), timeout=1))
+check_blocked("external-dns", lambda: socket.getaddrinfo("example.com", 80))
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    check_blocked("external-sendto", lambda: udp.sendto(b"x", ("192.0.2.1", 53)))
+finally:
+    udp.close()
+socket.getaddrinfo("localhost", {port})
+conn = socket.create_connection(("127.0.0.1", {port}), timeout=2)
+conn.close()
+print("guard ok")
+"""
+            child_env = os.environ.copy()
+            child_env["PYTHONPATH"] = str(guard_dir)
+            child = subprocess.run(
+                [sys.executable, "-c", child_script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=child_env,
+            )
+            expect(
+                child.returncode == 0 and "guard ok" in child.stdout,
+                f"network guard check failed: rc={child.returncode} "
+                f"stdout={child.stdout!r} stderr={child.stderr!r}",
+            )
+        finally:
+            server.close()
+
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}", file=sys.stderr)
@@ -855,10 +1198,10 @@ def main() -> int:
     # Load candidate identity if provided
     candidate_identity = None
     if args.candidate_identity:
-        identity_path = Path(args.candidate_identity).resolve()
-        if identity_path.exists():
-            with open(identity_path) as f:
-                candidate_identity = json.load(f)
+        candidate_identity, identity_error = load_candidate_identity(args.candidate_identity)
+        if identity_error:
+            _emit_result(_diagnostic("identity-mismatch", identity_error), args.output)
+            return 3
 
     bundle_root = Path(args.bundle_root).resolve() if args.bundle_root else None
     wheel_records = _matching_artifact_records(artifact_manifest, bundle_root=bundle_root)
@@ -893,7 +1236,7 @@ def main() -> int:
     }
     artifact_manifest_sha256 = _compute_sha256(manifest_path)
 
-    manifest = load_manifest()
+    manifest = load_manifest(Path(args.manifest).resolve() if args.manifest else None)
     if not manifest:
         _emit_result({"status": "error", "message": "Manifest not found or empty"}, args.output)
         return 2
@@ -954,6 +1297,11 @@ def main() -> int:
         "max_xfailed": max_xfailed,
         "source_type": pkg.get("source-type", ""),
         "source_locator": pkg.get("source-locator", ""),
+        "source_pin": {
+            "url": pkg.get("source-url", ""),
+            "filename": pkg.get("source-filename", ""),
+            "hash": source_hash,
+        },
         "source_hash": source_hash,
         "venv_dir": tmpdir,
         "keep_env": args.keep_env,
@@ -1075,36 +1423,44 @@ def main() -> int:
             _emit_result(result, args.output)
             return 3
 
-        # --- Step 5: Verify source hash before downstream install ---
-        source_ok, source_msg = verify_source_hash(pkg, args.timeout)
+        # --- Step 5: Download and verify the declared source before install ---
+        source_wheel, source_diag_name, source_msg = download_and_verify_source(
+            pkg, Path(tmpdir), args.timeout
+        )
         result["source_hash_verification"] = {
-            "success": source_ok,
+            "success": source_wheel is not None,
             "hash": source_hash,
-            "error": "" if source_ok else source_msg,
+            "error": "" if source_wheel is not None else source_msg,
         }
-        if not source_ok:
-            result["status"] = "source-hash-mismatch"
-            diag = _diagnostic("source-hash-mismatch", source_msg)
+        if source_wheel is None:
+            result["status"] = source_diag_name
+            diag = _diagnostic(source_diag_name, source_msg)
             result["diagnostic_code"] = diag["diagnostic_code"]
             result["diagnostic_name"] = diag["diagnostic_name"]
             result["duration_seconds"] = round(time.monotonic() - start_time, 2)
             _emit_result(result, args.output)
             return 3
 
-        # Install without dependencies so pip cannot replace the controlled
-        # httpx wheel with real httpx from PyPI when version constraints differ.
+        # Install the verified local wheel without dependencies so pip cannot
+        # replace the controlled httpx wheel or reach the index.
         downstream_deps = [d for d in pkg.get("optional-dependencies", []) if d != "httpx"]
-        downstream_spec = pkg.get("source-locator") or pkg["name"]
-        downstream_install = pip_install_no_deps(
-            venv_dir, [downstream_spec], args.timeout
+        downstream_install = pip_install_local_wheel_no_deps(
+            venv_dir, source_wheel, args.timeout
         )
         if downstream_install.returncode != 0:
             result["install"]["success"] = False
             result["install"]["stderr"] += "\n--- downstream install ---\n" + downstream_install.stderr
             result["status"] = "downstream-install-failed"
+            diag = _diagnostic(
+                "downstream-install-failed",
+                f"Failed to install verified source wheel {source_wheel.name}: "
+                f"{downstream_install.stderr.strip()[:500]}",
+            )
+            result["diagnostic_code"] = diag["diagnostic_code"]
+            result["diagnostic_name"] = diag["diagnostic_name"]
             result["duration_seconds"] = round(time.monotonic() - start_time, 2)
             _emit_result(result, args.output)
-            return 1
+            return 3
 
         # Install declared helpers normally (pydantic needs its matching
         # pydantic-core pair); the package itself stays dependency-free so the

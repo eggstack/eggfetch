@@ -31,7 +31,7 @@ min-tests = 0
 source-type = "pypi"
 source-locator = "httpx==0.28.1"
 source-filename = "httpx-0.28.1-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/64/ec/2457a9b69e23f74c3e96eed4c3d4f1c0bef06e6e309fc8f7c614e49c4e17/httpx-0.28.1-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl"
 source-hash = "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
 python-versions = ">=3.8"
 public-httpx-api = ["Client", "AsyncClient", "Request", "Response", "URL", "Headers", "Cookies", "Auth"]
@@ -66,7 +66,7 @@ min-tests = 1
 source-type = "pypi"
 source-locator = "respx==0.21.1"
 source-filename = "respx-0.21.1-py2.py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/44/d4/e5e52c0a9e1baba632f0efc3d2f0d6943e7a9c7ae25e0e3f6e6e2f31b576/respx-0.21.1-py2.py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/a5/5c/428523509b26c243c1e93aa2ae385def597ef1fbdbbd47978430ba19037d/respx-0.21.1-py2.py3-none-any.whl"
 source-hash = "05f45de23f0c785862a2c92a3e173916e8ca88e4caad715dd5f68584d6053c20"
 python-versions = ">=3.8"
 public-httpx-api = ["MockTransport", "Router"]
@@ -102,7 +102,7 @@ min-tests = 0
 source-type = "pypi"
 source-locator = "pytest-httpx==0.30.0"
 source-filename = "pytest_httpx-0.30.0-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/60/a2/6d7c4e34bda0aa60e46b045e4e6e29b4196a0db37e3c6b9a96a0b8f04e7e/pytest_httpx-0.30.0-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/14/60/ba9895a260e16c1115e40f8ae6f615c7e8ccdfa5d55418078391dd30b476/pytest_httpx-0.30.0-py3-none-any.whl"
 source-hash = "6d47849691faf11d2532565d0c8e0e02b9f4ee730da31687feae315581d7520c"
 python-versions = ">=3.8"
 public-httpx-api = ["MockTransport"]
@@ -138,7 +138,7 @@ min-tests = 0
 source-type = "pypi"
 source-locator = "starlette==0.37.2"
 source-filename = "starlette-0.37.2-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/56/c9/78e30e0b29c4e0e5e0f32df2e44b3cf0901c36edd7f13daa53f35a53a3d1/starlette-0.37.2-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/fd/18/31fa32ed6c68ba66220204ef0be798c349d0a20c1901f9d4a794e08c76d8/starlette-0.37.2-py3-none-any.whl"
 source-hash = "6fe59f29268538e5d0d182f2791a479a0c64638e6935d1c6989e63fb2699c6ee"
 python-versions = ">=3.8"
 public-httpx-api = ["ASGITransport"]
@@ -174,7 +174,7 @@ min-tests = 0
 source-type = "pypi"
 source-locator = "anthropic==0.39.0"
 source-filename = "anthropic-0.39.0-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/a9/21/0da03ef56c84be4b4c86ce03e79b tried/anthropic-0.39.0-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/94/61/2580eaa171cab20708d59d39cadd15f78a6c617759e8d0a12e18fe3302d1/anthropic-0.39.0-py3-none-any.whl"
 source-hash = "ea17093ae0ce0e1768b0c46501d6086b5bcd74ff39d68cd2d6396374e9de7c09"
 python-versions = ">=3.8"
 public-httpx-api = ["Client", "AsyncClient"]
@@ -208,7 +208,7 @@ min-tests = 0
 source-type = "pypi"
 source-locator = "groq==0.13.0"
 source-filename = "groq-0.13.0-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/68/06/47e23c03e7b40b3c0e37e0e77f3e4da40d3a6e4ae60b3b76b3f69d28f320/groq-0.13.0-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/fb/d2/2ee77e5c12b39d45df6e053cabcfec62b367e92bc613a9e29d66e74997a9/groq-0.13.0-py3-none-any.whl"
 source-hash = "1c2b16fd1c4665c2d09509ee42ead9cc7d32534b37b2051fee0ea8b6216b899d"
 python-versions = ">=3.8"
 public-httpx-api = ["Client"]
@@ -243,7 +243,7 @@ min-tests = 1
 source-type = "pypi"
 source-locator = "httpx-sse==0.4.0"
 source-filename = "httpx_sse-0.4.0-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/4a/31/8e92c3a8b5e6c2f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2/httpx_sse-0.4.0-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/e1/9b/a181f281f65d776426002f330c31849b86b31fc9d848db62e16f03ff739f/httpx_sse-0.4.0-py3-none-any.whl"
 source-hash = "f329af6eae57eaa2bdfd962b42524764af68075ea87370a2de920af5341e318f"
 python-versions = ">=3.8"
 public-httpx-api = ["AsyncClient", "Client"]
@@ -279,7 +279,7 @@ min-tests = 0
 source-type = "pypi"
 source-locator = "httpcore==1.0.5"
 source-filename = "httpcore-1.0.5-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/45/a2/6c8f3b3e4d5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f/httpcore-1.0.5-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/78/d4/e5d7e4f2174f8a4d63c8897d79eb8fe2503f7ecc03282fee1fa2719c2704/httpcore-1.0.5-py3-none-any.whl"
 source-hash = "421f18bac248b25d310f3cacd198d55b8e6125c107797b609ff9b7a6ba7991b5"
 python-versions = ">=3.8"
 public-httpx-api = ["BaseTransport", "AsyncBaseTransport"]
@@ -312,7 +312,7 @@ min-tests = 0
 source-type = "pypi"
 source-locator = "anyio==4.8.0"
 source-filename = "anyio-4.8.0-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/3e/4f/5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f/anyio-4.8.0-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/46/eb/e7f063ad1fec6b3178a3cd82d1a3c4de82cccf283fc42746168188e1cdd5/anyio-4.8.0-py3-none-any.whl"
 source-hash = "b5011f270ab5eb0abf13385f851315585cc37ef330dd88e27ec3d34d651fd47a"
 python-versions = ">=3.8"
 public-httpx-api = []
@@ -347,7 +347,7 @@ min-tests = 1
 source-type = "pypi"
 source-locator = "httpx-auth==0.22.0"
 source-filename = "httpx_auth-0.22.0-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/5b/3c/6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c/httpx_auth-0.22.0-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/42/61/fc870705034521d6caa974685eecb7b909b5a66539467c4fde00b319384d/httpx_auth-0.22.0-py3-none-any.whl"
 source-hash = "c60198e8160728f00e754b5181f4b9d1e4530260b94bbd09fd8abfe826b5be50"
 python-versions = ">=3.8"
 public-httpx-api = ["Auth"]
@@ -383,7 +383,7 @@ min-tests = 1
 source-type = "pypi"
 source-locator = "httpx-ws==0.7.0"
 source-filename = "httpx_ws-0.7.0-py3-none-any.whl"
-source-url = "https://files.pythonhosted.org/packages/6c/4d/5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d/httpx_ws-0.7.0-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/e5/33/27933b5fa7c4331af7639dd80da7cb7b560d74431bf578fa570bc3bf013d/httpx_ws-0.7.0-py3-none-any.whl"
 source-hash = "4e888b8f662862cfafc3bbcf7d851105da4a6d50088d3168909c209762b6ea32"
 python-versions = ">=3.8"
 public-httpx-api = ["Client", "AsyncClient"]
@@ -416,8 +416,8 @@ test-command = "python -c 'import pydantic; print(pydantic.__version__)'"
 min-tests = 0
 source-type = "pypi"
 source-locator = "pydantic==2.10.0"
-source-filename = "pydantic-2.10.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
-source-url = "https://files.pythonhosted.org/packages/7d/8e/9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e/pydantic-2.10.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+source-filename = "pydantic-2.10.0-py3-none-any.whl"
+source-url = "https://files.pythonhosted.org/packages/9e/ee/255cbfdbf5c47650de70ac8a5425107511f505ed0366c29d537f7f1842e1/pydantic-2.10.0-py3-none-any.whl"
 source-hash = "5e7807ba9201bdf61b1b58aa6eb690916c40a47acfb114b1b4fef3e7fd5b30fc"
 python-versions = ">=3.8"
 public-httpx-api = []

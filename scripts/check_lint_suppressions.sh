@@ -254,6 +254,12 @@ run_self_test() (
     clippy::pedantic
 )]|reject'
         'fuzz/fuzz_targets/allow_pedantic.rs|#[allow(clippy::pedantic)]|reject'
+        'crates/eggfetch-core/src/allow_raw_warnings.rs|#[allow(r#warnings)]|reject'
+        'crates/eggfetch-core/src/raw_allow_warnings.rs|#[r#allow(warnings)]|reject'
+        'crates/eggfetch-core/src/allow_raw_combined.rs|#[allow(clippy::cast_precision_loss, r#warnings)]|reject'
+        'crates/eggfetch-core/src/raw_allow_combined.rs|#[r#allow(clippy::cast_precision_loss, r#warnings)]|reject'
+        'crates/eggfetch-core/src/allow_raw_specific.rs|#[allow(r#unused_mut)]|permit'
+        'crates/eggfetch-core/src/raw_allow_specific.rs|#[r#allow(clippy::cast_precision_loss)]|permit'
         'crates/eggfetch-core/src/allow_specific.rs|#[allow(clippy::cast_precision_loss)]|permit'
         'crates/eggfetch-core/src/allow_unused_mut.rs|#[allow(unused_mut)]|permit'
         'crates/eggfetch-core/src/allow_dead_code_reason.rs|#[allow(dead_code, reason = "test helper")]|permit'

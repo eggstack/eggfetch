@@ -388,3 +388,157 @@ class TestExactTupleMatching:
                 f"Expected wildcard error.\nstdout: {result.stdout}"
         finally:
             Path(allowed_path).unlink(missing_ok=True)
+
+
+class TestStrictMethodSignatures:
+    """Negative tests proving matched methods get full signature comparison."""
+
+    def _method_manifests(self, ref_params, cand_params, ref_ret=None, cand_ret=None,
+                          include_candidate=True):
+        ref_method = {"name": "send", "signature": {
+            "parameters": ref_params, "return_annotation": ref_ret,
+        }}
+        cand_methods = []
+        if include_candidate:
+            cand_methods = [{"name": "send", "signature": {
+                "parameters": cand_params, "return_annotation": cand_ret,
+            }}]
+        ref_sym = {"name": "Client", "kind": "CLASS", "bases": [], "properties": [],
+                   "signature": None, "methods": [ref_method]}
+        cand_sym = {"name": "Client", "kind": "CLASS", "bases": [], "properties": [],
+                    "signature": None, "methods": cand_methods}
+        return {"symbols": [ref_sym]}, {"symbols": [cand_sym]}
+
+    @staticmethod
+    def _param(name, kind="POSITIONAL_OR_KEYWORD", default=None, has_default=False,
+               annotation=None):
+        param = {"name": name, "kind": kind}
+        if has_default:
+            param["default"] = default
+        if annotation is not None:
+            param["annotation"] = annotation
+        return param
+
+    def test_method_parameter_annotation_mismatch_fails(self):
+        """Changing a matched method parameter annotation must fail."""
+        ref_params = [self._param("self"), self._param("timeout", annotation="'float | None'")]
+        cand_params = [self._param("self"), self._param("timeout")]
+        ref, cand = self._method_manifests(ref_params, cand_params)
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for method parameter annotation.\nstdout: {stdout}"
+        assert "parameter-annotation" in stdout
+        assert "send.timeout" in stdout
+
+    def test_method_return_annotation_mismatch_fails(self):
+        """Changing a matched method return annotation must fail."""
+        params = [self._param("self")]
+        ref, cand = self._method_manifests(params, params, ref_ret="'Response'", cand_ret=None)
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for method return annotation.\nstdout: {stdout}"
+        assert "return-annotation" in stdout
+        assert "Client (send)" in stdout
+
+    def test_method_parameter_kind_mismatch_fails(self):
+        """Changing a matched method parameter kind must fail."""
+        ref_params = [self._param("self"), self._param("timeout", kind="KEYWORD_ONLY")]
+        cand_params = [self._param("self"), self._param("timeout", kind="POSITIONAL_OR_KEYWORD")]
+        ref, cand = self._method_manifests(ref_params, cand_params)
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for method parameter kind.\nstdout: {stdout}"
+        assert "parameter-kind" in stdout
+        assert "send.timeout" in stdout
+
+    def test_method_parameter_default_mismatch_fails(self):
+        """Changing a matched method parameter default must fail."""
+        ref_params = [self._param("self"), self._param("timeout", has_default=True, default="False")]
+        cand_params = [self._param("self"), self._param("timeout", has_default=True, default="True")]
+        ref, cand = self._method_manifests(ref_params, cand_params)
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for method parameter default.\nstdout: {stdout}"
+        assert "parameter-default" in stdout
+        assert "send.timeout" in stdout
+
+    @pytest.mark.parametrize("extra_on_ref", [True, False])
+    def test_method_parameter_added_or_removed_fails(self, extra_on_ref):
+        """Adding or removing a matched method parameter must fail."""
+        base = [self._param("self"), self._param("url")]
+        extra = base + [self._param("timeout", has_default=True, default="None")]
+        ref_params, cand_params = (extra, base) if extra_on_ref else (base, extra)
+        ref, cand = self._method_manifests(ref_params, cand_params)
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for method parameter list.\nstdout: {stdout}"
+        assert "parameter-name" in stdout
+        assert "Client (send)" in stdout
+
+    def test_method_missing_signature_fails(self):
+        """A matched method whose signature disappeared must fail."""
+        params = [self._param("self")]
+        ref, cand = self._method_manifests(params, params)
+        cand["symbols"][0]["methods"][0]["signature"] = None
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc != 0, f"Expected nonzero exit for missing method signature.\nstdout: {stdout}"
+        assert "variadic-shape" in stdout
+        assert "Client (send)" in stdout
+
+    def test_equivalent_annotation_spellings_match(self):
+        """Quote wrappers and typing. prefixes are equivalent annotations."""
+        ref_params = [self._param("self"),
+                      self._param("timeout", annotation="'typing.Optional[str]'")]
+        cand_params = [self._param("self"),
+                       self._param("timeout", annotation="'Optional[str]'")]
+        ref, cand = self._method_manifests(
+            ref_params, cand_params,
+            ref_ret="'typing.Iterator[Response]'",
+            cand_ret="'Iterator[Response]'",
+        )
+        rc, stdout, stderr = _run_comparator(ref, cand)
+        assert rc == 0, f"Equivalent annotations should match.\nstdout: {stdout}\nstderr: {stderr}"
+
+
+class TestStaleTypedEntries:
+    """Typed allowlist entries must fail stale even if the symbol has other diffs."""
+
+    def test_unused_typed_entry_stale_when_symbol_has_other_diff(self):
+        ref_sym = {"name": "Client", "kind": "CLASS", "bases": [], "properties": [], "methods": [],
+                   "signature": {"parameters": [
+                       {"name": "self", "kind": "POSITIONAL_OR_KEYWORD"},
+                       {"name": "timeout", "kind": "KEYWORD_ONLY", "default": "False"},
+                   ], "return_annotation": None}}
+        cand_sym = {"name": "Client", "kind": "CLASS", "bases": [], "properties": [], "methods": [],
+                    "signature": {"parameters": [
+                        {"name": "self", "kind": "POSITIONAL_OR_KEYWORD"},
+                        {"name": "timeout", "kind": "KEYWORD_ONLY", "default": "True"},
+                    ], "return_annotation": None}}
+        ref = {"symbols": [ref_sym]}
+        cand = {"symbols": [cand_sym]}
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".toml", delete=False) as f:
+            f.write('[[difference]]\n')
+            f.write('id = "ACTIVE-001"\n')
+            f.write('category = "stage-bounded"\n')
+            f.write('symbol = "Client"\n')
+            f.write('difference-type = "parameter-default"\n')
+            f.write('member = "timeout"\n')
+            f.write('reference = "False"\n')
+            f.write('candidate = "True"\n')
+            f.write('rationale = "test"\n')
+            f.write('owner = "test"\n')
+            f.write('review-milestone = "test"\n')
+            f.write('[[difference]]\n')
+            f.write('id = "STALE-TYPED-001"\n')
+            f.write('category = "stage-bounded"\n')
+            f.write('symbol = "Client"\n')
+            f.write('difference-type = "parameter-default"\n')
+            f.write('member = "follow_redirects"\n')
+            f.write('reference = "False"\n')
+            f.write('candidate = "True"\n')
+            f.write('rationale = "test"\n')
+            f.write('owner = "test"\n')
+            f.write('review-milestone = "test"\n')
+            allowed_path = f.name
+        try:
+            rc, stdout, stderr = _run_comparator(ref, cand, allowed_path=allowed_path)
+            assert rc != 0, f"Expected nonzero exit for stale typed entry.\nstdout: {stdout}"
+            assert "STALE ALLOWED DIFFERENCES" in stdout
+            assert "STALE-TYPED-001" in stdout
+        finally:
+            Path(allowed_path).unlink(missing_ok=True)
