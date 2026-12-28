@@ -26,6 +26,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             "path": parsed.path,
             "query": parsed.query,
             "headers": dict(self.headers),
+            "x_pair": self.headers.get_all("X-Pair") or [],
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -171,7 +172,7 @@ class TestHeaders:
             headers=[("X-Pair", "val1"), ("X-Pair", "val2")],
         )
         data = json.loads(r.text)
-        assert data["headers"].get("x-pair") == "val2"
+        assert data["x_pair"] == ["val1", "val2"]
 
     def test_request_headers_override_client_default(self, server):
         with eggfetch.Client(headers={"X-Foo": "from-client"}) as client:

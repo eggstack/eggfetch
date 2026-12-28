@@ -260,6 +260,15 @@ fn build_route_endpoint(socket: Arc<RouteUdpSocket>) -> std::io::Result<quinn::E
     quinn::Endpoint::new_with_abstract_socket(endpoint_config, None, socket, runtime)
 }
 
+/// Copy response headers while preserving repeated values in wire order.
+fn copy_response_headers(headers: &http::HeaderMap) -> http::HeaderMap {
+    let mut copy = http::HeaderMap::new();
+    for (name, value) in headers {
+        copy.append(name.clone(), value.clone());
+    }
+    copy
+}
+
 /// Strip IPv6 URL brackets before using a host as a QUIC TLS server name.
 fn quic_server_name(host: &str) -> &str {
     host.strip_prefix('[')
@@ -1041,10 +1050,7 @@ impl H3Connector {
 
         let status = response.status();
         let resp_version = response.version();
-        let mut resp_headers = http::HeaderMap::new();
-        for (name, value) in response.headers() {
-            resp_headers.insert(name.clone(), value.clone());
-        }
+        let resp_headers = copy_response_headers(response.headers());
 
         // The body owns its stream; the sender and driver remain cache-owned.
         let cache_for_body = self.sender_cache.clone();
@@ -1185,6 +1191,26 @@ fn build_quic_client_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_response_headers_preserve_duplicate_values() {
+        let mut wire = http::HeaderMap::new();
+        wire.append(
+            http::header::SET_COOKIE,
+            http::HeaderValue::from_static("a=1"),
+        );
+        wire.append(
+            http::header::SET_COOKIE,
+            http::HeaderValue::from_static("b=2"),
+        );
+        let copied = copy_response_headers(&wire);
+        let values: Vec<&[u8]> = copied
+            .get_all(http::header::SET_COOKIE)
+            .iter()
+            .map(http::HeaderValue::as_bytes)
+            .collect();
+        assert_eq!(values, vec![b"a=1".as_slice(), b"b=2".as_slice()]);
+    }
 
     fn pool_with(idle: Option<Duration>, per_host: Option<usize>) -> PoolConfig {
         PoolConfig {

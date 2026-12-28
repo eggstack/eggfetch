@@ -45,6 +45,15 @@ class _EchoHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/duplicate-headers":
+            received = self.headers.get_all("X-Obs") or []
+            body = b"|".join(value.encode("latin-1") for value in received)
+            self.send_response(200)
+            for value in received:
+                self.send_header("X-Obs", value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/lines":
             body = b"line1\nline2\nline3\nline4\nline5\n"
             self.send_response(200)
@@ -174,6 +183,35 @@ class TestRequestProducerFailures:
             async with client.stream("GET", f"{server}/header", headers={b"X-Obs": b"\xff"}) as stream:
                 assert await stream.aread() == b"\xff"
                 assert (b"x-obs", b"\xff") in [(k.lower(), v) for k, v in stream.headers.raw]
+
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    def test_duplicate_obs_text_headers_preserved(self, server, implementation):
+        headers = [(b"X-Obs", b"\x80"), (b"x-obs", b"\xff")]
+        with implementation.Client(trust_env=False) as client:
+            response = client.get(f"{server}/duplicate-headers", headers=headers)
+            assert response.content == b"\x80|\xff"
+            assert [value for name, value in response.headers.raw if name.lower() == b"x-obs"] == [
+                b"\x80", b"\xff",
+            ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    async def test_async_duplicate_obs_text_headers_preserved(self, server, implementation):
+        headers = [(b"X-Obs", b"\x80"), (b"x-obs", b"\xff")]
+        async with implementation.AsyncClient(trust_env=False) as client:
+            response = await client.get(f"{server}/duplicate-headers", headers=headers)
+            assert response.content == b"\x80|\xff"
+            assert [value for name, value in response.headers.raw if name.lower() == b"x-obs"] == [
+                b"\x80", b"\xff",
+            ]
+
+    def test_native_duplicate_obs_text_headers_preserved(self, server):
+        with eggfetch.Client(trust_env=False) as client:
+            response = client.get(
+                f"{server}/duplicate-headers",
+                headers=[(b"X-Obs", b"\x80"), (b"x-obs", b"\xff")],
+            )
+            assert response.content == b"\x80|\xff"
 
     def test_native_text_header_retains_utf8_behavior(self, server):
         with eggfetch.Client(headers={"X-Obs": "\u0080"}, trust_env=False) as client:

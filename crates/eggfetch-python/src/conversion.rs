@@ -107,8 +107,8 @@ pub fn python_headers_to_rust(
         let value = http::HeaderValue::from_bytes(&value).map_err(|error| {
             map_err(eggfetch_core::Error::InvalidHeaderValue(error.to_string()))
         })?;
-        // Preserve the native API's established last-value-wins behavior.
-        rust_headers.insert(name, value);
+        // Preserve duplicate values as required by the native header contract.
+        rust_headers.append(name, value);
     }
     Ok(rust_headers.into())
 }

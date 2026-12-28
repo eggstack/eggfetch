@@ -363,7 +363,7 @@ async fn send_https_connect_request_hyper(
         format!(
             "{}://{}{}",
             dest_url.scheme(),
-            dest_url.host_str().unwrap_or_default(),
+            host_header_for_url(dest_url),
             target
         )
     } else {

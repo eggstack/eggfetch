@@ -2,20 +2,204 @@
 
 from __future__ import annotations
 
+import ipaddress
+import re
+import typing
 import urllib.parse
 from collections.abc import Mapping
+
+from eggfetch.compat.httpx._exceptions import InvalidURL
+
+try:
+    import idna as _idna
+except ImportError:  # pragma: no cover
+    _idna = None
 
 
 def _is_http_url(url: str) -> bool:
     return url.startswith("http://") or url.startswith("https://")
 
 
+_DEFAULT_PORTS = {"ftp": 21, "http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def _is_default_port(scheme: str, port: int | None) -> bool:
+    return port is not None and _DEFAULT_PORTS.get(scheme.lower()) == port
+
+
+def _format_host(host: str) -> str:
+    if ":" in host and not (host.startswith("[") and host.endswith("]")):
+        return f"[{host}]"
+    return host
+
+
 def _param_value_to_str(value) -> str:
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
     return "" if value is None else str(value)
 
 
 def _urlsplit(url: str) -> urllib.parse.SplitResult:
     return urllib.parse.urlsplit(url)
+
+
+_MAX_URL_LENGTH = 65536
+_UNRESERVED_CHARACTERS = (
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_SUB_DELIMS = "!$&'()*+,;="
+_PERCENT_ENCODED_REGEX = re.compile(r"%[A-Fa-f0-9]{2}")
+_FRAG_SAFE = "".join(
+    chr(i) for i in range(0x20, 0x7F) if i not in (0x20, 0x22, 0x3C, 0x3E, 0x60)
+)
+_QUERY_SAFE = "".join(
+    chr(i) for i in range(0x20, 0x7F) if i not in (0x20, 0x22, 0x23, 0x3C, 0x3E)
+)
+_PATH_SAFE = "".join(
+    chr(i)
+    for i in range(0x20, 0x7F)
+    if i not in (0x20, 0x22, 0x23, 0x3C, 0x3E, 0x3F, 0x60, 0x7B, 0x7D)
+)
+_USERNAME_SAFE = "".join(
+    chr(i)
+    for i in range(0x20, 0x7F)
+    if i
+    not in (0x20, 0x22, 0x23, 0x3C, 0x3E, 0x3F, 0x60, 0x7B, 0x7D)
+    + (0x2F, 0x3A, 0x3B, 0x3D, 0x40, 0x5B, 0x5C, 0x5D, 0x5E, 0x7C)
+)
+_PASSWORD_SAFE = _USERNAME_SAFE
+_USERINFO_SAFE = "".join(
+    chr(i)
+    for i in range(0x20, 0x7F)
+    if i
+    not in (0x20, 0x22, 0x23, 0x3C, 0x3E, 0x3F, 0x60, 0x7B, 0x7D)
+    + (0x2F, 0x3B, 0x3D, 0x40, 0x5B, 0x5C, 0x5D, 0x5E, 0x7C)
+)
+_COMPONENT_REGEX = {
+    "scheme": re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*)?"),
+    "authority": re.compile(r"[^/?#]*"),
+    "path": re.compile(r"[^?#]*"),
+    "query": re.compile(r"[^#]*"),
+    "fragment": re.compile(r".*"),
+    "userinfo": re.compile(r"[^@]*"),
+    "host": re.compile(r"(\[.*\]|[^:]*)"),
+    "port": re.compile(r".*"),
+}
+_IPV4_STYLE_HOSTNAME = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$")
+_IPV6_STYLE_HOSTNAME = re.compile(r"^\[.*\]$")
+
+
+def _percent(string: str) -> str:
+    return "".join(f"%{byte:02X}" for byte in string.encode("utf-8"))
+
+
+def _percent_encoded(string: str, safe: str) -> str:
+    non_escaped = _UNRESERVED_CHARACTERS + safe
+    if not string.rstrip(non_escaped):
+        return string
+    return "".join(
+        char if char in non_escaped else _percent(char) for char in string
+    )
+
+
+def _quote(string: str, safe: str) -> str:
+    parts: list[str] = []
+    current_position = 0
+    for match in re.finditer(_PERCENT_ENCODED_REGEX, string):
+        start_position, end_position = match.start(), match.end()
+        if start_position != current_position:
+            parts.append(
+                _percent_encoded(string[current_position:start_position], safe=safe)
+            )
+        parts.append(match.group(0))
+        current_position = end_position
+    if current_position != len(string):
+        parts.append(_percent_encoded(string[current_position:], safe=safe))
+    return "".join(parts)
+
+
+def _encode_host(host: str) -> str:
+    if not host:
+        return ""
+    if _IPV4_STYLE_HOSTNAME.match(host):
+        try:
+            ipaddress.IPv4Address(host)
+        except ipaddress.AddressValueError as exc:
+            raise InvalidURL(f"Invalid IPv4 address: {host!r}") from exc
+        return host
+    if _IPV6_STYLE_HOSTNAME.match(host):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ipaddress.AddressValueError as exc:
+            raise InvalidURL(f"Invalid IPv6 address: {host!r}") from exc
+        return host[1:-1]
+    if host.isascii():
+        whatwg_safe = '"' + "`{}%" + "|\\"
+        return _quote(host.lower(), safe=_SUB_DELIMS + whatwg_safe)
+    try:
+        if _idna is not None:
+            return _idna.encode(host.lower()).decode("ascii")
+        return host.lower().encode("idna").decode("ascii")
+    except Exception as exc:
+        raise InvalidURL(f"Invalid IDNA hostname: {host!r}") from exc
+
+
+def _normalize_port(port, scheme: str) -> int | None:
+    if port is None or port == "":
+        return None
+    try:
+        port_as_int = int(port)
+    except (TypeError, ValueError) as exc:
+        raise InvalidURL(f"Invalid port: {port!r}") from exc
+    default_port = _DEFAULT_PORTS.get(scheme)
+    if port_as_int == default_port:
+        return None
+    return port_as_int
+
+
+def _validate_path(path: str, *, has_scheme: bool, has_authority: bool) -> None:
+    if has_authority and path and not path.startswith("/"):
+        raise InvalidURL("For absolute URLs, path must be empty or begin with '/'")
+    if not has_scheme and not has_authority:
+        if path.startswith("//"):
+            raise InvalidURL("Relative URLs cannot have a path starting with '//'")
+        if path.startswith(":"):
+            raise InvalidURL("Relative URLs cannot have a path starting with ':'")
+
+
+def _normalize_path(path: str) -> str:
+    if "." not in path:
+        return path
+    components = path.split("/")
+    if "." not in components and ".." not in components:
+        return path
+    output: list[str] = []
+    for component in components:
+        if component == ".":
+            continue
+        if component == "..":
+            if output and output != [""]:
+                output.pop()
+        else:
+            output.append(component)
+    return "/".join(output)
+
+
+def _query_fragment_presence(raw: str) -> tuple[bool, bool]:
+    before_fragment, hash_mark, _ = raw.partition("#")
+    _, question_mark, _ = before_fragment.partition("?")
+    return bool(question_mark), bool(hash_mark)
+
+
+def _userinfo_from_parts(parts: urllib.parse.SplitResult) -> str:
+    if parts.username is None and parts.password is None:
+        return ""
+    userinfo = parts.username or ""
+    if parts.password is not None:
+        userinfo += ":" + parts.password
+    return userinfo
 
 
 class QueryParams(Mapping):
@@ -33,17 +217,24 @@ class QueryParams(Mapping):
                 value = args[0]
                 if value is None:
                     pass  # Empty QueryParams
+                elif isinstance(value, bytes):
+                    self._parse_string(value.decode("ascii"))
                 elif isinstance(value, str):
                     self._parse_string(value)
-                elif isinstance(value, dict):
-                    self._items = [(k, v) for k, v in value.items()]
-                elif isinstance(value, (list, tuple)):
-                    self._items = [(str(k), str(v)) for k, v in value]
                 elif isinstance(value, QueryParams):
                     self._items = list(value._items)
+                elif isinstance(value, Mapping):
+                    for k, v in value.items():
+                        items = list(v) if isinstance(v, (list, tuple)) else [v]
+                        for item in items:
+                            self._items.append((str(k), _param_value_to_str(item)))
+                elif isinstance(value, (list, tuple)):
+                    self._items = [
+                        (str(k), _param_value_to_str(v)) for k, v in value
+                    ]
                 else:
                     raise TypeError(
-                        f"QueryParams() argument must be str, dict, list, tuple, or QueryParams, "
+                        f"QueryParams() argument must be str, bytes, dict, list, tuple, or QueryParams, "
                         f"not {type(value).__name__}"
                     )
             else:
@@ -52,7 +243,9 @@ class QueryParams(Mapping):
                 )
         if kwargs:
             for k, v in kwargs.items():
-                self._items.append((k, str(v)))
+                items = list(v) if isinstance(v, (list, tuple)) else [v]
+                for item in items:
+                    self._items.append((str(k), _param_value_to_str(item)))
 
     def _parse_string(self, s: str) -> None:
         if not s:
@@ -187,11 +380,13 @@ class URL:
 
     __slots__ = ("_parts", "_raw")
 
-    def __new__(cls, url="", *, base_url=None):
-        if isinstance(url, URL):
+    def __new__(cls, url="", *, base_url=None, **kwargs):
+        if isinstance(url, URL) and base_url is None and not kwargs:
             return url
         instance = object.__new__(cls)
         instance._init(url, base_url)
+        if kwargs:
+            instance._apply_kwargs(kwargs)
         return instance
 
     def _init(self, url, base_url):
@@ -200,9 +395,11 @@ class URL:
         if isinstance(url, bytes):
             url = url.decode("ascii", errors="replace")
         if isinstance(url, URL):
-            self._parts = url._parts
-            self._raw = url._raw
-            return
+            if base_url is None:
+                self._parts = url._parts
+                self._raw = url._raw
+                return
+            url = str(url)
 
         if base_url is not None:
             if isinstance(base_url, URL):
@@ -230,7 +427,15 @@ class URL:
 
     @property
     def host(self) -> str | None:
-        return self._parts.hostname
+        host = self._parts.hostname
+        if host and host.startswith("xn--"):
+            try:
+                if _idna is not None:
+                    return _idna.decode(host)
+                return host.encode("ascii").decode("idna")
+            except Exception:
+                return host
+        return host
 
     @property
     def port(self) -> int | None:
@@ -238,7 +443,7 @@ class URL:
 
     @property
     def path(self) -> str:
-        return self._parts.path
+        return urllib.parse.unquote(self._parts.path)
 
     @property
     def query(self) -> bytes:
@@ -248,41 +453,55 @@ class URL:
 
     @property
     def fragment(self) -> str:
-        return self._parts.fragment
+        return urllib.parse.unquote(self._parts.fragment)
 
     @property
-    def username(self) -> str | None:
-        return self._parts.username
+    def username(self) -> str:
+        if self._parts.username is None:
+            return ""
+        return urllib.parse.unquote(self._parts.username)
 
     @property
-    def password(self) -> str | None:
-        return self._parts.password
+    def password(self) -> str:
+        if self._parts.password is None:
+            return ""
+        return urllib.parse.unquote(self._parts.password)
 
     @property
     def netloc(self) -> bytes:
-        return self._parts.netloc.encode("utf-8")
+        hostname = self._parts.hostname or ""
+        if hostname:
+            candidate = _format_host(hostname) if ":" in hostname else hostname
+            host = _format_host(_encode_host(candidate))
+        else:
+            host = ""
+        port = self._parts.port
+        if port is not None and not _is_default_port(self._parts.scheme, port):
+            host = f"{host}:{port}"
+        return host.encode("ascii")
 
     @property
     def userinfo(self) -> bytes:
-        if self._parts.username:
-            userinfo = self._parts.username
-            if self._parts.password:
-                userinfo += ":" + self._parts.password
-            return userinfo.encode("utf-8")
-        return b""
+        return _userinfo_from_parts(self._parts).encode("utf-8")
 
     @property
     def raw_host(self) -> bytes | None:
-        if self._parts.hostname:
-            return self._parts.hostname.encode("utf-8")
-        return None
+        hostname = self._parts.hostname
+        if not hostname:
+            return None
+        candidate = f"[{hostname}]" if ":" in hostname and not hostname.startswith("[") else hostname
+        try:
+            return _encode_host(candidate).encode("ascii")
+        except InvalidURL:
+            return hostname.encode("utf-8")
 
     @property
     def raw_path(self) -> bytes:
         path = self._parts.path
         if not path:
             path = "/"
-        if self._parts.query:
+        has_query, _ = _query_fragment_presence(self._raw)
+        if has_query:
             path = f"{path}?{self._parts.query}"
         return path.encode("utf-8")
 
@@ -299,21 +518,18 @@ class URL:
         The path includes the query string if present.
         """
         scheme = self._parts.scheme.encode("ascii")
-        host = self._parts.hostname.encode("ascii") if self._parts.hostname else None
+        host = self.raw_host
         port = self._parts.port
         if port is not None:
             if (self._parts.scheme == "http" and port == 80) or (
                 self._parts.scheme == "https" and port == 443
             ):
                 port = None
-        raw_path = self._parts.path.encode("utf-8") if self._parts.path else b"/"
-        if self._parts.query:
-            raw_path = raw_path + b"?" + self._parts.query.encode("utf-8")
-        return (scheme, host, port, raw_path)
+        return (scheme, host, port, self.raw_path)
 
     @property
     def is_absolute_url(self) -> bool:
-        return bool(self._parts.scheme and self._parts.netloc)
+        return bool(self._parts.scheme and self._parts.hostname)
 
     @property
     def is_relative_url(self) -> bool:
@@ -325,73 +541,147 @@ class URL:
             return QueryParams(self._parts.query)
         return QueryParams()
 
-    def copy_with(self, url=None, params=None, **kwargs):
-        """Return a copy of this URL with selected components replaced.
+    def copy_with(self, **kwargs: typing.Any) -> "URL":
+        """Return a copy of this URL with selected components replaced."""
+        result = object.__new__(self.__class__)
+        result._parts = self._parts
+        result._raw = self._raw
+        result._apply_kwargs(kwargs)
+        return result
 
-        ``raw_path`` follows HTTPX's public convention and includes the query
-        component when present. The legacy ``url`` and ``params`` arguments
-        remain supported for callers of the earlier facade implementation.
-        """
-        new = URL(url) if url is not None else URL(self)
-        if params is not None:
-            kwargs["params"] = params
-
-        if "params" in kwargs:
-            query_params = QueryParams(kwargs.pop("params"))
-            query = str(query_params)
-            kwargs["query"] = query.encode("ascii") if query else None
-
-        if "raw_path" in kwargs:
-            raw_path = kwargs.pop("raw_path")
-            if not isinstance(raw_path, bytes):
-                raise TypeError("Argument 'raw_path' must be bytes")
-            raw_value = raw_path.decode("utf-8")
-            path, separator, query = raw_value.partition("?")
-            kwargs["path"] = path
-            kwargs["query"] = query.encode("ascii") if separator else None
-
-        allowed_types = {
+    def _apply_kwargs(self, kwargs) -> None:
+        kwargs = dict(kwargs)
+        allowed = {
             "scheme": str,
+            "username": str,
+            "password": str,
+            "userinfo": bytes,
+            "host": str,
+            "port": int,
             "netloc": bytes,
             "path": str,
             "query": bytes,
+            "raw_path": bytes,
             "fragment": str,
+            "params": object,
         }
-        unknown = set(kwargs) - set(allowed_types)
-        if unknown:
-            name = sorted(unknown)[0]
-            raise TypeError(f"{name!r} is an invalid keyword argument for URL()")
-
-        values = {
-            "scheme": new._parts.scheme,
-            "netloc": new._parts.netloc,
-            "path": new._parts.path,
-            "query": new._parts.query,
-            "fragment": new._parts.fragment,
-        }
-        for name, value in kwargs.items():
-            expected_type = allowed_types[name]
-            if value is not None and not isinstance(value, expected_type):
+        for key, value in list(kwargs.items()):
+            if key not in allowed:
+                raise TypeError(f"{key!r} is an invalid keyword argument for URL()")
+            expected = allowed[key]
+            if value is not None and not isinstance(value, expected):
                 raise TypeError(
-                    f"Argument {name!r} must be {expected_type.__name__} "
+                    f"Argument {key!r} must be {expected.__name__} "
                     f"but got {type(value).__name__}"
                 )
             if isinstance(value, bytes):
-                value = value.decode("ascii")
-            if value is not None:
-                values[name] = value
+                kwargs[key] = value.decode("ascii")
 
-        parts = urllib.parse.SplitResult(
-            values["scheme"],
-            values["netloc"],
-            values["path"],
-            values["query"],
-            values["fragment"],
+        if "params" in kwargs:
+            params = kwargs.pop("params")
+            kwargs["query"] = None if not params else str(QueryParams(params))
+
+        parts = self._parts
+        has_query, has_fragment = _query_fragment_presence(self._raw)
+        old_scheme = parts.scheme or ""
+        old_userinfo = _userinfo_from_parts(parts)
+        old_host = parts.hostname or ""
+        old_port = parts.port
+        old_path = parts.path or ""
+        old_query = parts.query if has_query else None
+        old_fragment = parts.fragment if has_fragment else None
+
+        if "port" in kwargs:
+            port = kwargs["port"]
+            kwargs["port"] = str(port) if isinstance(port, int) else port
+        if "netloc" in kwargs:
+            netloc = kwargs.pop("netloc") or ""
+            kwargs["host"], _, kwargs["port"] = netloc.partition(":")
+        if "username" in kwargs or "password" in kwargs:
+            username = _quote(kwargs.pop("username", "") or "", _USERNAME_SAFE)
+            password = _quote(kwargs.pop("password", "") or "", _PASSWORD_SAFE)
+            kwargs["userinfo"] = f"{username}:{password}" if password else username
+        if "raw_path" in kwargs:
+            raw_path = kwargs.pop("raw_path") or ""
+            kwargs["path"], separator, kwargs["query"] = raw_path.partition("?")
+            if not separator:
+                kwargs["query"] = None
+        if "host" in kwargs:
+            host_value = kwargs.get("host") or ""
+            if ":" in host_value and not (
+                host_value.startswith("[") and host_value.endswith("]")
+            ):
+                kwargs["host"] = f"[{host_value}]"
+
+        for key, value in kwargs.items():
+            if value is not None:
+                if len(value) > _MAX_URL_LENGTH:
+                    raise InvalidURL(f"URL component '{key}' too long")
+                if any(char.isascii() and not char.isprintable() for char in value):
+                    char = next(
+                        char
+                        for char in value
+                        if char.isascii() and not char.isprintable()
+                    )
+                    index = value.find(char)
+                    raise InvalidURL(
+                        f"Invalid non-printable ASCII character in URL {key} "
+                        f"component, {char!r} at position {index}."
+                    )
+                pattern = _COMPONENT_REGEX.get(key)
+                if pattern is not None and not pattern.fullmatch(value):
+                    raise InvalidURL(f"Invalid URL component '{key}'")
+
+        scheme = kwargs.get("scheme", old_scheme) or ""
+        userinfo = kwargs.get("userinfo", old_userinfo) or ""
+        host = kwargs.get("host", old_host) or ""
+        if (
+            "host" not in kwargs
+            and ":" in host
+            and not (host.startswith("[") and host.endswith("]"))
+        ):
+            host = f"[{host}]"
+        port = kwargs.get("port", old_port)
+        path = kwargs.get("path", old_path) or ""
+        query = kwargs.get("query", old_query)
+        fragment = kwargs.get("fragment", old_fragment)
+
+        parsed_scheme = scheme.lower()
+        parsed_userinfo = _quote(userinfo, _USERINFO_SAFE)
+        parsed_host = _encode_host(host)
+        parsed_port = _normalize_port(port, scheme)
+        has_scheme = parsed_scheme != ""
+        has_authority = (
+            parsed_userinfo != "" or parsed_host != "" or parsed_port is not None
         )
-        result = object.__new__(URL)
-        result._parts = parts
-        result._raw = urllib.parse.urlunsplit(parts)
-        return result
+        _validate_path(path, has_scheme=has_scheme, has_authority=has_authority)
+        if has_scheme or has_authority:
+            path = _normalize_path(path)
+        parsed_path = _quote(path, _PATH_SAFE)
+        parsed_query = (
+            None if query is None else _quote(query, _QUERY_SAFE)
+        )
+        parsed_fragment = (
+            None if fragment is None else _quote(fragment, _FRAG_SAFE)
+        )
+
+        authority = ""
+        if parsed_userinfo:
+            authority += f"{parsed_userinfo}@"
+        authority += f"[{parsed_host}]" if ":" in parsed_host else parsed_host
+        if parsed_port is not None:
+            authority += f":{parsed_port}"
+        canonical = "".join(
+            [
+                f"{parsed_scheme}:" if parsed_scheme else "",
+                f"//{authority}" if authority else "",
+                parsed_path,
+                f"?{parsed_query}" if parsed_query is not None else "",
+                f"#{parsed_fragment}" if parsed_fragment is not None else "",
+            ]
+        )
+        self._raw = canonical
+        self._parts = urllib.parse.urlsplit(canonical)
 
     def copy_set_param(self, key: str, value=None) -> "URL":
         params = self.params
@@ -428,24 +718,23 @@ class URL:
 
     def _display_str(self) -> str:
         parts = self._parts
-        query = f"?{parts.query}" if parts.query else ""
-        fragment = f"#{parts.fragment}" if parts.fragment else ""
+        has_query, has_fragment = _query_fragment_presence(self._raw)
+        query = f"?{parts.query}" if has_query else ""
+        fragment = f"#{parts.fragment}" if has_fragment else ""
         if not parts.scheme:
             # Relative reference (possibly protocol-relative).
             if parts.netloc:
                 return f"//{parts.netloc}{parts.path}{query}{fragment}"
             return f"{parts.path}{query}{fragment}"
-        netloc = parts.netloc
-        default_port = self._default_port()
-        if default_port is not None and parts.port is not None:
-            hostname = parts.hostname or ""
-            if parts.password:
-                netloc = f"{parts.username}:{parts.password}@{hostname}"
-            elif parts.username:
-                netloc = f"{parts.username}@{hostname}"
-            else:
-                netloc = hostname
-        return f"{parts.scheme}://{netloc}{parts.path}{query}{fragment}"
+        userinfo = _userinfo_from_parts(parts)
+        if userinfo:
+            userinfo = f"{userinfo}@"
+        host = _format_host(parts.hostname or "")
+        port = parts.port
+        if port is not None and not _is_default_port(parts.scheme, port):
+            host = f"{host}:{port}"
+        authority = f"{userinfo}{host}"
+        return f"{parts.scheme}:{'//' if authority else ''}{authority}{parts.path}{query}{fragment}"
 
     def __str__(self) -> str:
         return self._display_str()
@@ -455,8 +744,10 @@ class URL:
 
     def __repr__(self) -> str:
         display = self._display_str()
-        if self.password:
-            display = display.replace(f":{self.password}@", ":***@")
+        raw_userinfo = _userinfo_from_parts(self._parts)
+        password = raw_userinfo.partition(":")[2]
+        if ":" in raw_userinfo and password:
+            display = display.replace(f":{password}@", ":***@")
         return f"URL({display!r})"
 
     def __eq__(self, other):

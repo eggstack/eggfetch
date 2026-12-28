@@ -44,6 +44,8 @@ REQUIRED_FIELDS = {
     "test-command",
     "source-type",
     "source-locator",
+    "source-filename",
+    "source-url",
     "source-hash",
     "python-versions",
     "public-httpx-api",
@@ -153,6 +155,18 @@ def validate_manifest(path: Path) -> dict:
         source_type = pkg.get("source-type", "")
         if source_type and source_type not in ("pypi", "git", "local"):
             errors.append(f"{name}: invalid source-type '{source_type}'")
+
+        source_url = pkg.get("source-url", "")
+        source_filename = pkg.get("source-filename", "")
+        if source_url and source_filename:
+            from urllib.parse import unquote, urlparse
+
+            basename = Path(unquote(urlparse(source_url).path)).name
+            if basename != source_filename:
+                errors.append(
+                    f"{name}: source-url basename '{basename}' != "
+                    f"source-filename '{source_filename}'"
+                )
 
         # Validate test-result-format
         trf = pkg.get("test-result-format", "")
@@ -313,6 +327,8 @@ min-tests = 0
 test-command = "pytest tests"
 source-type = "pypi"
 source-locator = "demo==1.0.0"
+source-filename = "demo-1.0.0-py3-none-any.whl"
+source-url = "https://example.invalid/demo-1.0.0-py3-none-any.whl"
 source-hash = "{"a" * 64}"
 python-versions = ["3.10"]
 public-httpx-api = []
@@ -451,6 +467,21 @@ def main() -> int:
                 "errors": [f"Candidate identity not found: {candidate_identity_path}"],
             }, args.output)
             return 2
+        try:
+            with open(candidate_identity_path) as handle:
+                identity_data = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            _emit_result({
+                "status": "error",
+                "errors": [f"Invalid candidate identity JSON at {candidate_identity_path}: {exc}"],
+            }, args.output)
+            return 2
+        if not isinstance(identity_data, dict):
+            _emit_result({
+                "status": "error",
+                "errors": [f"Candidate identity at {candidate_identity_path} must be a JSON object"],
+            }, args.output)
+            return 2
 
     manifest_result = validate_manifest(MANIFEST_PATH)
     if manifest_result["status"] == "invalid":
@@ -556,6 +587,7 @@ def main() -> int:
         "below-min-tests", "below-min-count", "zero-tests", "zero-tests-expected",
         "zero-tests-required", "skipped-required", "xfailed-required",
         "source-hash-mismatch", "source-hash-missing",
+        "source-pin-missing", "source-pin-mismatch", "source-download-failed",
         "identity-mismatch", "artifact-mismatch",
     )]
 

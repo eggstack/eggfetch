@@ -1419,6 +1419,47 @@ async fn hyper_connect_proxy_auth_reaches_proxy_and_origin_excludes_it() {
 }
 
 #[tokio::test]
+async fn hyper_connect_request_host_includes_non_default_port() {
+    let ca = CertAuthority::new();
+    let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
+    let proxy = HttpProxyServer::start(HttpProxyConfig::default()).await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&proxy.url()).unwrap())
+        .tls_config(
+            TlsConfig::builder()
+                .ca_certificate_pem(&ca.cert_pem())
+                .unwrap()
+                .build(),
+        )
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let pinned = format!("127.0.0.1:{}", origin.port());
+    let mut response = client
+        .get(&format!(
+            "https://origin.invalid:{}/port-check",
+            origin.port()
+        ))
+        .unwrap()
+        .proxy_target_addresses([pinned.parse().unwrap()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    let expected = format!("host: origin.invalid:{}", origin.port());
+    assert!(
+        body.to_ascii_lowercase().contains(&expected),
+        "expected origin Host authority with non-default port, got: {body}"
+    );
+
+    proxy.shutdown();
+    origin.shutdown();
+}
+
+#[tokio::test]
 async fn hyper_connect_uses_proxy_headers_authorization() {
     let ca = CertAuthority::new();
     let origin = TlsEchoServer::start(&ca, &["origin.invalid"]).await;
@@ -3313,6 +3354,32 @@ async fn test_socks5_with_auth() {
 
     socks_server.shutdown();
     http_server.shutdown();
+}
+
+#[tokio::test]
+async fn socks5_strips_request_proxy_authorization_from_origin() {
+    let echo = EchoHttpServer::start().await;
+    let socks_server = Socks5Server::start(Socks5Config::default()).await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&socks_server.url()).unwrap())
+        .build();
+
+    let mut response = client
+        .get(&format!("{}/socks", echo.url()))
+        .unwrap()
+        .header("proxy-authorization", "Basic c2VjcmV0OnBhc3M=")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(
+        !body.to_ascii_lowercase().contains("proxy-authorization"),
+        "request proxy-authorization must not reach origin: {body}"
+    );
+
+    socks_server.shutdown();
+    echo.shutdown();
 }
 
 #[tokio::test]

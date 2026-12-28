@@ -13,8 +13,8 @@ use bytes::Bytes;
 use clap::Parser;
 use eggfetch_core::cookie::CookieJar;
 use eggfetch_core::{
-    AuthScheme, Client, HttpVersionPolicy, Method, Multipart, NoProxy, Proxy, RedirectPolicy,
-    RequestBody, RequestBuilder, Response, RetryPolicy, Timeout, TlsConfig,
+    AuthScheme, Client, Headers, HttpVersionPolicy, Method, Multipart, NoProxy, Proxy,
+    RedirectPolicy, RequestBody, RequestBuilder, Response, RetryPolicy, Timeout, TlsConfig,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -259,7 +259,11 @@ async fn build_multipart_body(cli: &Cli) -> Result<RequestBody> {
     Ok(multipart.into_body())
 }
 
-async fn apply_body(req_builder: RequestBuilder, cli: &mut Cli) -> Result<RequestBuilder> {
+async fn apply_body(
+    req_builder: RequestBuilder,
+    cli: &mut Cli,
+    has_content_type: bool,
+) -> Result<RequestBuilder> {
     let has_form = !cli.form.is_empty();
     let has_files = !cli.file.is_empty();
     let has_body = cli.body.is_some();
@@ -282,9 +286,12 @@ async fn apply_body(req_builder: RequestBuilder, cli: &mut Cli) -> Result<Reques
             anyhow::bail!("--json body is missing");
         };
         let _value: Value = serde_json::from_str(json_str).context("invalid JSON body string")?;
-        Ok(req_builder
-            .header("content-type", "application/json")
-            .body(json_str))
+        let req_builder = if has_content_type {
+            req_builder
+        } else {
+            req_builder.header("content-type", "application/json")
+        };
+        Ok(req_builder.body(json_str))
     } else if has_body {
         let Some(body) = cli.body.take() else {
             anyhow::bail!("--body is missing");
@@ -309,9 +316,12 @@ async fn apply_body(req_builder: RequestBuilder, cli: &mut Cli) -> Result<Reques
             ));
         }
         let form_body = params.join("&");
-        Ok(req_builder
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(form_body))
+        let req_builder = if has_content_type {
+            req_builder
+        } else {
+            req_builder.header("content-type", "application/x-www-form-urlencoded")
+        };
+        Ok(req_builder.body(form_body))
     } else {
         Ok(req_builder)
     }
@@ -320,9 +330,17 @@ async fn apply_body(req_builder: RequestBuilder, cli: &mut Cli) -> Result<Reques
 async fn build_request(client: &Client, cli: &mut Cli, method: Method) -> Result<RequestBuilder> {
     let mut req_builder = client.request(method, &cli.url)?;
 
+    let mut headers = Headers::new();
+    let mut has_content_type = false;
     for h in &cli.header {
         let (name, value) = parse_header(h)?;
-        req_builder = req_builder.header(name, value);
+        if name.eq_ignore_ascii_case("content-type") {
+            has_content_type = true;
+        }
+        headers.append(name, value)?;
+    }
+    if !headers.is_empty() {
+        req_builder = req_builder.headers(headers);
     }
 
     for q in &cli.query {
@@ -348,7 +366,7 @@ async fn build_request(client: &Client, cli: &mut Cli, method: Method) -> Result
         req_builder = req_builder.timeout(request_timeout);
     }
 
-    req_builder = apply_body(req_builder, cli).await?;
+    req_builder = apply_body(req_builder, cli, has_content_type).await?;
 
     if cli.no_compress {
         req_builder = req_builder.decompress(false);

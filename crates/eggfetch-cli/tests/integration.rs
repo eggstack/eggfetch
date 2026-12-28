@@ -47,6 +47,7 @@ struct CapturedRequest {
     method: String,
     path: String,
     headers: HashMap<String, String>,
+    raw_headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
 
@@ -143,6 +144,7 @@ fn handle_client(
     let full_path = parts[1].to_owned();
 
     let mut headers: HashMap<String, String> = HashMap::new();
+    let mut raw_headers: Vec<(String, String)> = Vec::new();
     let mut content_length: usize = 0;
     loop {
         let mut line = String::new();
@@ -155,6 +157,7 @@ fn handle_client(
             if k == "content-length" {
                 content_length = v.parse().unwrap_or(0);
             }
+            raw_headers.push((k.clone(), v.clone()));
             headers.insert(k, v);
         }
     }
@@ -173,6 +176,7 @@ fn handle_client(
         method: method.clone(),
         path: full_path.clone(),
         headers: headers.clone(),
+        raw_headers,
         body,
     });
 
@@ -1145,6 +1149,83 @@ fn test_invalid_json_body() {
     let url = format!("{}/post-body", server.url());
     let (_stdout, _stderr, code) = run_cli(&["-X", "POST", &url, "--json", "not json!"]);
     assert_eq!(code, Some(2));
+}
+
+#[test]
+fn test_repeated_headers_are_preserved() {
+    let server = TestServer::start();
+    let url = format!("{}/get", server.url());
+    let (_stdout, _stderr, code) = run_cli(&[&url, "-H", "X-Tag: one", "-H", "X-Tag: two"]);
+    assert_eq!(code, Some(0));
+    let reqs = server.captured_requests();
+    assert_eq!(reqs.len(), 1);
+    let tags: Vec<&str> = reqs[0]
+        .raw_headers
+        .iter()
+        .filter(|(name, _)| name == "x-tag")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(tags, vec!["one", "two"]);
+}
+
+#[test]
+fn test_json_body_explicit_content_type_overrides_default() {
+    let server = TestServer::start();
+    let url = format!("{}/post-body", server.url());
+    let (stdout, _stderr, code) = run_cli(&[
+        "-X",
+        "POST",
+        &url,
+        "--json",
+        r#"{"key":"value"}"#,
+        "-H",
+        "Content-Type: application/custom+json",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(stdout, r#"{"key":"value"}"#);
+    let reqs = server.captured_requests();
+    let content_types: Vec<&str> = reqs[0]
+        .raw_headers
+        .iter()
+        .filter(|(name, _)| name == "content-type")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(content_types, vec!["application/custom+json"]);
+}
+
+#[test]
+fn test_json_body_default_content_type() {
+    let server = TestServer::start();
+    let url = format!("{}/post-body", server.url());
+    let (_stdout, _stderr, code) = run_cli(&["-X", "POST", &url, "--json", r#"{"key":"value"}"#]);
+    assert_eq!(code, Some(0));
+    let reqs = server.captured_requests();
+    assert_eq!(
+        reqs[0].headers.get("content-type").unwrap(),
+        "application/json"
+    );
+}
+
+#[test]
+fn test_form_explicit_content_type_overrides_default() {
+    let server = TestServer::start();
+    let url = format!("{}/post-body", server.url());
+    let (_stdout, _stderr, code) = run_cli(&[
+        &url,
+        "--form",
+        "field=value",
+        "-H",
+        "content-type: application/custom-form",
+    ]);
+    assert_eq!(code, Some(0));
+    let reqs = server.captured_requests();
+    let content_types: Vec<&str> = reqs[0]
+        .raw_headers
+        .iter()
+        .filter(|(name, _)| name == "content-type")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(content_types, vec!["application/custom-form"]);
 }
 
 #[test]

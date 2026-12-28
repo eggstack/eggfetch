@@ -121,65 +121,174 @@ def _rust_comments(text: str) -> list[CommentLine]:
     return comments
 
 
+_JS_REGEX_KEYWORDS = {
+    "await", "case", "delete", "do", "else", "in", "instanceof", "new",
+    "of", "return", "throw", "typeof", "void", "yield",
+}
+
+
+def _js_comment_spans(text: str) -> list[tuple[int, int, bool]]:
+    spans: list[tuple[int, int, bool]] = []
+    size = len(text)
+
+    def skip_string(start: int, quote: str) -> int:
+        i = start + 1
+        while i < size:
+            ch = text[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                return i + 1
+            if ch == "\n" and quote != "`":
+                return i
+            i += 1
+        return size
+
+    def skip_regex(start: int) -> int:
+        i = start + 1
+        in_class = False
+        while i < size:
+            ch = text[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "\n":
+                return i
+            if in_class:
+                if ch == "]":
+                    in_class = False
+            elif ch == "[":
+                in_class = True
+            elif ch == "/":
+                i += 1
+                while i < size and (text[i].isalnum() or text[i] in "_$"):
+                    i += 1
+                return i
+            i += 1
+        return size
+
+    def regex_allowed(prev_kind: str | None, prev_text: str) -> bool:
+        if prev_kind is None:
+            return True
+        if prev_kind == "ident":
+            return prev_text in _JS_REGEX_KEYWORDS
+        return prev_kind != "value"
+
+    def scan_code(start: int, stop_on_brace: bool = False) -> int:
+        i = start
+        prev_kind: str | None = None
+        prev_text = ""
+        brace_depth = 0
+        while i < size:
+            ch = text[i]
+            if ch in " \t\r\n":
+                i += 1
+                continue
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                if end == -1:
+                    end = size
+                spans.append((i, end, False))
+                i = end
+                continue
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                end = size if end == -1 else end + 2
+                spans.append((i, end, True))
+                i = end
+                continue
+            if ch in ("'", '"'):
+                i = skip_string(i, ch)
+                prev_kind, prev_text = "value", ch
+                continue
+            if ch == "`":
+                i = skip_template(i)
+                prev_kind, prev_text = "value", "`"
+                continue
+            if ch == "/":
+                if regex_allowed(prev_kind, prev_text):
+                    i = skip_regex(i)
+                    prev_kind, prev_text = "value", "/"
+                else:
+                    i += 1
+                    prev_kind, prev_text = "punct", "/"
+                continue
+            if ch.isalpha() or ch in "_$":
+                j = i + 1
+                while j < size and (text[j].isalnum() or text[j] in "_$"):
+                    j += 1
+                prev_kind, prev_text = "ident", text[i:j]
+                i = j
+                continue
+            if ch.isdigit():
+                j = i + 1
+                while j < size and (text[j].isalnum() or text[j] in "._"):
+                    j += 1
+                prev_kind, prev_text = "value", ch
+                i = j
+                continue
+            if ch == "}" and stop_on_brace and brace_depth == 0:
+                return i + 1
+            if ch == "}":
+                if stop_on_brace and brace_depth > 0:
+                    brace_depth -= 1
+                prev_kind, prev_text = "value", ch
+                i += 1
+                continue
+            if ch == "{" and stop_on_brace:
+                brace_depth += 1
+            if ch in ")]":
+                prev_kind, prev_text = "value", ch
+            else:
+                prev_kind, prev_text = "punct", ch
+            i += 1
+        return size
+
+    def skip_template(start: int) -> int:
+        i = start + 1
+        while i < size:
+            ch = text[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "`":
+                return i + 1
+            if ch == "$" and i + 1 < size and text[i + 1] == "{":
+                i = scan_code(i + 2, stop_on_brace=True)
+                continue
+            i += 1
+        return size
+
+    scan_code(0)
+    return spans
+
+
 def _js_comments(text: str) -> list[CommentLine]:
     lines = text.splitlines()
     comments: list[CommentLine] = []
-    i = 0
-    line = 1
-    line_start = 0
     size = len(text)
-    while i < size:
-        ch = text[i]
-        if ch == "\n":
-            line += 1
-            line_start = i + 1
-            i += 1
+    for start, end, is_block in _js_comment_spans(text):
+        line = text.count("\n", 0, start) + 1
+        line_start = text.rfind("\n", 0, start) + 1
+        prefix = text[line_start:start]
+        full_line = lines[line - 1] if line - 1 < len(lines) else text[start:end]
+        if not is_block:
+            comments.append(
+                CommentLine(line, "plain", prefix.strip() == "", text[start:end], full_line)
+            )
             continue
-        if ch in ('"', "'", "`"):
-            quote = ch
-            j = i + 1
-            while j < size:
-                if text[j] == "\\":
-                    j += 2
-                    continue
-                if text[j] == quote:
-                    j += 1
-                    break
-                if text[j] == "\n" and quote != "`":
-                    break
-                j += 1
-            line, line_start = _advance(text, i, j, line, line_start)
-            i = j
-            continue
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-            if end == -1:
-                end = size
-            raw_comment = text[i:end]
-            prefix = text[line_start:i]
-            full_line = lines[line - 1] if line - 1 < len(lines) else raw_comment
-            comments.append(CommentLine(line, "plain", prefix.strip() == "", raw_comment, full_line))
-            i = end
-            continue
-        if text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            j = size if end == -1 else end + 2
-            segment = text[i:j]
-            prefix = text[line_start:i]
-            after_end = text.find("\n", j)
-            after = text[j : size if after_end == -1 else after_end]
-            segment_lines = segment.split("\n")
-            for offset, part in enumerate(segment_lines):
-                current = line + offset
-                only = prefix.strip() == "" if offset == 0 else True
-                if offset == len(segment_lines) - 1:
-                    only = only and after.strip() == ""
-                kind = "doc" if segment.startswith("/**") else "plain"
-                comments.append(CommentLine(current, kind, only, part, part))
-            line, line_start = _advance(text, i, j, line, line_start)
-            i = j
-            continue
-        i += 1
+        segment = text[start:end]
+        after_end = text.find("\n", end)
+        after = text[end : size if after_end == -1 else after_end]
+        segment_lines = segment.split("\n")
+        kind = "doc" if segment.startswith("/**") and not segment.startswith("/**/") else "plain"
+        for offset, part in enumerate(segment_lines):
+            current = line + offset
+            only = prefix.strip() == "" if offset == 0 else True
+            if offset == len(segment_lines) - 1:
+                only = only and after.strip() == ""
+            comments.append(CommentLine(current, kind, only, part, part))
     return comments
 
 
@@ -200,7 +309,11 @@ def _shell_trailing_comment(line: str) -> int | None:
         if ch == '"' and not single:
             double = not double
             continue
-        if ch == "#" and not single and not double and index > 0 and line[index - 1] in " \t":
+        if ch == "#" and not single and not double and index > 0:
+            if line[index - 1] not in " \t;&|()<>{}":
+                continue
+            if line[index - 1] == "{" and index >= 2 and line[index - 2] == "$":
+                continue
             return index
     return None
 
@@ -476,6 +589,17 @@ def _run_self_test() -> int:
         "crates/fixture/hash_block.py": ("# one\n# two\n# three\n# four\n", "reject", "max 3"),
         "crates/fixture/banner.py": ("# ──── section ────\n", "reject", "banner"),
         "crates/fixture/allowed.js": ('// Short note.\nconst url = "https://example.com//x";\n', "permit", ""),
+        "crates/fixture/regex_plan.js": (
+            "const re = /[/*]+/;\n// plans/foo.md\n",
+            "reject",
+            "planning",
+        ),
+        "crates/fixture/regex_allowed.js": (
+            "const re = /https?:\\/\\/[/*]+/;\nconst t = `// plans/hidden`;\n"
+            "// Short note.\n",
+            "permit",
+            "",
+        ),
         "crates/fixture/plan.js": ("// plans/foo.md\n", "reject", "planning"),
         "crates/fixture/js_block.js": ("// one\n// two\n// three\n// four\n", "reject", "max 3"),
         "crates/fixture/block.ts": ("// one\n// two\n// three\n// four\n", "reject", "max 3"),
@@ -485,6 +609,22 @@ def _run_self_test() -> int:
             "",
         ),
         "scripts/plan.sh": ("#!/usr/bin/env bash\n# plans/foo.md\n", "reject", "planning"),
+        "scripts/trailing_plan.sh": (
+            "#!/usr/bin/env bash\necho hi;# plans/000\n",
+            "reject",
+            "planning",
+        ),
+        "scripts/trailing_pipe_plan.sh": (
+            "#!/usr/bin/env bash\ntrue && echo hi | cat;# plans/000\n",
+            "reject",
+            "planning",
+        ),
+        "scripts/quoted_hash.sh": (
+            "#!/usr/bin/env bash\necho \"hi;# plans/hidden\"\necho foo#bar\n"
+            "echo ${#items[@]}\n",
+            "permit",
+            "",
+        ),
         "scripts/block.sh": ("# one\n# two\n# three\n# four\n", "reject", "max 3"),
     }
     with tempfile.TemporaryDirectory() as tmp:

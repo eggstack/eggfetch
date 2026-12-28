@@ -179,8 +179,12 @@ impl JarInner {
         cookie.persistent.then_some(cookie.expires).flatten()
     }
 
-    fn insert_cookie(&mut self, key: CookieKey, cookie: Cookie) {
-        let old_expiry = self.cookies.get(&key).and_then(Self::persistent_expiry);
+    fn insert_cookie(&mut self, key: CookieKey, mut cookie: Cookie) {
+        let old_cookie = self.cookies.get(&key);
+        let old_expiry = old_cookie.and_then(Self::persistent_expiry);
+        if let Some(existing) = old_cookie {
+            cookie.creation_index = existing.creation_index;
+        }
         let new_expiry = Self::persistent_expiry(&cookie);
         self.cookies.insert(key, cookie);
 
@@ -290,11 +294,11 @@ impl CookieJar {
         for op in ops {
             match op {
                 UpdateOp::Remove(key) => {
-                    jar.cookies.remove(&key);
+                    jar.remove_cookie(&key);
                 }
                 UpdateOp::Insert(cookie) => {
                     let key = CookieKey::new(&cookie.name, &cookie.domain, &cookie.path);
-                    jar.cookies.insert(key, cookie);
+                    jar.insert_cookie(key, cookie);
                 }
             }
         }
@@ -344,11 +348,11 @@ impl CookieJar {
                 .then_with(|| a.creation_index.cmp(&b.creation_index))
         });
 
-        // Keep same-name cookies when their matching paths differ.
-        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        // Keep same-name cookies from distinct domains and paths.
+        let mut seen: HashSet<(&str, &str, &str)> = HashSet::new();
         let mut result = String::new();
         for c in &matches {
-            if seen.insert((&c.name, &c.path)) {
+            if seen.insert((&c.name, &c.domain, &c.path)) {
                 if !result.is_empty() {
                     result.push_str("; ");
                 }
@@ -385,12 +389,15 @@ impl CookieJar {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if let (Some(d), Some(p)) = (domain, path) {
-            let key = CookieKey::new(name, d, p);
-            return jar.cookies.get(&key).cloned();
-        }
-
-        let matching: Vec<&Cookie> = jar.cookies.values().filter(|c| c.name == name).collect();
+        let matching: Vec<&Cookie> = jar
+            .cookies
+            .values()
+            .filter(|c| {
+                c.name == name
+                    && domain.is_none_or(|d| c.domain.eq_ignore_ascii_case(d))
+                    && path.is_none_or(|p| c.path == p)
+            })
+            .collect();
 
         (matching.len() == 1).then(|| matching[0].clone())
     }
@@ -645,7 +652,7 @@ fn default_cookie_path(url_path: &str) -> String {
 }
 
 fn parse_set_cookie(header_value: &str, response_url: &Url, response_host: &str) -> Option<Cookie> {
-    let Ok(parsed) = cookie::Cookie::parse_encoded(header_value) else {
+    let Ok(parsed) = cookie::Cookie::parse(header_value) else {
         #[cfg(feature = "tracing")]
         tracing::debug!("eggfetch: skipped malformed Set-Cookie");
         return None;
@@ -654,7 +661,7 @@ fn parse_set_cookie(header_value: &str, response_url: &Url, response_host: &str)
     let name = parsed.name().to_owned();
     let value = parsed.value().to_owned();
 
-    if !is_valid_cookie_name(&name) {
+    if !is_valid_cookie_name(&name) || !is_valid_cookie_value(&value) {
         return None;
     }
 
@@ -1841,5 +1848,54 @@ mod tests {
             jar.cookies_for_url(&make_url("http://example.com/")),
             Some("second=value".to_owned())
         );
+    }
+
+    #[test]
+    fn set_cookie_values_are_not_percent_decoded() {
+        let url = make_url("http://example.com/");
+        let headers = vec!["encoded=a%3Bb%0Ac".to_owned()];
+        let cookies = parse_set_cookie_headers(&url, &headers);
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(cookies[0].value(), "a%3Bb%0Ac");
+
+        let headers = vec!["bad=a%20b".to_owned()];
+        let cookies = parse_set_cookie_headers(&url, &headers);
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(cookies[0].value(), "a%20b");
+    }
+
+    #[test]
+    fn same_name_cookies_from_distinct_domains_both_sent() {
+        let jar = CookieJar::new();
+        jar.update_from_response(&make_url("http://sub.example.com/"), &["id=sub".to_owned()]);
+        jar.update_from_response(
+            &make_url("http://example.com/"),
+            &["id=root; Domain=example.com".to_owned()],
+        );
+        let header = jar
+            .cookies_for_url(&make_url("http://sub.example.com/"))
+            .expect("both matching cookies must be emitted");
+        assert_eq!(header, "id=sub; id=root");
+    }
+
+    #[test]
+    fn cookie_replacement_preserves_creation_order() {
+        let jar = CookieJar::new();
+        let url = make_url("http://example.com/");
+        jar.update_from_response(&url, &["a=1".to_owned(), "b=2".to_owned()]);
+        jar.update_from_response(&url, &["a=3".to_owned()]);
+        assert_eq!(jar.cookies_for_url(&url), Some("a=3; b=2".to_owned()));
+    }
+
+    #[test]
+    fn cookie_get_filters_supplied_domain_and_path() {
+        let jar = CookieJar::new();
+        let url = make_url("http://example.com/");
+        jar.update_from_response(&url, &["id=value".to_owned()]);
+        assert!(jar.get("id", Some("other.com"), None).is_none());
+        assert!(jar.get("id", None, Some("/missing")).is_none());
+        assert!(jar.get("id", Some("example.com"), None).is_some());
+        assert!(jar.get("id", None, Some("/")).is_some());
+        assert!(jar.get("id", Some("example.com"), Some("/")).is_some());
     }
 }

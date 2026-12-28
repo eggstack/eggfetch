@@ -142,7 +142,10 @@ class HTTPTransport(BaseTransport):
             if self._trust_env is not True:
                 kwargs["trust_env"] = self._trust_env
             if self._proxy is not None:
-                kwargs["proxy"] = _convert_proxy(self._proxy)
+                if isinstance(self._proxy, Proxy):
+                    kwargs["proxy"] = self._proxy
+                else:
+                    kwargs["proxy"] = _convert_proxy(self._proxy)
             kwargs["limits"] = _convert_limits(self._limits)
             if self._timeout is not None:
                 kwargs["timeout"] = _convert_timeout(self._timeout)
@@ -180,6 +183,8 @@ class HTTPTransport(BaseTransport):
             kwargs["content"] = request._content
         if request._files is not None:
             kwargs["files"] = request._files
+            if request._multipart_data is not None:
+                kwargs["data"] = request._multipart_data
         if request.extensions:
             kwargs["extensions"] = request.extensions
 
@@ -264,7 +269,10 @@ class AsyncHTTPTransport(AsyncBaseTransport):
             if self._timeout is not None:
                 kwargs["timeout"] = _convert_timeout(self._timeout)
             if self._proxy is not None:
-                kwargs["proxy"] = _convert_proxy(self._proxy)
+                if isinstance(self._proxy, Proxy):
+                    kwargs["proxy"] = self._proxy
+                else:
+                    kwargs["proxy"] = _convert_proxy(self._proxy)
             if self._retries:
                 kwargs["retries"] = self._retries
             if self._local_address is not None:
@@ -299,6 +307,8 @@ class AsyncHTTPTransport(AsyncBaseTransport):
             kwargs["content"] = request._content
         if request._files is not None:
             kwargs["files"] = request._files
+            if request._multipart_data is not None:
+                kwargs["data"] = request._multipart_data
         if request.extensions:
             kwargs["extensions"] = request.extensions
 

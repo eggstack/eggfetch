@@ -10,6 +10,7 @@ Exits nonzero on every unexplained difference and on stale allowed-difference en
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -27,7 +28,8 @@ _VALID_CATEGORIES = (
 _VALID_DIFFERENCE_TYPES = (
     "missing-symbol", "extra-symbol", "symbol-kind",
     "parameter-name", "parameter-kind", "parameter-requiredness",
-    "parameter-default", "variadic-shape", "return-annotation",
+    "parameter-annotation", "parameter-default", "variadic-shape",
+    "return-annotation",
     "base-class", "missing-property", "extra-property",
     "missing-method", "extra-method", "sync-async-kind",
 )
@@ -93,13 +95,17 @@ def _symbol_map(manifest):
 def _norm_annotation(val):
     if val is None:
         return "None"
-    if isinstance(val, str):
-        if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
-            val = val[1:-1]
-        if val == "None":
-            return "None"
-        return val
-    return str(val)
+    if not isinstance(val, str):
+        val = str(val)
+    val = val.strip()
+    while len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        val = val[1:-1].strip()
+    if val.startswith("<class '") and val.endswith("'>"):
+        val = val[8:-2]
+    val = re.sub(r"\btyping\.", "", val)
+    val = re.sub(r"\s+", " ", val)
+    val = val.replace(" ,", ",").replace("[ ", "[").replace(" ]", "]")
+    return val
 
 
 def _norm_default(val):
@@ -134,7 +140,7 @@ def _compare_requiredness(ref_params, cand_params, symbol, member_prefix=""):
     return diffs
 
 
-def _compare_signatures(ref_sig, cand_sig, symbol):
+def _compare_signatures(ref_sig, cand_sig, symbol, member_prefix="", signature_name=None):
     """Compare two signature dicts, return list of typed difference records."""
     diffs = []
     if ref_sig is None and cand_sig is None:
@@ -143,7 +149,7 @@ def _compare_signatures(ref_sig, cand_sig, symbol):
         diffs.append({
             "symbol": symbol,
             "difference_type": "variadic-shape",
-            "member": "__init__",
+            "member": signature_name or "__init__",
             "reference": str(ref_sig),
             "candidate": str(cand_sig),
         })
@@ -157,26 +163,41 @@ def _compare_signatures(ref_sig, cand_sig, symbol):
         diffs.append({
             "symbol": symbol,
             "difference_type": "parameter-name",
-            "member": symbol,
+            "member": signature_name or symbol,
             "reference": str(ref_names),
             "candidate": str(cand_names),
         })
 
-    diffs.extend(_compare_requiredness(ref_params, cand_params, symbol))
+    diffs.extend(_compare_requiredness(
+        ref_params, cand_params, symbol, member_prefix,
+    ))
 
-    for rp, cp in zip(ref_params, cand_params):
+    cand_by_name = {p["name"]: p for p in cand_params}
+    for rp in ref_params:
+        cp = cand_by_name.get(rp["name"])
+        if cp is None:
+            continue
         rp_kind = rp.get("kind", "")
         cp_kind = cp.get("kind", "")
         if rp_kind != cp_kind:
             diffs.append({
                 "symbol": symbol,
                 "difference_type": "parameter-kind",
-                "member": rp["name"],
+                "member": f"{member_prefix}{rp['name']}",
                 "reference": rp_kind,
                 "candidate": cp_kind,
             })
 
-        if rp["name"] == cp["name"] and _requiredness(rp) != _requiredness(cp):
+        if _norm_annotation(rp.get("annotation")) != _norm_annotation(cp.get("annotation")):
+            diffs.append({
+                "symbol": symbol,
+                "difference_type": "parameter-annotation",
+                "member": f"{member_prefix}{rp['name']}",
+                "reference": str(rp.get("annotation")),
+                "candidate": str(cp.get("annotation")),
+            })
+
+        if _requiredness(rp) != _requiredness(cp):
             continue
         rp_default = _norm_default(rp.get("default"))
         cp_default = _norm_default(cp.get("default"))
@@ -186,7 +207,7 @@ def _compare_signatures(ref_sig, cand_sig, symbol):
             diffs.append({
                 "symbol": symbol,
                 "difference_type": "parameter-default",
-                "member": rp["name"],
+                "member": f"{member_prefix}{rp['name']}",
                 "reference": rp_default_str,
                 "candidate": cp_default_str,
             })
@@ -197,7 +218,7 @@ def _compare_signatures(ref_sig, cand_sig, symbol):
         diffs.append({
             "symbol": symbol,
             "difference_type": "return-annotation",
-            "member": symbol,
+            "member": signature_name or symbol,
             "reference": str(ref_ret),
             "candidate": str(cand_ret),
         })
@@ -329,13 +350,15 @@ def compare(reference, candidate, allowed_diffs):
         for method in sorted(set(ref_methods) & set(cand_methods)):
             ref_sig = ref_methods[method].get("signature")
             cand_sig = cand_methods[method].get("signature")
-            if ref_sig and cand_sig:
-                results["differences"].extend(_compare_requiredness(
-                    ref_sig.get("parameters", []),
-                    cand_sig.get("parameters", []),
-                    name,
-                    f"{method}.",
-                ))
+            if ref_sig is None and cand_sig is None:
+                continue
+            results["differences"].extend(_compare_signatures(
+                ref_sig,
+                cand_sig,
+                name,
+                member_prefix=f"{method}.",
+                signature_name=method,
+            ))
 
     allowed_by_id = {d.get("id"): d for d in allowed_diffs}
     unexplained = []
@@ -383,6 +406,12 @@ def compare(reference, candidate, allowed_diffs):
                         "id": ad_id,
                         "symbol": symbol,
                         "reason": "symbol matches reference; difference may be resolved",
+                    })
+                elif "difference-type" in ad:
+                    stale.append({
+                        "id": ad_id,
+                        "symbol": symbol,
+                        "reason": "typed allowed difference matched no current difference",
                     })
 
     results["stale_allowed"] = stale

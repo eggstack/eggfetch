@@ -1262,7 +1262,9 @@ async fn send_socks_request(
         ))
         .map_err(|e| Error::RequestBuild(e.to_string()))?;
     let mut request = request;
-    *request.headers_mut() = headers.into_inner();
+    let mut request_headers = headers.into_inner();
+    request_headers.remove(http::header::PROXY_AUTHORIZATION);
+    *request.headers_mut() = request_headers;
     let completion = request.body_mut().take_completion_receiver();
     let send = async { client.request(request).await.map_err(map_socks_send_error) };
     let send = super::direct::send_with_read_timeout(

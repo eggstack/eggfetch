@@ -1536,7 +1536,11 @@ mod tests {
 
     #[cfg(feature = "high-level-url")]
     fn legacy_permissive_components(scheme: &str, url: &url::Url) -> Option<(String, String, u16)> {
-        let host = url.host_str()?.to_owned();
+        let host = url.host_str()?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .unwrap_or(host);
         let port = url.port_or_known_default()?;
         Some((scheme.to_owned(), host.to_ascii_lowercase(), port))
     }
@@ -1691,7 +1695,25 @@ mod tests {
                 "shape {}: pool key must not change",
                 shape.name
             );
+            let origin = crate::http_origin::HttpOrigin::from_url(&url)
+                .expect("supported shape has a strict origin");
+            assert_eq!(
+                key,
+                OriginKey::from_origin(&origin),
+                "shape {}: pool key must match the canonical origin",
+                shape.name
+            );
         }
+    }
+
+    #[cfg(feature = "high-level-url")]
+    #[test]
+    fn ipv6_pool_key_matches_the_native_uri_origin() {
+        let url = url::Url::parse("http://[::1]:8080/path").expect("valid url");
+        let uri: http::Uri = "http://[::1]:8080/path".parse().expect("valid uri");
+        let from_url = OriginKey::from_url(&url).expect("url pool key");
+        let native = crate::http_origin::HttpOrigin::from_uri(&uri).expect("uri origin");
+        assert_eq!(from_url, OriginKey::from_origin(&native));
     }
 
     #[cfg(all(feature = "high-level-url", feature = "proxy"))]
