@@ -92,13 +92,14 @@ impl PyHeaders {
     /// Iterate over header names (one entry per (name, value) pair, so
     /// duplicate headers like `Set-Cookie` appear multiple times; matches
     /// `__len__` and HTTPX per-pair semantics).
-    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let names: Vec<String> = self
             .inner
             .iter()
             .map(|(k, _)| k.as_str().to_owned())
             .collect();
-        Ok(PyList::new(py, names)?.into())
+        let list = PyList::new(py, names)?;
+        py.import("builtins")?.getattr("iter")?.call1((list,))
     }
 
     /// Returns a list of header names (one entry per pair, duplicates included).

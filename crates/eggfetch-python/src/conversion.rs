@@ -73,7 +73,7 @@ pub fn python_headers_to_rust(
     let mut rust_headers = eggfetch_core::Headers::new();
     let pairs = iter_kv_pairs(headers, "headers")?;
     for (key, value) in &pairs {
-        rust_headers.insert(key, value).map_err(map_err)?;
+        rust_headers.append(key, value).map_err(map_err)?;
     }
     Ok(rust_headers)
 }

@@ -948,9 +948,7 @@ def _redirect_url(request: Request, response: Response) -> URL:
     if url.scheme and not url.host:
         # Reconstruct with the request's host
         parts = urllib.parse.urlsplit(str(url))
-        new_netloc = request.url.host
-        if request.url.port is not None:
-            new_netloc = f"{new_netloc}:{request.url.port}"
+        new_netloc = request.url.netloc.decode("ascii")
         reconstructed = urllib.parse.urlunsplit((
             parts.scheme, new_netloc, parts.path, parts.query, parts.fragment,
         ))
@@ -982,12 +980,9 @@ def _redirect_headers(request: Request, url: URL, method: str) -> Headers:
             # Strip Authorization when redirecting away from origin
             headers.pop("Authorization", None)
         # Update Host header
-        raw_host = url.raw_host
-        if raw_host is not None:
-            host_val = raw_host.decode("ascii") if isinstance(raw_host, bytes) else str(raw_host)
-            if url.port is not None and url.port not in (80, 443):
-                host_val = f"{host_val}:{url.port}"
-            headers["Host"] = host_val
+        host_val = url.netloc
+        if host_val:
+            headers["Host"] = host_val.decode("ascii")
 
     if method != request.method and method == "GET":
         # Strip body-related headers when switching to GET

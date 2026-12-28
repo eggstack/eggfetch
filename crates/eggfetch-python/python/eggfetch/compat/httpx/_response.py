@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import email.message
 import json as _json
 import time
 import typing
@@ -12,6 +13,7 @@ from typing import Any, AsyncIterator, Iterator
 from eggfetch.compat.httpx._urls import URL
 from eggfetch.compat.httpx._headers import Headers
 from eggfetch.compat.httpx._cookies import Cookies
+from eggfetch.compat.httpx._stream import ByteStream
 from eggfetch.compat.httpx._exceptions import (
     HTTPStatusError,
     ResponseNotRead,
@@ -53,6 +55,51 @@ class _RawByteChunker:
         value = bytes(self._buffer)
         self._buffer.clear()
         return [value] if value else []
+
+
+def _parse_content_type_charset(content_type: str) -> str | None:
+    msg = email.message.Message()
+    msg["content-type"] = content_type
+    return msg.get_content_charset(failobj=None)
+
+
+class _LineDecoder:
+    """Incremental line decoder matching HTTPX/str.splitlines behavior."""
+
+    _NEWLINE_CHARS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+    def __init__(self) -> None:
+        self.buffer: list[str] = []
+        self.trailing_cr = False
+
+    def decode(self, text: str) -> list[str]:
+        if self.trailing_cr:
+            text = "\r" + text
+            self.trailing_cr = False
+        if text.endswith("\r"):
+            self.trailing_cr = True
+            text = text[:-1]
+        if not text:
+            return []
+        trailing_newline = text[-1] in self._NEWLINE_CHARS
+        lines = text.splitlines()
+        if len(lines) == 1 and not trailing_newline:
+            self.buffer.append(lines[0])
+            return []
+        if self.buffer:
+            lines = ["".join(self.buffer) + lines[0]] + lines[1:]
+            self.buffer = []
+        if not trailing_newline:
+            self.buffer = [lines.pop()]
+        return lines
+
+    def flush(self) -> list[str]:
+        if not self.buffer and not self.trailing_cr:
+            return []
+        lines = ["".join(self.buffer)]
+        self.buffer = []
+        self.trailing_cr = False
+        return lines
 
 
 class Response:
@@ -214,6 +261,12 @@ class Response:
         if stream is None and "content-length" not in self._headers:
             self._headers["content-length"] = str(len(self._content or b""))
 
+        if stream is None:
+            self.stream = ByteStream(self._content or b"")
+            self.stream.close()
+        else:
+            self.stream = stream
+
         ext_http_version = self._extensions.get("http_version")
         if ext_http_version is not None:
             if isinstance(ext_http_version, bytes):
@@ -290,14 +343,10 @@ class Response:
 
     @property
     def charset_encoding(self) -> str | None:
-        content_type = self._headers.get("content-type", "")
-        if not content_type:
+        content_type = self._headers.get("content-type")
+        if content_type is None:
             return None
-        for part in content_type.split(";"):
-            part = part.strip()
-            if part.lower().startswith("charset="):
-                return part.split("=", 1)[1].strip()
-        return None
+        return _parse_content_type_charset(content_type)
 
     def _resolve_encoding(self) -> str:
         """Resolve the effective encoding string."""
@@ -616,15 +665,12 @@ class Response:
             yield tail
 
     def iter_lines(self) -> Iterator[str]:
-        pending = ""
-        for chunk in self.iter_text():
-            pending += chunk
-            lines = pending.split("\n")
-            pending = lines.pop()
-            for line in lines:
-                yield line.removesuffix("\r")
-        if pending:
-            yield pending.removesuffix("\r")
+        decoder = _LineDecoder()
+        for text in self.iter_text():
+            for line in decoder.decode(text):
+                yield line
+        for line in decoder.flush():
+            yield line
 
     def iter_raw(self, chunk_size: int | None = None) -> Iterator[bytes]:
         if self._stream_consumed:
@@ -734,15 +780,12 @@ class Response:
             yield tail
 
     async def aiter_lines(self) -> AsyncIterator[str]:
-        pending = ""
-        async for chunk in self.aiter_text():
-            pending += chunk
-            lines = pending.split("\n")
-            pending = lines.pop()
-            for line in lines:
-                yield line.removesuffix("\r")
-        if pending:
-            yield pending.removesuffix("\r")
+        decoder = _LineDecoder()
+        async for text in self.aiter_text():
+            for line in decoder.decode(text):
+                yield line
+        for line in decoder.flush():
+            yield line
 
     async def aiter_raw(self, chunk_size: int | None = None) -> AsyncIterator[bytes]:
         if self._stream_consumed:

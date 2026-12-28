@@ -8,6 +8,7 @@ httpx2==2.12.0 (frozen dataclass, normalized scheme/host/effective port).
 from __future__ import annotations
 
 import ipaddress
+import typing
 import urllib.parse
 from dataclasses import dataclass
 
@@ -68,7 +69,7 @@ class URL(_BaseURL):
 
     __slots__ = ()
 
-    def __new__(cls, url="", *, base_url=None):
+    def __new__(cls, url="", *, base_url=None, **kwargs):
         """Return an httpx2 ``URL`` even when handed a 0.28.1 ``URL``.
 
         The 0.28.1 constructor returns its argument unchanged when that
@@ -78,25 +79,30 @@ class URL(_BaseURL):
         verbatim, exactly as :func:`_as_httpx2_url` does, so the result is an
         httpx2 URL without re-parsing.
         """
-        if isinstance(url, _BaseURL) and not isinstance(url, cls):
+        if (
+            isinstance(url, _BaseURL)
+            and not isinstance(url, cls)
+            and base_url is None
+            and not kwargs
+        ):
             instance = object.__new__(cls)
             instance._parts = url._parts
             instance._raw = url._raw
             return instance
-        return super().__new__(cls, url, base_url=base_url)
+        return super().__new__(cls, url, base_url=base_url, **kwargs)
 
     @property
     def origin(self) -> Origin:
         """Return the URL origin as an immutable, hashable ``Origin``."""
         return Origin(self)
 
-    def copy_with(self, url=None, params=None):
+    def copy_with(self, **kwargs: typing.Any) -> "URL":
         """Return a copy of this URL as an httpx2 ``URL``.
 
         The 0.28.1 class rebuilds copies with its own ``URL`` class, which
         would drop ``origin`` from the copy.
         """
-        return _as_httpx2_url(super().copy_with(url=url, params=params))
+        return _as_httpx2_url(super().copy_with(**kwargs))
 
     def join(self, other: "URL") -> "URL":
         """Resolve *other* against *self*, returning an httpx2 ``URL``."""

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json as _json
 import typing
-from urllib.parse import urlencode, urlparse, urlunparse, parse_qs, quote
+from collections.abc import Mapping
+from urllib.parse import urlencode
 
-from eggfetch.compat.httpx._urls import URL, QueryParams
+from eggfetch.compat.httpx._urls import URL, QueryParams, _param_value_to_str
 from eggfetch.compat.httpx._headers import Headers
 from eggfetch.compat.httpx._cookies import Cookies
 from eggfetch.compat.httpx._exceptions import RequestNotRead, StreamConsumed
@@ -151,12 +152,27 @@ class Request:
             self._multipart_data = data
             self._content = None
         elif has_data:
-            if isinstance(data, dict):
-                self._content = urlencode(data).encode("utf-8")
+            if isinstance(data, Mapping):
+                plain_data = []
+                for key, value in data.items():
+                    if isinstance(value, (list, tuple)):
+                        plain_data.extend(
+                            (_param_value_to_str(key), _param_value_to_str(item))
+                            for item in value
+                        )
+                    else:
+                        plain_data.append(
+                            (_param_value_to_str(key), _param_value_to_str(value))
+                        )
+                self._content = urlencode(plain_data, doseq=True).encode("utf-8")
                 if "content-type" not in self._headers:
                     self._headers["content-type"] = "application/x-www-form-urlencoded"
             elif isinstance(data, (list, tuple)):
-                self._content = urlencode(data).encode("utf-8")
+                plain_data = [
+                    (_param_value_to_str(key), _param_value_to_str(value))
+                    for key, value in data
+                ]
+                self._content = urlencode(plain_data, doseq=True).encode("utf-8")
                 if "content-type" not in self._headers:
                     self._headers["content-type"] = "application/x-www-form-urlencoded"
             elif isinstance(data, str):
@@ -168,58 +184,30 @@ class Request:
         elif has_files:
             self._files = files
 
-        self._url = self._apply_params_to_url(
-            URL(url) if not isinstance(url, URL) else url,
-            self._params,
-        )
+        if params is None:
+            self._url = URL(url) if not isinstance(url, URL) else url
+        else:
+            self._url = URL(url, params=params)
 
-        host = self._url.host
-        if host is not None and not has_stream:
-            port = self._url.port
-            scheme = self._url.scheme
-            if port and (
-                (scheme == "http" and port != 80) or (scheme == "https" and port != 443)
-            ):
-                host = f"{host}:{port}"
+        if self._url.host is not None and not has_stream:
             if "host" not in self._headers:
-                self._headers["host"] = host
+                self._headers["host"] = self._url.netloc.decode("ascii")
 
         # Content-Length for encoded content
         if self._content is not None:
             if "content-length" not in self._headers:
                 self._headers["content-length"] = str(len(self._content))
 
-        elif self._stream is None and self._method in {"POST", "PUT", "PATCH"}:
+        elif (
+            self._files is None
+            and self._stream is None
+            and self._method in {"POST", "PUT", "PATCH"}
+        ):
             if "content-length" not in self._headers and "transfer-encoding" not in self._headers:
                 self._headers["content-length"] = "0"
 
         # Extensions
         self._extensions: dict = extensions if extensions is not None else {}
-
-    @staticmethod
-    def _apply_params_to_url(url: URL, params: QueryParams) -> URL:
-        """Merge query params into the URL, matching HTTPX behavior.
-
-        HTTPX replaces existing query parameters with those provided via
-        the ``params`` argument for direct Request construction.
-        """
-        if not params or not params.multi_items():
-            return url
-
-        raw = str(url)
-        parsed = urlparse(raw)
-
-        # Merge: params replace existing query
-        new_query = urlencode(params.multi_items(), doseq=True)
-        rebuilt = urlunparse((
-            parsed.scheme,
-            parsed.netloc,
-            parsed.path,
-            parsed.params,
-            new_query,
-            "",  # fragment
-        ))
-        return URL(rebuilt)
 
     @staticmethod
     def _encode_files(files, data=None) -> bytes:
