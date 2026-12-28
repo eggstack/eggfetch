@@ -138,13 +138,11 @@ class ASGITransport(AsyncBaseTransport):
         if isinstance(query_string, str):
             query_string = query_string.encode()
 
-        headers = [
-            [name.lower().encode(), value.encode()]
-            for name, value in request.headers.items()
-        ]
+        headers = [(name.lower(), value) for name, value in request.headers.raw]
 
-        # raw_path preserves the original path bytes without normalization
-        raw_path = path.encode("utf-8") if isinstance(path, str) else path
+        # URL.path is decoded for the ASGI path field. The already encoded
+        # request-target supplies raw_path, without its separate query.
+        raw_path = url.raw_path.split(b"?", 1)[0]
 
         scope: dict[str, Any] = {
             "type": "http",

@@ -107,16 +107,16 @@ and parity case `H2-008`.
 
 For an HTTPS origin reached through an HTTP proxy, the CONNECT handshake is
 still HTTP/1.1. Ordinary single-target requests then use the Hyper-managed
-origin connection when the route is compatible; multi-address target
-snapshots and other unsupported framing combinations retain the legacy
-HTTP/1.1 fallback so typed proxy rejection and pinning semantics remain
-unchanged. The compatibility fixture continues to assert the bounded
-H2-only behavior of its local proxy/server combination. Direct TLS, cleartext
-prior knowledge, direct/local-address and socket-option routes, SNI override,
-SOCKS, and UDS H2 are separately enforced and tested.
+origin connection when the route is compatible, including verified HTTP/2
+negotiation and reuse. Multi-address target snapshots and other unsupported
+framing combinations retain the manual HTTP/1.1 path when policy permits;
+strict H2-only refuses that path rather than downgrading. The compatibility
+fixture verifies successful H2 origin framing, observed CONNECT target,
+reuse, and refusal of untrusted origin TLS and unsupported manual routes.
+Direct TLS, cleartext prior knowledge, direct/local-address and socket-option
+routes, SNI override, SOCKS, and UDS H2 are separately enforced and tested.
 
-Evidence: `TestH2ProxyConnectResidual::test_candidate_proxy_connect_remains_http1`
-and parity case `H2-009`.
+Evidence: `TestH2ProxyConnect` and parity case `H2-009`.
 
 ## Cookie `Domain` attribute policy
 

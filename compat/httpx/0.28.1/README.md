@@ -66,7 +66,8 @@ The current bounded residuals are:
   before dispatch.
 - HTTP/2 `stream_id` metadata is unavailable because the current
   hyper-util abstraction does not expose the underlying h2 stream ID.
-- HTTP/2 origin framing through an HTTP CONNECT proxy remains HTTP/1.1
+- HTTP/2 origin framing is supported through compatible HTTP CONNECT
+  routes. Unsupported manual tunnels refuse H2-only rather than downgrade
   (parity case `H2-009`).
 - HTTPX's unsafe four-element null-pointer `socket_options` form is
   rejected at the safe Rust boundary.

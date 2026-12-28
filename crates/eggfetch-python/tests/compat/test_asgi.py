@@ -231,3 +231,26 @@ class TestASGITransport:
 
         scope = scope_captured[0]
         assert scope["raw_path"] == b"/hello%20world"
+
+    @pytest.mark.asyncio
+    async def test_scope_preserves_raw_query_and_header_occurrences(self):
+        scopes = []
+
+        async def capture_app(scope, receive, send):
+            scopes.append(scope)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        async with AsyncClient(async_transport=ASGITransport(capture_app)) as client:
+            response = await client.get(
+                "http://testserver/hello%20world%3F?q=%2F&x=",
+                headers=[(b"X-Obs", b"\x80"), (b"x-obs", b"\xff")],
+            )
+            assert response.status_code == 200
+        scope = scopes[0]
+        assert scope["path"] == "/hello world?"
+        assert scope["raw_path"] == b"/hello%20world%3F"
+        assert scope["query_string"] == b"q=%2F&x="
+        assert [value for name, value in scope["headers"] if name == b"x-obs"] == [
+            b"\x80", b"\xff",
+        ]

@@ -1311,9 +1311,6 @@ class Client:
         merged_cookies = self._merge_cookies(kwargs.get("cookies"))
         merged_extensions = self._merge_extensions(kwargs.get("extensions"))
 
-        if merged_params:
-            merged_url = merged_url.copy_with(params=merged_params)
-
         return Request(
             method,
             merged_url,
@@ -1779,7 +1776,9 @@ class Client:
 
     def _merge_params(self, request_params):
         if request_params is None:
-            return self._params
+            # No client defaults and no per-request params means preserve
+            # the URL's existing query, not an explicit empty replacement.
+            return self._params if self._params else None
         if isinstance(request_params, QueryParams):
             req = request_params
         else:
@@ -2030,9 +2029,6 @@ class AsyncClient:
         merged_headers = self._merge_headers(kwargs.get("headers"))
         merged_cookies = self._merge_cookies(kwargs.get("cookies"))
         merged_extensions = self._merge_extensions(kwargs.get("extensions"))
-
-        if merged_params:
-            merged_url = merged_url.copy_with(params=merged_params)
 
         return Request(
             method,
@@ -2540,7 +2536,9 @@ class AsyncClient:
 
     def _merge_params(self, request_params):
         if request_params is None:
-            return self._params
+            # No client defaults and no per-request params means preserve
+            # the URL's existing query, not an explicit empty replacement.
+            return self._params if self._params else None
         if isinstance(request_params, QueryParams):
             req = request_params
         else:
