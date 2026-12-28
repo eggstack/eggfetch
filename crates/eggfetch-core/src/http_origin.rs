@@ -100,11 +100,7 @@ impl HttpOrigin {
             ));
         }
         // `Uri::host` brackets IPv6 literals; strip the brackets for storage.
-        let canonical_host = if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
-            host[1..host.len() - 1].to_ascii_lowercase()
-        } else {
-            host.to_ascii_lowercase()
-        };
+        let canonical_host = canonical_host(host);
         if canonical_host.is_empty() {
             return Err(Error::Unsupported(
                 "native request URI must use http or https and include an authority".into(),
@@ -156,16 +152,12 @@ impl HttpOrigin {
         } else {
             return None;
         };
-        let host = url.host_str()?;
+        let host = canonical_host(url.host_str()?);
         if host.is_empty() {
             return None;
         }
         let port = url.port_or_known_default()?;
-        Some(Self {
-            scheme,
-            host: host.to_ascii_lowercase(),
-            port,
-        })
+        Some(Self { scheme, host, port })
     }
 
     /// Canonical scheme string (`http` or `https`).
@@ -207,9 +199,22 @@ impl std::fmt::Display for HttpOrigin {
     }
 }
 
+/// Canonicalize a host by stripping IPv6 brackets and lowercasing.
+fn canonical_host(host: &str) -> String {
+    host.strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host)
+        .to_ascii_lowercase()
+}
+
 /// Format `scheme://host:port` as an origin or route-cache key.
 pub(crate) fn format_origin(scheme: &str, host: &str, port: u16) -> String {
-    format!("{scheme}://{host}:{port}")
+    let host = canonical_host(host);
+    if host.contains(':') {
+        format!("{scheme}://[{host}]:{port}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
 }
 
 /// Origin string for a URL, falling back to full text for invalid components.
@@ -365,6 +370,42 @@ mod tests {
         let o = origin("https://[2001:db8::1]:8443/path");
         assert_eq!(o.host(), "2001:db8::1");
         assert_eq!(o.port_ref(), 8443);
+    }
+
+    #[test]
+    fn format_origin_brackets_and_lowercases_ipv6() {
+        assert_eq!(format_origin("http", "::1", 80), "http://[::1]:80");
+        assert_eq!(
+            format_origin("https", "[2001:DB8::1]", 443),
+            "https://[2001:db8::1]:443"
+        );
+        assert_eq!(
+            format_origin("http", "example.com", 80),
+            "http://example.com:80"
+        );
+    }
+
+    #[cfg(feature = "high-level-url")]
+    #[test]
+    fn ipv6_url_origin_matches_uri_origin() {
+        let url = url::Url::parse("http://[::1]:80/").unwrap();
+        let from_url = HttpOrigin::from_url(&url).unwrap();
+        let uri_origin = origin("http://[::1]:80/");
+        assert_eq!(from_url, uri_origin);
+        assert_eq!(from_url.host(), "::1");
+        assert_eq!(from_url.origin_string(), "http://[::1]:80");
+
+        let upper = url::Url::parse("http://[2001:DB8::1]:8080/").unwrap();
+        let origin = HttpOrigin::from_url(&upper).unwrap();
+        assert_eq!(origin.host(), "2001:db8::1");
+        assert_eq!(origin.origin_string(), "http://[2001:db8::1]:8080");
+    }
+
+    #[cfg(all(feature = "high-level-url", feature = "proxy"))]
+    #[test]
+    fn url_origin_string_brackets_and_lowercases_ipv6() {
+        let url = url::Url::parse("http://[2001:DB8::1]:8080/").unwrap();
+        assert_eq!(url_origin_string(&url), "http://[2001:db8::1]:8080");
     }
 
     #[test]

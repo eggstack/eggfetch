@@ -254,7 +254,10 @@ pub fn decompress_stream(
     for encoding in encodings.into_iter().rev() {
         let counting = CountingStream::new(current);
         let counter = counting.counter();
-        current = make_decoder(Box::pin(counting), encoding)?;
+        current = Box::pin(EmptyDecoderGuard::new(
+            make_decoder(Box::pin(counting), encoding)?,
+            Arc::clone(&counter),
+        ));
         if outer_counter.is_none() {
             outer_counter = Some(Arc::clone(&counter));
         }
@@ -319,37 +322,13 @@ pub fn decompress_buffered(
     }
 
     let compressed_len = data.len();
-    let ratio_limit = limit.max_decompression_ratio.and_then(|ratio| {
-        if ratio.is_finite() && ratio > 0.0 {
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "the byte count only feeds a ratio budget, and f64 rounding beyond 2^53 bytes cannot change the limit"
-            )]
-            let limit = (compressed_len as f64 * ratio).ceil();
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                clippy::cast_precision_loss,
-                reason = "the finite non-negative ratio is clamped to the usize allocation limit"
-            )]
-            // `usize::MAX as f64` rounds up to 2^64, and float→int casts
-            // saturate, which would yield `usize::MAX - 1`. Saturate
-            // explicitly so the extreme budget keeps the full limit.
-            Some(if limit >= usize::MAX as f64 {
-                usize::MAX
-            } else {
-                limit.min(usize::MAX as f64) as usize
-            })
-        } else {
-            None
-        }
-    });
-    let output_limit = match (limit.max_decoded_body_size, ratio_limit) {
-        (Some(size), Some(ratio)) => Some(size.min(ratio)),
-        (Some(size), None) | (None, Some(size)) => Some(size),
-        (None, None) => None,
+    let wire_ratio_limit = ratio_output_limit(compressed_len, limit.max_decompression_ratio);
+    let wire_ratio_is_tighter = match (limit.max_decoded_body_size, wire_ratio_limit) {
+        (Some(size), Some(ratio)) => ratio <= size,
+        (None, Some(_)) => true,
+        _ => false,
     };
-    let ratio_is_tighter = ratio_limit.is_some_and(|ratio| Some(ratio) == output_limit);
+    let total_layers = encodings.len();
 
     #[allow(
         unused_mut,
@@ -360,12 +339,22 @@ pub fn decompress_buffered(
         clippy::never_loop,
         reason = "every coding in the list is decoded in order and the body aborts through `?`/`return` instead of an explicit break"
     )]
-    for encoding in encodings.into_iter().rev() {
+    for (layer_index, encoding) in encodings.into_iter().rev().enumerate() {
+        #[allow(
+            unused_variables,
+            reason = "the per-layer final flag is only consumed by compiled-in codec branches, so lean builds without compression features leave it unused"
+        )]
+        let is_final = layer_index + 1 == total_layers;
         match encoding {
             ContentCoding::Gzip | ContentCoding::Deflate => {
                 #[cfg(any(feature = "compression-gzip", feature = "compression-deflate"))]
                 {
                     let layer_input_len = current.len();
+                    let (output_limit, ratio_is_tighter) = layer_output_limit(
+                        is_final,
+                        limit.max_decoded_body_size,
+                        ratio_output_limit(layer_input_len, limit.max_decompression_ratio),
+                    );
                     current =
                         sync_decode_flate2(&current, encoding, output_limit, ratio_is_tighter)?;
                     check_layer_ratio(
@@ -383,6 +372,11 @@ pub fn decompress_buffered(
                 #[cfg(feature = "compression-brotli")]
                 {
                     let layer_input_len = current.len();
+                    let (output_limit, ratio_is_tighter) = layer_output_limit(
+                        is_final,
+                        limit.max_decoded_body_size,
+                        ratio_output_limit(layer_input_len, limit.max_decompression_ratio),
+                    );
                     current = sync_decode_brotli(&current, output_limit, ratio_is_tighter)?;
                     check_layer_ratio(
                         current.len(),
@@ -399,6 +393,11 @@ pub fn decompress_buffered(
                 #[cfg(feature = "compression-zstd")]
                 {
                     let layer_input_len = current.len();
+                    let (output_limit, ratio_is_tighter) = layer_output_limit(
+                        is_final,
+                        limit.max_decoded_body_size,
+                        ratio_output_limit(layer_input_len, limit.max_decompression_ratio),
+                    );
                     current = sync_decode_zstd(&current, output_limit, ratio_is_tighter)?;
                     check_layer_ratio(
                         current.len(),
@@ -430,7 +429,7 @@ pub fn decompress_buffered(
         }
     });
     if size_violated && ratio_violated {
-        if ratio_is_tighter {
+        if wire_ratio_is_tighter {
             return Err(Error::DecompressionRatioExceeded);
         }
         return Err(Error::DecodedBodyTooLarge);
@@ -443,6 +442,51 @@ pub fn decompress_buffered(
     }
 
     Ok(current)
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "byte counts only feed a ratio budget and the finite non-negative result is clamped to usize"
+)]
+fn ratio_output_limit(input_len: usize, max_ratio: Option<f64>) -> Option<usize> {
+    let ratio = max_ratio?;
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return None;
+    }
+    let limit = (input_len as f64 * ratio).ceil();
+    Some(if limit >= usize::MAX as f64 {
+        usize::MAX
+    } else {
+        limit.min(usize::MAX as f64) as usize
+    })
+}
+
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-deflate",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+fn layer_output_limit(
+    is_final: bool,
+    max_size: Option<usize>,
+    ratio_limit: Option<usize>,
+) -> (Option<usize>, bool) {
+    if is_final {
+        let output_limit = match (max_size, ratio_limit) {
+            (Some(size), Some(ratio)) => Some(size.min(ratio)),
+            (Some(size), None) | (None, Some(size)) => Some(size),
+            (None, None) => None,
+        };
+        (
+            output_limit,
+            ratio_limit.is_some_and(|ratio| Some(ratio) == output_limit),
+        )
+    } else {
+        (ratio_limit, ratio_limit.is_some())
+    }
 }
 
 #[cfg(any(
@@ -510,18 +554,20 @@ fn sync_decode_flate2(
 ) -> Result<bytes::Bytes> {
     match encoding {
         ContentCoding::Gzip => {
-            let decoder = flate2::read::GzDecoder::new(&data[..]);
+            let decoder = flate2::read::MultiGzDecoder::new(&data[..]);
             sync_read_limited(decoder, output_limit, ratio_is_tighter)
         }
         ContentCoding::Deflate => {
             // HTTP `deflate` is zlib-wrapped (RFC 9110 §8.4.1.2), but some servers
             // send raw deflate; try the standard wrapper before the lenient fallback.
             let zlib = flate2::read::ZlibDecoder::new(&data[..]);
-            if let ok @ Ok(_) = sync_read_limited(zlib, output_limit, ratio_is_tighter) {
-                ok
-            } else {
-                let raw = flate2::read::DeflateDecoder::new(&data[..]);
-                sync_read_limited(raw, output_limit, ratio_is_tighter)
+            match sync_read_limited(zlib, output_limit, ratio_is_tighter) {
+                Ok(ok) => Ok(ok),
+                Err(Error::Decompression(_)) => {
+                    let raw = flate2::read::DeflateDecoder::new(&data[..]);
+                    sync_read_limited(raw, output_limit, ratio_is_tighter)
+                }
+                Err(err) => Err(err),
             }
         }
         _ => Err(Error::UnsupportedContentEncoding(
@@ -551,8 +597,123 @@ fn sync_decode_zstd(
     sync_read_limited(decoder, output_limit, ratio_is_tighter)
 }
 
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-deflate",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+#[derive(Debug)]
+struct TypedError(Error);
+
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-deflate",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+impl std::fmt::Display for TypedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-deflate",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+impl std::error::Error for TypedError {}
+
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-deflate",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+fn wrap_io_error(error: Error) -> std::io::Error {
+    std::io::Error::other(TypedError(error))
+}
+
+#[cfg(any(
+    feature = "compression-gzip",
+    feature = "compression-deflate",
+    feature = "compression-brotli",
+    feature = "compression-zstd"
+))]
+fn map_io_error(error: &std::io::Error) -> Error {
+    if let Some(inner) = error.get_ref() {
+        if let Some(typed) = inner.downcast_ref::<TypedError>() {
+            return typed.0.clone();
+        }
+    }
+    Error::Decompression(error.to_string())
+}
+
+/// Suppresses decoder EOF errors when the encoder received no wire bytes.
+struct EmptyDecoderGuard {
+    inner: BoxBytesStream,
+    input_count: Arc<AtomicUsize>,
+    emitted: bool,
+    done: bool,
+}
+
+impl EmptyDecoderGuard {
+    fn new(inner: BoxBytesStream, input_count: Arc<AtomicUsize>) -> Self {
+        Self {
+            inner,
+            input_count,
+            emitted: false,
+            done: false,
+        }
+    }
+}
+
+impl futures_core::Stream for EmptyDecoderGuard {
+    type Item = Result<bytes::Bytes>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::pin::Pin;
+        use std::task::Poll;
+
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(None);
+        }
+        match Pin::new(&mut this.inner).poll_next(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                if !chunk.is_empty() {
+                    this.emitted = true;
+                }
+                Poll::Ready(Some(Ok(chunk)))
+            }
+            Poll::Ready(Some(Err(error))) => {
+                if !this.emitted
+                    && this.input_count.load(Ordering::Acquire) == 0
+                    && matches!(error, Error::Decompression(_))
+                {
+                    this.done = true;
+                    Poll::Ready(None)
+                } else {
+                    this.done = true;
+                    Poll::Ready(Some(Err(error)))
+                }
+            }
+            Poll::Ready(None) => {
+                this.done = true;
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
 /// Checks for the RFC 1950 zlib wrapper header; raw deflate can match by chance.
-#[cfg(feature = "compression-deflate")]
+#[cfg(all(test, feature = "compression-deflate"))]
 fn is_zlib_header(prefix: &[u8]) -> bool {
     let [cmf, flg, ..] = prefix else {
         return false;
@@ -562,70 +723,177 @@ fn is_zlib_header(prefix: &[u8]) -> bool {
     cmf & 0x0F == 8 && (cmf * 256 + flg) % 31 == 0
 }
 
-/// Selects zlib-wrapped or raw deflate after the first two bytes arrive.
-/// This avoids buffering the full stream for a decode retry.
 #[cfg(feature = "compression-deflate")]
-fn make_deflate_decoder(stream: BoxBytesStream) -> BoxBytesStream {
-    use async_compression::tokio::bufread::{DeflateDecoder, ZlibDecoder};
-    use futures_util::StreamExt;
-    use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-    use tokio_util::io::{ReaderStream, StreamReader};
+struct DeflateInput {
+    stream: Option<BoxBytesStream>,
+    recorded: Vec<u8>,
+    eof: bool,
+}
 
-    enum DeflateState<R> {
-        Sniffing(R),
-        Decoding(ReaderStream<std::pin::Pin<Box<dyn AsyncRead + Send>>>),
-        Done,
+#[cfg(feature = "compression-deflate")]
+struct DeflateReplayReader {
+    shared: Arc<std::sync::Mutex<DeflateInput>>,
+    pos: usize,
+}
+
+#[cfg(feature = "compression-deflate")]
+impl DeflateReplayReader {
+    fn new(shared: Arc<std::sync::Mutex<DeflateInput>>) -> Self {
+        Self { shared, pos: 0 }
     }
+}
 
-    let mapped = stream.map(|r| r.map_err(|e| std::io::Error::other(e.to_string())));
-    let reader = StreamReader::new(mapped);
-    let sniffed = futures_util::stream::unfold(
-        DeflateState::Sniffing(BufReader::new(reader)),
-        |mut state| async move {
-            loop {
-                match state {
-                    DeflateState::Sniffing(mut reader) => {
-                        let mut prefix = Vec::with_capacity(2);
-                        while prefix.len() < 2 {
-                            let buf = match reader.fill_buf().await {
-                                Ok(buf) => buf,
-                                Err(e) => return Some((Err(e), DeflateState::Done)),
-                            };
-                            if buf.is_empty() {
-                                break;
-                            }
-                            let take = (2 - prefix.len()).min(buf.len());
-                            prefix.extend_from_slice(&buf[..take]);
-                            reader.consume(take);
-                        }
-                        if prefix.is_empty() {
-                            return None;
-                        }
-                        let is_zlib = is_zlib_header(&prefix);
-                        let replay = BufReader::new(tokio::io::AsyncReadExt::chain(
-                            std::io::Cursor::new(prefix),
-                            reader,
-                        ));
-                        let decoder: std::pin::Pin<Box<dyn AsyncRead + Send>> = if is_zlib {
-                            Box::pin(ZlibDecoder::new(replay))
-                        } else {
-                            Box::pin(DeflateDecoder::new(replay))
-                        };
-                        state = DeflateState::Decoding(ReaderStream::new(decoder));
+#[cfg(feature = "compression-deflate")]
+impl tokio::io::AsyncRead for DeflateReplayReader {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use std::task::Poll;
+
+        let this = self.get_mut();
+        loop {
+            if buf.remaining() == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            let mut input = this
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if this.pos < input.recorded.len() {
+                let end = (this.pos + buf.remaining()).min(input.recorded.len());
+                buf.put_slice(&input.recorded[this.pos..end]);
+                this.pos = end;
+                return Poll::Ready(Ok(()));
+            }
+            if input.eof {
+                return Poll::Ready(Ok(()));
+            }
+            let poll = match input.stream.as_mut() {
+                Some(stream) => stream.as_mut().poll_next(cx),
+                None => return Poll::Ready(Ok(())),
+            };
+            match poll {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Ok(chunk))) => {
+                    if chunk.is_empty() {
+                        continue;
                     }
-                    DeflateState::Decoding(mut inner) => {
-                        return inner
-                            .next()
-                            .await
-                            .map(|item| (item, DeflateState::Decoding(inner)));
-                    }
-                    DeflateState::Done => return None,
+                    input.recorded.extend_from_slice(&chunk);
+                }
+                Poll::Ready(Some(Err(error))) => {
+                    input.eof = true;
+                    input.stream = None;
+                    return Poll::Ready(Err(wrap_io_error(error)));
+                }
+                Poll::Ready(None) => {
+                    input.eof = true;
+                    input.stream = None;
+                    return Poll::Ready(Ok(()));
                 }
             }
-        },
-    );
-    let stream = sniffed.map(|r| r.map_err(|e| Error::Decompression(e.to_string())));
-    Box::pin(stream)
+        }
+    }
+}
+
+#[cfg(feature = "compression-deflate")]
+type DeflateIoStream =
+    std::pin::Pin<Box<dyn futures_core::Stream<Item = std::io::Result<bytes::Bytes>> + Send>>;
+
+#[cfg(feature = "compression-deflate")]
+fn deflate_zlib_stream(shared: Arc<std::sync::Mutex<DeflateInput>>) -> DeflateIoStream {
+    use async_compression::tokio::bufread::ZlibDecoder;
+    use tokio::io::BufReader;
+    use tokio_util::io::ReaderStream;
+
+    Box::pin(ReaderStream::new(ZlibDecoder::new(BufReader::new(
+        DeflateReplayReader::new(shared),
+    ))))
+}
+
+#[cfg(feature = "compression-deflate")]
+fn deflate_raw_stream(shared: Arc<std::sync::Mutex<DeflateInput>>) -> DeflateIoStream {
+    use async_compression::tokio::bufread::DeflateDecoder;
+    use tokio::io::BufReader;
+    use tokio_util::io::ReaderStream;
+
+    Box::pin(ReaderStream::new(DeflateDecoder::new(BufReader::new(
+        DeflateReplayReader::new(shared),
+    ))))
+}
+
+#[cfg(feature = "compression-deflate")]
+enum DeflatePhase {
+    Zlib(DeflateIoStream),
+    Raw(DeflateIoStream),
+    Done,
+}
+
+#[cfg(feature = "compression-deflate")]
+struct DeflateStream {
+    shared: Arc<std::sync::Mutex<DeflateInput>>,
+    phase: DeflatePhase,
+    emitted: bool,
+}
+
+#[cfg(feature = "compression-deflate")]
+impl futures_core::Stream for DeflateStream {
+    type Item = Result<bytes::Bytes>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+
+        let this = self.get_mut();
+        loop {
+            let (was_zlib, result) = match &mut this.phase {
+                DeflatePhase::Zlib(inner) => (true, inner.as_mut().poll_next(cx)),
+                DeflatePhase::Raw(inner) => (false, inner.as_mut().poll_next(cx)),
+                DeflatePhase::Done => return Poll::Ready(None),
+            };
+            match result {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    this.emitted = true;
+                    return Poll::Ready(Some(Ok(chunk)));
+                }
+                Poll::Ready(Some(Err(error))) => {
+                    let error = map_io_error(&error);
+                    if was_zlib && !this.emitted && matches!(error, Error::Decompression(_)) {
+                        this.phase =
+                            DeflatePhase::Raw(deflate_raw_stream(Arc::clone(&this.shared)));
+                        continue;
+                    }
+                    this.phase = DeflatePhase::Done;
+                    return Poll::Ready(Some(Err(error)));
+                }
+                Poll::Ready(None) => {
+                    this.phase = DeflatePhase::Done;
+                    return Poll::Ready(None);
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+#[cfg(feature = "compression-deflate")]
+fn make_deflate_decoder(stream: BoxBytesStream) -> BoxBytesStream {
+    let shared = Arc::new(std::sync::Mutex::new(DeflateInput {
+        stream: Some(stream),
+        recorded: Vec::new(),
+        eof: false,
+    }));
+    Box::pin(DeflateStream {
+        phase: DeflatePhase::Zlib(deflate_zlib_stream(Arc::clone(&shared))),
+        shared,
+        emitted: false,
+    })
 }
 
 #[cfg(any(
@@ -638,7 +906,7 @@ fn async_decoder_reader(stream: BoxBytesStream) -> impl tokio::io::AsyncBufRead 
     use tokio::io::BufReader;
     use tokio_util::io::StreamReader;
 
-    let mapped = stream.map(|r| r.map_err(|e| std::io::Error::other(e.to_string())));
+    let mapped = stream.map(|r| r.map_err(wrap_io_error));
     BufReader::new(StreamReader::new(mapped))
 }
 
@@ -655,7 +923,7 @@ where
     use tokio_util::io::ReaderStream;
 
     let stream = ReaderStream::new(decoder);
-    Box::pin(stream.map(|r| r.map_err(|e| Error::Decompression(e.to_string()))))
+    Box::pin(stream.map(|r| r.map_err(|error| map_io_error(&error))))
 }
 
 /// Create a decoder for a single content coding.
@@ -672,9 +940,9 @@ fn make_decoder(stream: BoxBytesStream, encoding: ContentCoding) -> Result<BoxBy
             {
                 use async_compression::tokio::bufread::GzipDecoder;
 
-                Ok(finish_decoder(GzipDecoder::new(async_decoder_reader(
-                    stream,
-                ))))
+                let mut decoder = GzipDecoder::new(async_decoder_reader(stream));
+                decoder.multiple_members(true);
+                Ok(finish_decoder(decoder))
             }
             #[cfg(not(feature = "compression-gzip"))]
             {
@@ -1413,5 +1681,145 @@ mod tests {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(data).unwrap();
         encoder.finish().unwrap()
+    }
+
+    #[cfg(any(
+        feature = "compression-gzip",
+        feature = "compression-deflate",
+        feature = "compression-brotli",
+        feature = "compression-zstd"
+    ))]
+    async fn collect_stream(mut stream: BoxBytesStream) -> Result<Vec<u8>> {
+        use futures_util::StreamExt;
+
+        let mut output = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            output.extend_from_slice(&chunk?);
+        }
+        Ok(output)
+    }
+
+    #[cfg(feature = "compression-gzip")]
+    #[tokio::test]
+    async fn streaming_gzip_empty_body_is_empty() {
+        let input: BoxBytesStream = Box::pin(futures_util::stream::empty());
+        let decoded =
+            decompress_stream(input, Some("gzip"), true, DecompressionLimit::new()).unwrap();
+        assert_eq!(collect_stream(decoded).await.unwrap(), Vec::<u8>::new());
+    }
+
+    #[cfg(feature = "compression-brotli")]
+    #[tokio::test]
+    async fn streaming_brotli_empty_body_is_empty() {
+        let input: BoxBytesStream = Box::pin(futures_util::stream::empty());
+        let decoded =
+            decompress_stream(input, Some("br"), true, DecompressionLimit::new()).unwrap();
+        assert_eq!(collect_stream(decoded).await.unwrap(), Vec::<u8>::new());
+    }
+
+    #[cfg(feature = "compression-zstd")]
+    #[tokio::test]
+    async fn streaming_zstd_empty_body_is_empty() {
+        let input: BoxBytesStream = Box::pin(futures_util::stream::empty());
+        let decoded =
+            decompress_stream(input, Some("zstd"), true, DecompressionLimit::new()).unwrap();
+        assert_eq!(collect_stream(decoded).await.unwrap(), Vec::<u8>::new());
+    }
+
+    #[cfg(feature = "compression-gzip")]
+    #[tokio::test]
+    async fn streaming_gzip_preserves_upstream_error_kind() {
+        let input: BoxBytesStream = Box::pin(futures_util::stream::once(async {
+            Err(Error::Body("upstream failed".into()))
+        }));
+        let decoded =
+            decompress_stream(input, Some("gzip"), true, DecompressionLimit::new()).unwrap();
+        let err = decoded
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .find_map(std::result::Result::err)
+            .expect("upstream error must surface");
+        assert!(matches!(err, Error::Body(message) if message == "upstream failed"));
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[test]
+    fn buffered_deflate_limit_error_is_not_masked_by_raw_fallback() {
+        use std::io::Write;
+
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(b"hello world").unwrap();
+        let zlib = encoder.finish().unwrap();
+        let limit = DecompressionLimit {
+            max_decoded_body_size: Some(5),
+            max_decompression_ratio: None,
+        };
+        let err = decompress_buffered(&zlib, "deflate", limit).unwrap_err();
+        assert_eq!(err.kind(), "decoded_body_too_large");
+    }
+
+    #[cfg(feature = "compression-gzip")]
+    #[test]
+    fn buffered_gzip_decodes_all_members() {
+        let mut data = gzip_compress(b"hello ");
+        data.extend_from_slice(&gzip_compress(b"world"));
+        let decoded = decompress_buffered(&data, "gzip", DecompressionLimit::new()).unwrap();
+        assert_eq!(&decoded[..], b"hello world");
+    }
+
+    #[cfg(feature = "compression-gzip")]
+    #[tokio::test]
+    async fn streaming_gzip_decodes_all_members() {
+        let mut data = gzip_compress(b"hello ");
+        data.extend_from_slice(&gzip_compress(b"world"));
+        let input: BoxBytesStream = Box::pin(futures_util::stream::once(async move {
+            Ok(bytes::Bytes::from(data))
+        }));
+        let decoded =
+            decompress_stream(input, Some("gzip"), true, DecompressionLimit::new()).unwrap();
+        assert_eq!(collect_stream(decoded).await.unwrap(), b"hello world");
+    }
+
+    #[cfg(feature = "compression-gzip")]
+    #[test]
+    fn buffered_stacked_gzip_applies_size_limit_to_final_output_only() {
+        let payload: Vec<u8> = (0usize..200)
+            .map(|i| u8::try_from((i * 73 + i / 7) % 251).expect("value is below 251"))
+            .collect();
+        let inner = gzip_compress(&payload);
+        assert!(inner.len() > payload.len() + 10);
+        let outer = gzip_compress(&inner);
+        let limit = DecompressionLimit {
+            max_decoded_body_size: Some(payload.len() + 10),
+            max_decompression_ratio: None,
+        };
+        let decoded = decompress_buffered(&outer, "gzip, gzip", limit).unwrap();
+        assert_eq!(&decoded[..], &payload[..]);
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[test]
+    fn buffered_deflate_accepts_raw_stream_resembling_zlib_header() {
+        let mut crafted = vec![0x08, 0x1d, 0x00, 0xe2, 0xff];
+        crafted.extend_from_slice(&[b'a'; 29]);
+        crafted.extend_from_slice(&[0x01, 0x00, 0x00, 0xff, 0xff]);
+        let decoded = decompress_buffered(&crafted, "deflate", DecompressionLimit::new()).unwrap();
+        assert_eq!(&decoded[..], &[b'a'; 29]);
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn streaming_deflate_falls_back_for_raw_stream_resembling_zlib_header() {
+        let mut crafted = vec![0x08, 0x1d, 0x00, 0xe2, 0xff];
+        crafted.extend_from_slice(&[b'a'; 29]);
+        crafted.extend_from_slice(&[0x01, 0x00, 0x00, 0xff, 0xff]);
+        let input: BoxBytesStream = Box::pin(futures_util::stream::once(async move {
+            Ok(bytes::Bytes::from(crafted))
+        }));
+        let decoded =
+            decompress_stream(input, Some("deflate"), true, DecompressionLimit::new()).unwrap();
+        assert_eq!(collect_stream(decoded).await.unwrap(), vec![b'a'; 29]);
     }
 }

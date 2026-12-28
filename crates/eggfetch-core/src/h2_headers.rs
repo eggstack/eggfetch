@@ -17,15 +17,17 @@ pub(crate) fn strip_h2_forbidden_headers(headers: &mut Headers) {
         headers.remove(name);
     }
 
-    if let Some(te_value) = headers.get("te") {
-        let te_str = te_value.to_str().unwrap_or("");
-        let allowed = te_str
-            .split(',')
-            .map(|v| v.trim().to_lowercase())
-            .all(|v| v == "trailers");
-        if !allowed {
-            headers.remove("te");
-        }
+    let te_values = headers.get_all("te");
+    let allowed = !te_values.is_empty()
+        && te_values.iter().all(|value| {
+            value.to_str().is_ok_and(|te_str| {
+                te_str
+                    .split(',')
+                    .all(|token| token.trim().eq_ignore_ascii_case("trailers"))
+            })
+        });
+    if !allowed {
+        headers.remove("te");
     }
 }
 
@@ -85,6 +87,32 @@ mod tests {
     fn preserves_te_trailers() {
         let mut headers = Headers::new();
         headers.insert("te", "trailers").unwrap();
+        strip_h2_forbidden_headers(&mut headers);
+        assert!(headers.contains("te"));
+    }
+
+    #[test]
+    fn strips_te_when_any_appended_value_is_not_trailers() {
+        let mut headers = Headers::new();
+        headers.append("te", "trailers").unwrap();
+        headers.append("te", "gzip").unwrap();
+        strip_h2_forbidden_headers(&mut headers);
+        assert!(!headers.contains("te"));
+    }
+
+    #[test]
+    fn strips_te_when_any_token_in_list_is_not_trailers() {
+        let mut headers = Headers::new();
+        headers.append("te", "trailers, gzip").unwrap();
+        strip_h2_forbidden_headers(&mut headers);
+        assert!(!headers.contains("te"));
+    }
+
+    #[test]
+    fn preserves_te_when_all_values_and_tokens_are_trailers() {
+        let mut headers = Headers::new();
+        headers.append("te", "trailers").unwrap();
+        headers.append("te", "Trailers").unwrap();
         strip_h2_forbidden_headers(&mut headers);
         assert!(headers.contains("te"));
     }

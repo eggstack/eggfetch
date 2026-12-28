@@ -26,12 +26,21 @@ pub(crate) fn apply_decompression(
     let new_body = match old_body {
         ResponseBody::Streaming { stream, lease } => {
             if let Some(ce) = content_encoding.filter(|value| !value.trim().is_empty()) {
-                // Keep the lease attached so its timeout policy covers the decoded stream.
-                decoder_applied = crate::compression::parse_content_encodings(ce).is_some();
-                if let Some(lease) = lease {
-                    ResponseBody::encoded_streaming_with_lease(stream, lease, ce.to_owned(), limit)
+                if crate::compression::parse_content_encodings(ce).is_some() {
+                    // Keep the lease attached so its timeout policy covers the decoded stream.
+                    decoder_applied = true;
+                    if let Some(lease) = lease {
+                        ResponseBody::encoded_streaming_with_lease(
+                            stream,
+                            lease,
+                            ce.to_owned(),
+                            limit,
+                        )
+                    } else {
+                        ResponseBody::encoded_streaming(stream, ce.to_owned(), limit)
+                    }
                 } else {
-                    ResponseBody::encoded_streaming(stream, ce.to_owned(), limit)
+                    ResponseBody::Streaming { stream, lease }
                 }
             } else {
                 ResponseBody::Streaming { stream, lease }
@@ -158,5 +167,89 @@ mod tests {
             apply_decompression(response, Some("gzip"), DecompressionLimit::default()).unwrap();
         assert!(response.body().is_empty());
         assert!(response.headers().get("content-encoding").is_none());
+    }
+
+    #[tokio::test]
+    async fn empty_encoded_streaming_response_decodes_to_empty() {
+        for status in [StatusCode::OK, StatusCode::NO_CONTENT] {
+            let mut headers = HeaderMap::new();
+            headers.insert("content-encoding", HeaderValue::from_static("gzip"));
+            let response = Response::new(
+                status,
+                Version::HTTP_11,
+                headers,
+                Url::parse("http://example.com").unwrap(),
+                ResponseBody::streaming(Box::pin(futures_util::stream::empty::<Result<Bytes>>())),
+            );
+
+            let mut response =
+                apply_decompression(response, Some("gzip"), DecompressionLimit::default()).unwrap();
+
+            assert!(response.headers().get("content-encoding").is_none());
+            assert!(response.body_mut().bytes().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn identity_streaming_response_keeps_decoded_size_limit() {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-encoding", HeaderValue::from_static("identity"));
+        let response = Response::new(
+            StatusCode::OK,
+            Version::HTTP_11,
+            headers,
+            Url::parse("http://example.com").unwrap(),
+            ResponseBody::streaming(Box::pin(futures_util::stream::iter(vec![
+                Ok(Bytes::from_static(b"ab")),
+                Ok(Bytes::from_static(b"cd")),
+            ]))),
+        );
+
+        let mut response =
+            apply_decompression(response, Some("identity"), DecompressionLimit::default()).unwrap();
+
+        assert!(matches!(response.body(), ResponseBody::Streaming { .. }));
+        let mut body = std::mem::replace(response.body_mut(), ResponseBody::Consumed)
+            .limit_decoded_size(3)
+            .unwrap();
+        assert_eq!(
+            body.bytes().await.unwrap_err().kind(),
+            "decoded_body_too_large"
+        );
+    }
+
+    #[cfg(feature = "compression-brotli")]
+    #[tokio::test]
+    async fn repeated_wire_content_encodings_record_and_decode() {
+        use std::io::Write;
+
+        let plain = b"stacked gzip and brotli";
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(plain).unwrap();
+        let gzipped = gzip.finish().unwrap();
+        let params = brotli::enc::BrotliEncoderParams::default();
+        let mut encoded = Vec::new();
+        brotli::BrotliCompress(&mut &gzipped[..], &mut encoded, &params).unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        headers.append("content-encoding", HeaderValue::from_static("br"));
+        let response = Response::new(
+            StatusCode::OK,
+            Version::HTTP_11,
+            headers,
+            Url::parse("http://example.com").unwrap(),
+            ResponseBody::buffered(Bytes::from(encoded)),
+        );
+        let encoding = response.wire_content_encoding().map(str::to_owned);
+        assert_eq!(encoding.as_deref(), Some("gzip, br"));
+
+        let mut response =
+            apply_decompression(response, encoding.as_deref(), DecompressionLimit::default())
+                .unwrap();
+        assert_eq!(
+            response.body_mut().bytes().await.unwrap(),
+            Bytes::from_static(plain)
+        );
     }
 }

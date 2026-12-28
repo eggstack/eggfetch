@@ -140,21 +140,26 @@ impl Response {
         url: Url,
         body: ResponseBody,
     ) -> Self {
-        // Keep this lazy so only dropped values emit a trace event.
-        #[allow(
-            clippy::unnecessary_lazy_evaluations,
-            reason = "the trace event must fire only when the value is dropped, so the lazy closure is not equivalent to eager evaluation"
-        )]
-        let wire_content_encoding = headers
-            .get("content-encoding")
-            .and_then(|value| {
-                value.to_str().ok().or_else(|| {
-                    #[cfg(feature = "tracing")]
-                    tracing::debug!("eggfetch: dropped non-UTF8 content-encoding");
-                    None
-                })
-            })
-            .map(ToOwned::to_owned);
+        let mut joined_encoding: Option<String> = None;
+        for value in headers.get_all("content-encoding") {
+            let Ok(text) = value.to_str() else {
+                #[cfg(feature = "tracing")]
+                tracing::debug!("eggfetch: dropped non-UTF8 content-encoding");
+                continue;
+            };
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match &mut joined_encoding {
+                Some(existing) => {
+                    existing.push_str(", ");
+                    existing.push_str(trimmed);
+                }
+                None => joined_encoding = Some(trimmed.to_owned()),
+            }
+        }
+        let wire_content_encoding = joined_encoding;
         // Keep this lazy so valid values do not emit drop traces.
         #[allow(
             clippy::unnecessary_lazy_evaluations,
@@ -523,6 +528,42 @@ mod tests {
             Some(&HeaderValue::from_static("42"))
         );
         assert_eq!(response.content_length(), Some(42));
+    }
+
+    #[test]
+    fn response_joins_repeated_wire_content_encoding_values() {
+        let mut headers = HeaderMap::new();
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        headers.append("content-encoding", HeaderValue::from_static(" br "));
+        headers.append("content-encoding", HeaderValue::from_static(""));
+        let response = Response::new(
+            StatusCode::OK,
+            Version::HTTP_11,
+            headers,
+            Url::parse("http://example.com").unwrap(),
+            ResponseBody::buffered(Bytes::new()),
+        );
+
+        assert_eq!(response.wire_content_encoding(), Some("gzip, br"));
+    }
+
+    #[test]
+    fn response_drops_non_utf8_wire_content_encoding_values() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "content-encoding",
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        headers.append("content-encoding", HeaderValue::from_static("gzip"));
+        let response = Response::new(
+            StatusCode::OK,
+            Version::HTTP_11,
+            headers,
+            Url::parse("http://example.com").unwrap(),
+            ResponseBody::buffered(Bytes::new()),
+        );
+
+        assert_eq!(response.wire_content_encoding(), Some("gzip"));
     }
 
     #[test]

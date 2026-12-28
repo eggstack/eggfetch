@@ -216,11 +216,11 @@ pub(crate) async fn send_with_retry(client: &Client, request: Request) -> Result
     }
 }
 
-/// Computes retry delay, preferring a valid `Retry-After` value.
+/// Computes retry delay for the attempt that just failed, preferring a valid `Retry-After` value.
 fn compute_retry_delay(
     policy: &RetryPolicy,
     cause: &RetryCause,
-    attempt: usize,
+    failed_attempt: usize,
     retry_after: Option<&str>,
 ) -> Option<Duration> {
     if let Some(value) = retry_after {
@@ -228,7 +228,7 @@ fn compute_retry_delay(
             return Some(delay);
         }
     }
-    let base = policy.backoff_delay(attempt)?;
+    let base = policy.backoff_delay(failed_attempt.checked_add(1)?)?;
     // Increase 429 backoff without allowing float conversion to panic.
     if matches!(cause, RetryCause::Status(429)) {
         let max = policy.backoff().max_delay();
@@ -516,5 +516,29 @@ mod tests {
             .build();
         let d = compute_retry_delay(&policy, &RetryCause::Status(429), 5, None).unwrap();
         assert!(d <= Duration::MAX);
+    }
+
+    #[test]
+    fn compute_retry_delay_maps_failed_attempt_to_next_backoff_slot() {
+        use crate::retry::RetryPolicy;
+        let policy = RetryPolicy::builder()
+            .max_attempts(4)
+            .initial_delay(Duration::from_millis(100))
+            .backoff_factor(0.0)
+            .max_delay(Duration::from_secs(30))
+            .respect_retry_after(true)
+            .build();
+        let cause = RetryCause::Status(503);
+        let first = compute_retry_delay(&policy, &cause, 1, None).unwrap();
+        assert!(
+            first >= Duration::from_millis(1) && first <= Duration::from_millis(100),
+            "first retry must use initial_delay with jitter, got {first:?}"
+        );
+        let second = compute_retry_delay(&policy, &cause, 2, None).unwrap();
+        assert_eq!(second, Duration::ZERO);
+        assert_eq!(
+            compute_retry_delay(&policy, &cause, 1, Some("5")),
+            Some(Duration::from_secs(5))
+        );
     }
 }
