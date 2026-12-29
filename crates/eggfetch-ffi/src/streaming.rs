@@ -14,6 +14,17 @@ use tokio::sync::{mpsc, watch};
 use crate::handle::{ClientHandle, ErrorHandle, RequestHandle};
 use crate::runtime::blocking_send;
 
+/// Receiver slot state for a streaming response.
+///
+/// `next` moves the receiver to `InProgress` while it waits; terminal
+/// outcomes move the slot to `Finished` so later `next` calls return null
+/// without overwriting the recorded terminal error.
+enum RxState {
+    Ready(mpsc::Receiver<Result<Bytes, eggfetch_core::Error>>),
+    InProgress,
+    Finished,
+}
+
 /// State shared between a streaming handle and any in-flight `next` call.
 ///
 /// `Arc`-shared so [`eggfetch_response_stream_free`] only releases the
@@ -22,10 +33,9 @@ use crate::runtime::blocking_send;
 struct StreamState {
     /// Body chunk source, behind a mutex so `next` and `cancel` never form
     /// aliasing `&mut` borrows when called concurrently from different
-    /// threads. `next` temporarily takes the receiver out of the slot so
-    /// a concurrent `next` finds it empty and returns null instead of
-    /// interleaving chunk reads.
-    rx: Mutex<Option<mpsc::Receiver<Result<Bytes, eggfetch_core::Error>>>>,
+    /// threads. `next` moves the receiver to `InProgress` while waiting so
+    /// a concurrent `next` returns null instead of interleaving chunk reads.
+    rx: Mutex<RxState>,
     /// Description of the error that ended the stream early, if any.
     /// Set when the producer observes a mid-stream failure; query via
     /// [`eggfetch_response_stream_error`]. Behind a mutex for the same
@@ -41,7 +51,7 @@ impl StreamState {
     fn new(rx: mpsc::Receiver<Result<Bytes, eggfetch_core::Error>>) -> Self {
         let (cancel_tx, _) = watch::channel(false);
         Self {
-            rx: Mutex::new(Some(rx)),
+            rx: Mutex::new(RxState::Ready(rx)),
             last_error: Mutex::new(None),
             cancel_tx,
         }
@@ -49,6 +59,12 @@ impl StreamState {
 
     fn subscribe(&self) -> watch::Receiver<bool> {
         self.cancel_tx.subscribe()
+    }
+
+    fn finish(&self) {
+        if let Ok(mut guard) = self.rx.lock() {
+            *guard = RxState::Finished;
+        }
     }
 }
 
@@ -333,8 +349,8 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
         // reference cannot invalidate memory this call still touches.
         let state = Arc::clone(&handle.state);
 
-        // Take the receiver out of the slot so a concurrent `next` sees
-        // an empty slot and returns null instead of interleaving reads.
+        // Move the receiver out of the slot so a concurrent `next` sees
+        // `InProgress` and returns null instead of interleaving reads.
         let mut rx = {
             let Ok(mut guard) = state.rx.lock() else {
                 if let Ok(mut last) = state.last_error.lock() {
@@ -342,16 +358,22 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                 }
                 return ptr::null_mut();
             };
-            let Some(rx) = guard.take() else {
-                // Another `next` is parked; record contention so hosts can
-                // distinguish it from clean EOF.
-                drop(guard);
-                if let Ok(mut last) = state.last_error.lock() {
-                    *last = Some("concurrent stream read in progress".to_owned());
+            match std::mem::replace(&mut *guard, RxState::InProgress) {
+                RxState::Ready(rx) => rx,
+                RxState::InProgress => {
+                    // Another `next` is parked; record contention so hosts
+                    // can distinguish it from clean EOF.
+                    drop(guard);
+                    if let Ok(mut last) = state.last_error.lock() {
+                        *last = Some("concurrent stream read in progress".to_owned());
+                    }
+                    return ptr::null_mut();
                 }
-                return ptr::null_mut();
-            };
-            rx
+                RxState::Finished => {
+                    *guard = RxState::Finished;
+                    return ptr::null_mut();
+                }
+            }
         };
 
         // Observe any cancellation that already happened before we start
@@ -377,6 +399,7 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                         if let Ok(mut last) = state.last_error.lock() {
                             *last = Some(error.to_string());
                         }
+                        state.finish();
                         return ptr::null_mut();
                     }
                 },
@@ -394,6 +417,7 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                 if let Ok(mut last) = state.last_error.lock() {
                     *last = Some("stream cancelled".to_owned());
                 }
+                state.finish();
                 return ptr::null_mut();
             }
             Some(RecvOutcome { chunk, rx }) => (chunk, rx),
@@ -410,7 +434,7 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                         // retry can continue the stream.
                         if let Some(rx) = rx {
                             if let Ok(mut guard) = state.rx.lock() {
-                                *guard = Some(rx);
+                                *guard = RxState::Ready(rx);
                             }
                         }
                         if let Ok(mut last) = state.last_error.lock() {
@@ -425,7 +449,7 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                         // bytes are dropped with `data`).
                         if let Some(rx) = rx {
                             if let Ok(mut guard) = state.rx.lock() {
-                                *guard = Some(rx);
+                                *guard = RxState::Ready(rx);
                             }
                         }
                         if let Ok(mut last) = state.last_error.lock() {
@@ -448,7 +472,7 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                 // next call.
                 if let Some(rx) = rx {
                     match state.rx.lock() {
-                        Ok(mut guard) => *guard = Some(rx),
+                        Ok(mut guard) => *guard = RxState::Ready(rx),
                         Err(_) => {
                             // Poisoned lock: record why so the final null is not
                             // mistaken for clean EOF.
@@ -467,9 +491,13 @@ pub unsafe extern "C" fn eggfetch_response_stream_next(
                 if let Ok(mut last) = state.last_error.lock() {
                     *last = Some(e.to_string());
                 }
+                state.finish();
                 ptr::null_mut()
             }
-            None => ptr::null_mut(),
+            None => {
+                state.finish();
+                ptr::null_mut()
+            }
         }
     })
 }

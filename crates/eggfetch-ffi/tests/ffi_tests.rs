@@ -494,6 +494,31 @@ fn client_builder_decompression() {
 }
 
 #[test]
+fn client_builder_invalid_decompression_ratio_keeps_builder_usable() {
+    unsafe {
+        let builder = eggfetch_ffi::eggfetch_client_builder_new();
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                eggfetch_ffi::eggfetch_client_builder_max_decompression_ratio(builder, bad),
+                -1,
+                "ratio {bad} must be rejected"
+            );
+        }
+        assert_eq!(
+            eggfetch_ffi::eggfetch_client_builder_max_decompression_ratio(builder, 20.0),
+            0
+        );
+        let client = eggfetch_ffi::eggfetch_client_builder_build(builder);
+        assert!(
+            !client.is_null(),
+            "builder must remain usable after invalid ratios"
+        );
+        eggfetch_ffi::eggfetch_client_builder_free(builder);
+        eggfetch_ffi::eggfetch_client_free(client);
+    }
+}
+
+#[test]
 fn client_builder_pool() {
     unsafe {
         let builder = eggfetch_ffi::eggfetch_client_builder_new();
@@ -869,6 +894,12 @@ fn streaming_cancel() {
         // Subsequent reads should return null
         let chunk = eggfetch_ffi::eggfetch_response_stream_next(resp);
         assert!(chunk.is_null());
+        // Repeated terminal reads must not overwrite the cancellation error.
+        assert!(eggfetch_ffi::eggfetch_response_stream_next(resp).is_null());
+        let msg = eggfetch_ffi::eggfetch_response_stream_error(resp);
+        assert!(!msg.is_null(), "cancellation must stay recorded");
+        let text = CString::from_raw(msg).into_string().unwrap();
+        assert!(text.contains("cancelled"), "unexpected error: {text}");
 
         eggfetch_ffi::eggfetch_response_stream_free(resp);
         eggfetch_ffi::eggfetch_client_free(client);
@@ -1036,6 +1067,10 @@ fn streaming_error_distinguishable_from_clean_eof() {
         }
         assert!(got_chunk, "should receive the partial chunk before the cut");
 
+        // A repeated read after the terminal error returns null without
+        // replacing the recorded failure with contention.
+        assert!(eggfetch_ffi::eggfetch_response_stream_next(resp).is_null());
+
         let error_msg = eggfetch_ffi::eggfetch_response_stream_error(resp);
         assert!(
             !error_msg.is_null(),
@@ -1046,6 +1081,7 @@ fn streaming_error_distinguishable_from_clean_eof() {
             .into_owned();
         eggfetch_ffi::eggfetch_string_free(error_msg);
         assert_ne!(msg_str, "");
+        assert_ne!(msg_str, "concurrent stream read in progress");
 
         eggfetch_ffi::eggfetch_response_stream_free(resp);
         eggfetch_ffi::eggfetch_client_free(client);
@@ -1069,6 +1105,7 @@ fn streaming_error_null_after_clean_eof() {
 
         while !eggfetch_ffi::eggfetch_response_stream_next(resp).is_null() {}
 
+        assert!(eggfetch_ffi::eggfetch_response_stream_next(resp).is_null());
         assert!(eggfetch_ffi::eggfetch_response_stream_error(resp).is_null());
 
         eggfetch_ffi::eggfetch_response_stream_free(resp);

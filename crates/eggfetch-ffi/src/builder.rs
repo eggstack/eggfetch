@@ -360,6 +360,9 @@ pub unsafe extern "C" fn eggfetch_client_builder_max_decompression_ratio(
         let Some(handle) = handle.as_mut() else {
             return -1;
         };
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return -1;
+        }
         update_builder(handle, |builder| builder.max_decompression_ratio(ratio))
     })
 }
