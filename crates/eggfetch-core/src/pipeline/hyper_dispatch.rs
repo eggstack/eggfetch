@@ -84,7 +84,7 @@ pub(super) async fn send_uds_route(
     }
     #[cfg(not(unix))]
     {
-        let _ = prepared;
+        let _ = (inner, prepared);
         Err(Error::Unsupported(
             "Unix domain sockets are not supported on this platform".into(),
         ))

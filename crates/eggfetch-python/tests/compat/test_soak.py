@@ -4,7 +4,6 @@ Measures sustained throughput and error rates over a bounded duration.
 Uses MockTransport (zero-network, deterministic) for fast CI.
 One loopback test exercises the real TCP path for native proof.
 """
-import json
 import sys
 import time
 
@@ -148,7 +147,10 @@ class TestQualificationChurn:
     def test_sustained_churn_body_content_validation(self):
         """Sustained churn with body content validation."""
         transport = MockTransport(_mock_handler)
-        expected_body = json.dumps({"status": "ok"}).encode()
+        # The pinned HTTPX reference serializes JSON compactly.
+        import httpx
+
+        expected_body = httpx.Response(200, json={"status": "ok"}).content
 
         with Client(transport=transport, timeout=Timeout(5)) as c:
             for i in range(50):

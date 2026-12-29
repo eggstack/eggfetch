@@ -16,6 +16,12 @@ import threading
 import http.server
 import pytest
 
+import eggfetch
+from eggfetch.compat import httpx as compat_httpx
+from eggfetch.compat import httpx2 as compat_httpx2
+import httpx
+import httpx2
+
 from eggfetch.compat.httpx import Client, AsyncClient, Response
 
 
@@ -32,8 +38,19 @@ class _EchoHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path == "/header":
-            body = self.headers.get("X-Obs", "").encode("latin-1")
+            received = self.headers.get("X-Obs", "")
+            body = received.encode("latin-1")
             self.send_response(200)
+            self.send_header("X-Obs", received)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/duplicate-headers":
+            received = self.headers.get_all("X-Obs") or []
+            body = b"|".join(value.encode("latin-1") for value in received)
+            self.send_response(200)
+            for value in received:
+                self.send_header("X-Obs", value)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -82,6 +99,9 @@ class _EchoHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(body)))
+        if self.path == "/file-length":
+            self.send_header("X-Received-Content-Length", self.headers.get("Content-Length", ""))
+            self.send_header("X-Received-Transfer-Encoding", self.headers.get("Transfer-Encoding", ""))
         self.end_headers()
         self.wfile.write(body)
         self.wfile.flush()
@@ -109,39 +129,151 @@ def server():
 
 
 class TestFileBodyOwnership:
-    def test_file_like_object_read_incrementally(self, server):
-        """File-like objects are read incrementally, not buffered entirely."""
-        data = b"test data for file-like body"
-        buf = io.BytesIO(data)
-
-        with Client() as client:
-            resp = client.post(f"{server}/hello", content=buf)
-            assert resp.status_code == 200
-
-    def test_file_like_object_closed_after_send(self, server):
-        """File-like objects are not closed by eggfetch (user-owned)."""
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    def test_file_like_object_read_incrementally(self, server, implementation):
+        """The known-length file is sent incrementally with exact bytes."""
+        data = b"file-like data" * 16384
+        reads = []
 
         class TrackingBytesIO(io.BytesIO):
-            closed_flag = False
+            def read(self, size=-1):
+                reads.append(size)
+                return super().read(size)
 
-            def close(self):
-                self.closed_flag = True
-                super().close()
+        buf = TrackingBytesIO(data)
+        with implementation.Client(trust_env=False) as client:
+            req = client.build_request("POST", f"{server}/file-length", content=buf)
+            assert req.headers["content-length"] == str(len(data))
+            assert reads == []
+            resp = client.send(req)
+            assert resp.status_code == 200
+            assert resp.content == data
+            assert resp.headers["X-Received-Content-Length"] == str(len(data))
+            assert resp.headers["X-Received-Transfer-Encoding"] == ""
+        assert len(reads) > 1
+        assert all(0 < size <= 65536 for size in reads)
+        assert not buf.closed
 
-        buf = TrackingBytesIO(b"data")
-        with Client() as client:
-            client.post(f"{server}/hello", content=buf)
-        # eggfetch should NOT close user-owned files
-        # (HTTPX doesn't close them either)
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    def test_file_like_object_closed_after_send(self, server, implementation):
+        """File-like objects remain user-owned after sending."""
+        buf = io.BytesIO(b"data")
+        with implementation.Client(trust_env=False) as client:
+            resp = client.post(f"{server}/hello", content=buf)
+            assert resp.content == b"data"
+        assert not buf.closed
 
+    @pytest.mark.parametrize("implementation", [compat_httpx, compat_httpx2])
+    def test_unseekable_pipe_uses_chunked_framing(self, server, implementation):
+        reader, writer = os.pipe()
+        try:
+            os.write(writer, b"pipe-body")
+        finally:
+            os.close(writer)
+        with os.fdopen(reader, "rb") as source:
+            with implementation.Client(trust_env=False) as client:
+                req = client.build_request("POST", f"{server}/file-length", content=source)
+                assert "content-length" not in req.headers
+                resp = client.send(req)
+                assert resp.content == b"pipe-body"
+                assert resp.headers["X-Received-Content-Length"] == ""
+                assert resp.headers["X-Received-Transfer-Encoding"].lower() == "chunked"
+            assert not source.closed
+
+    @pytest.mark.parametrize("implementation", [compat_httpx, compat_httpx2])
+    @pytest.mark.parametrize("replacement", [b"", b"longer-than-declared"])
+    def test_mutated_file_does_not_silently_send_mismatched_length(self, server, implementation, replacement):
+        buf = io.BytesIO(b"data")
+        with implementation.Client(trust_env=False, timeout=3) as client:
+            req = client.build_request("POST", f"{server}/hello", content=buf)
+            buf.seek(0)
+            buf.truncate()
+            buf.write(replacement)
+            buf.seek(0)
+            with pytest.raises(implementation.RequestError):
+                client.send(req)
+        assert not buf.closed
+
+    @pytest.mark.parametrize("implementation", [compat_httpx, compat_httpx2])
+    def test_caller_length_cannot_override_measured_or_unknown_body(self, server, implementation):
+        with implementation.Client(trust_env=False) as client:
+            with pytest.raises(implementation.RequestError, match="Content-Length mismatch"):
+                client.post(f"{server}/hello", content=io.BytesIO(b"data"),
+                            headers={"Content-Length": "5"})
+            with pytest.raises(implementation.RequestError, match="unknown-length stream"):
+                client.post(f"{server}/hello", content=iter([b"data"]),
+                            headers={"Content-Length": "4"})
 
 
 class TestRequestProducerFailures:
-    def test_obs_text_header_is_preserved(self, server):
-        with Client(headers={"X-Obs": "\u0080"}) as client:
-            response = client.get(f"{server}/header", headers={"X-Obs": "\u0081"})
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    def test_obs_text_header_is_preserved(self, server, implementation):
+        # Both pinned HTTPX profiles reject implicit non-ASCII str headers.
+        # The public byte-pair path must preserve literal octets on the wire.
+        with pytest.raises(UnicodeEncodeError):
+            implementation.Headers({"X-Obs": "\u0080"})
+        with implementation.Client(headers={b"X-Obs": b"\x80"}, trust_env=False) as client:
+            default = client.get(f"{server}/header")
+            assert default.content == b"\x80"
+            assert (b"x-obs", b"\x80") in [(k.lower(), v) for k, v in default.headers.raw]
+            response = client.get(f"{server}/header", headers={b"X-Obs": b"\x81"})
+            assert response.content == b"\x81"
+            assert (b"x-obs", b"\x81") in [(k.lower(), v) for k, v in response.headers.raw]
+            with client.stream("GET", f"{server}/header", headers={b"X-Obs": b"\xff"}) as stream:
+                assert stream.read() == b"\xff"
+                assert (b"x-obs", b"\xff") in [(k.lower(), v) for k, v in stream.headers.raw]
 
-        assert response.content == b"\xc2\x81"
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    async def test_async_obs_text_header_is_preserved(self, server, implementation):
+        async with implementation.AsyncClient(headers={b"X-Obs": b"\x80"}, trust_env=False) as client:
+            default = await client.get(f"{server}/header")
+            assert default.content == b"\x80"
+            response = await client.get(f"{server}/header", headers={b"X-Obs": b"\x81"})
+            assert response.content == b"\x81"
+            assert (b"x-obs", b"\x81") in [(k.lower(), v) for k, v in response.headers.raw]
+            async with client.stream("GET", f"{server}/header", headers={b"X-Obs": b"\xff"}) as stream:
+                assert await stream.aread() == b"\xff"
+                assert (b"x-obs", b"\xff") in [(k.lower(), v) for k, v in stream.headers.raw]
+
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    def test_duplicate_obs_text_headers_preserved(self, server, implementation):
+        headers = [(b"X-Obs", b"\x80"), (b"x-obs", b"\xff")]
+        with implementation.Client(trust_env=False) as client:
+            response = client.get(f"{server}/duplicate-headers", headers=headers)
+            assert response.content == b"\x80|\xff"
+            assert [value for name, value in response.headers.raw if name.lower() == b"x-obs"] == [
+                b"\x80", b"\xff",
+            ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    async def test_async_duplicate_obs_text_headers_preserved(self, server, implementation):
+        headers = [(b"X-Obs", b"\x80"), (b"x-obs", b"\xff")]
+        async with implementation.AsyncClient(trust_env=False) as client:
+            response = await client.get(f"{server}/duplicate-headers", headers=headers)
+            assert response.content == b"\x80|\xff"
+            assert [value for name, value in response.headers.raw if name.lower() == b"x-obs"] == [
+                b"\x80", b"\xff",
+            ]
+
+    def test_native_duplicate_obs_text_headers_preserved(self, server):
+        with eggfetch.Client(trust_env=False) as client:
+            response = client.get(
+                f"{server}/duplicate-headers",
+                headers=[(b"X-Obs", b"\x80"), (b"x-obs", b"\xff")],
+            )
+            assert response.content == b"\x80|\xff"
+
+    def test_native_text_header_retains_utf8_behavior(self, server):
+        with eggfetch.Client(headers={"X-Obs": "\u0080"}, trust_env=False) as client:
+            assert client.get(f"{server}/header").content == b"\xc2\x80"
+            assert client.get(f"{server}/header", headers={"X-Obs": "\u0081"}).content == b"\xc2\x81"
+
+    @pytest.mark.parametrize("value", [b"\x00", b"\r\n", b"\x1f", b"\x7f"])
+    def test_native_raw_header_rejects_controls(self, value):
+        with pytest.raises(eggfetch.RequestError):
+            eggfetch.Client(headers=[(b"X-Obs", value)])
 
     def test_sync_iterator_yields_non_bytes(self, server):
         """Iterator yielding non-bytes/str types should fail or coerce."""

@@ -579,13 +579,13 @@ notes = "Metadata-only residual. h2 0.4.15 exposes StreamId on `ResponseFuture::
 
 [[case]]
 id = "H2-009"
-description = "H2-only through an HTTP CONNECT proxy — origin framing remains HTTP/1.1"
+description = "H2-only through HTTP CONNECT — verified H2 origin, unsupported manual routes fail closed"
 sync = true
-async = false
-tests = ["test_h2_differential.py::TestH2ProxyConnectResidual"]
+async = true
+tests = ["test_h2_differential.py::TestH2ProxyConnect"]
 result = "bounded-difference"
 phase = 4
-notes = "The proxy CONNECT handshake is HTTP/1.1. Compatible single-target requests use the Hyper-managed origin connection; multi-address or otherwise unsupported combinations retain the legacy HTTP/1.1 fallback so proxy rejection and pinning semantics remain typed. Direct TLS, cleartext prior knowledge, and specialized direct/UDS H2 paths are separately covered by H2-001 through H2-007."
+notes = "The proxy CONNECT handshake is HTTP/1.1. Compatible single-target requests use the Hyper-managed origin connection and negotiate H2 with verified origin TLS. The sync and async fixtures prove CONNECT, H2 response, and origin trust; the sync fixture also proves reuse. Unsupported manual CONNECT routes refuse H2-only instead of silently downgrading, so the remaining manual-route limit is a bounded difference."
 
 [[case]]
 id = "H2-010"

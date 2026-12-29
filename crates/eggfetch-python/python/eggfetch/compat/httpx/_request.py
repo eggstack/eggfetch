@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json as _json
 import os
+import stat
 import typing
 from collections.abc import AsyncIterable, Iterable, Mapping
 from urllib.parse import urlencode
@@ -25,7 +26,11 @@ if typing.TYPE_CHECKING:
 def _peek_filelike_length(stream) -> int | None:
     try:
         fd = stream.fileno()
-        length = os.fstat(fd).st_size
+        metadata = os.fstat(fd)
+        # Pipes/devices report a stat size without a reliable body length.
+        if not stat.S_ISREG(metadata.st_mode):
+            return None
+        length = metadata.st_size
     except (AttributeError, OSError):
         try:
             offset = stream.tell()
@@ -162,6 +167,7 @@ class Request:
                 else:
                     default_headers["Content-Length"] = str(length)
                 self._stream = IteratorByteStream(content)
+                self._stream._eggfetch_known_length = length
             elif isinstance(content, AsyncIterable):
                 default_headers["Transfer-Encoding"] = "chunked"
                 self._stream = AsyncIteratorByteStream(content)

@@ -72,3 +72,34 @@ def test_request_params_property_preserves_queryparams():
     assert request.params is params
     assert request.url.params.get("q") == "egg"
     assert request.url.params.get("lang") == "python"
+
+
+@pytest.mark.parametrize("profiles", ["httpx", "httpx2"])
+@pytest.mark.parametrize("async_client", [False, True])
+@pytest.mark.parametrize("defaults", [None, {}, {"x": "default"}])
+@pytest.mark.parametrize("params", [None, {}, [], {"a": "1"}])
+def test_client_build_request_query_presence_matches_reference(
+    profiles, async_client, defaults, params
+):
+    import asyncio
+    import importlib
+
+    reference = importlib.import_module(profiles)
+    candidate = importlib.import_module("eggfetch.compat." + profiles)
+    url = "https://example.test/path?old=1#frag"
+    name = "AsyncClient" if async_client else "Client"
+
+    if async_client:
+        async def compare():
+            async with getattr(reference, name)(params=defaults, trust_env=False) as ref:
+                async with getattr(candidate, name)(params=defaults, trust_env=False) as cand:
+                    assert str(cand.build_request("GET", url, params=params).url) == str(
+                        ref.build_request("GET", url, params=params).url
+                    )
+        asyncio.run(compare())
+    else:
+        with getattr(reference, name)(params=defaults, trust_env=False) as ref:
+            with getattr(candidate, name)(params=defaults, trust_env=False) as cand:
+                assert str(cand.build_request("GET", url, params=params).url) == str(
+                    ref.build_request("GET", url, params=params).url
+                )

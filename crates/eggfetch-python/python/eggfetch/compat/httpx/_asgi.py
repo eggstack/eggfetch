@@ -159,7 +159,9 @@ class ASGITransport(AsyncBaseTransport):
 
         headers = [(name.lower(), value) for name, value in request.headers.raw]
 
-        raw_path = url.raw_path.split(b"?")[0]
+        # URL.path is decoded for the ASGI path field. The already encoded
+        # request-target supplies raw_path, without its separate query.
+        raw_path = url.raw_path.split(b"?", 1)[0]
 
         scope: dict[str, Any] = {
             "type": "http",

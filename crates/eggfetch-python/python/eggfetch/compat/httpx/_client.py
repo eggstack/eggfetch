@@ -260,7 +260,9 @@ def _merge_default_headers(user_headers) -> Headers:
             defaults.update(user_headers)
         elif isinstance(user_headers, (list, tuple)):
             defaults.update(user_headers)
-    return defaults
+    # Merging ASCII defaults may have cached ASCII before adding obs-text.
+    # Construct the final header snapshot afresh to detect its encoding.
+    return Headers(defaults)
 
 
 def _convert_timeout(timeout):
@@ -313,7 +315,7 @@ def _convert_limits(limits):
 
 def _convert_headers(headers):
     if isinstance(headers, Headers):
-        return headers.multi_items()
+        return headers.raw
     if isinstance(headers, dict):
         return list(headers.items())
     return None
@@ -413,15 +415,9 @@ def _wrap_response(native_resp, compat_request=None, default_encoding="utf-8"):
     from datetime import timedelta
 
     status_code = native_resp.status_code
-    if isinstance(native_resp, Response):
-        header_list = native_resp.headers.raw
-    else:
-        native_headers = native_resp.headers
-        header_list = []
-        if hasattr(native_headers, "multi_items"):
-            header_list = native_headers.multi_items()
-        elif hasattr(native_headers, "items"):
-            header_list = native_headers.items()
+    native_headers = native_resp.headers
+
+    header_list = _response_header_pairs(native_headers)
     _overlay_wire_headers(header_list, native_resp)
 
     try:
@@ -466,9 +462,22 @@ def _wrap_response(native_resp, compat_request=None, default_encoding="utf-8"):
     return resp
 
 
+def _response_header_pairs(headers):
+    if isinstance(headers, Headers):
+        return headers.raw
+    if hasattr(headers, "_wire_items"):
+        return headers._wire_items()
+    if hasattr(headers, "multi_items"):
+        return headers.multi_items()
+    if hasattr(headers, "items"):
+        return headers.items()
+    return []
+
+
 def _overlay_wire_headers(header_list, native_resp):
     """Restore only wire metadata hidden by core automatic decompression."""
-    present = {str(name).lower() for name, _value in header_list}
+    present = {name.decode("ascii").lower() if isinstance(name, bytes) else str(name).lower()
+               for name, _value in header_list}
     for attribute, name in (
         ("_wire_content_encoding", "content-encoding"),
         ("_wire_content_length", "content-length"),
@@ -490,11 +499,7 @@ def _wrap_streaming_response(native_resp, compat_request=None, default_encoding=
         status_code = native_resp.status_code
         native_headers = native_resp.headers
 
-        header_list = []
-        if hasattr(native_headers, "multi_items"):
-            header_list = native_headers.multi_items()
-        elif hasattr(native_headers, "items"):
-            header_list = native_headers.items()
+        header_list = _response_header_pairs(native_headers)
         _overlay_wire_headers(header_list, native_resp)
 
         history = []
@@ -1321,9 +1326,6 @@ class Client:
             effective_timeout = self._timeout if timeout is _USE_CLIENT_DEFAULT else timeout
             merged_extensions["timeout"] = _timeout_mapping(effective_timeout)
 
-        if merged_params:
-            merged_url = merged_url.copy_with(params=merged_params)
-
         return Request(
             method,
             merged_url,
@@ -1794,6 +1796,8 @@ class Client:
 
     def _merge_params(self, request_params):
         if request_params is None:
+            # No client defaults and no per-request params means preserve
+            # the URL's existing query, not an explicit empty replacement.
             return self._params if self._params else None
         if isinstance(request_params, QueryParams):
             req = request_params
@@ -1807,10 +1811,10 @@ class Client:
         return QueryParams(merged_items)
 
     def _merge_headers(self, request_headers):
-        merged = self._headers.copy()
+        merged = Headers(self._headers)
         if request_headers is not None:
             merged.update(request_headers)
-        return merged
+        return Headers(merged)
 
     def _merge_cookies(self, request_cookies):
         if request_cookies is None:
@@ -2049,9 +2053,6 @@ class AsyncClient:
         if "timeout" not in merged_extensions:
             effective_timeout = self._timeout if timeout is _USE_CLIENT_DEFAULT else timeout
             merged_extensions["timeout"] = _timeout_mapping(effective_timeout)
-
-        if merged_params:
-            merged_url = merged_url.copy_with(params=merged_params)
 
         return Request(
             method,
@@ -2566,6 +2567,8 @@ class AsyncClient:
 
     def _merge_params(self, request_params):
         if request_params is None:
+            # No client defaults and no per-request params means preserve
+            # the URL's existing query, not an explicit empty replacement.
             return self._params if self._params else None
         if isinstance(request_params, QueryParams):
             req = request_params
@@ -2579,10 +2582,10 @@ class AsyncClient:
         return QueryParams(merged_items)
 
     def _merge_headers(self, request_headers):
-        merged = self._headers.copy()
+        merged = Headers(self._headers)
         if request_headers is not None:
             merged.update(request_headers)
-        return merged
+        return Headers(merged)
 
     def _merge_cookies(self, request_cookies):
         if request_cookies is None:

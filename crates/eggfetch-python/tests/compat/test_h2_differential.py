@@ -469,14 +469,15 @@ class TestH2OnlySpecializedRoutes:
 
 
 
-class TestH2ProxyConnectResidual:
-    """HTTP CONNECT tunnels use HTTP/1.1 framing after establishment."""
+class TestH2ProxyConnect:
+    """HTTP/1.1 CONNECT handshake followed by verified H2 origin framing."""
 
-    def test_candidate_proxy_connect_remains_http1(self):
-        """The candidate does not expose H2 origin framing inside CONNECT."""
-        with local_tls_h2_server() as (host, port, _client_ssl, cert_path, _counter):
-            with local_proxy_server() as (proxy_host, proxy_port, _handler):
-                with Client(
+    @pytest.mark.parametrize("runtime", ["reference", "candidate"])
+    def test_h2_only_connect_negotiates_and_reuses(self, runtime):
+        client_type = httpx.Client if runtime == "reference" else Client
+        with local_tls_h2_server() as (host, port, _client_ssl, cert_path, counter):
+            with local_proxy_server() as (proxy_host, proxy_port, handler):
+                with client_type(
                     http1=False,
                     http2=True,
                     verify=cert_path,
@@ -484,10 +485,59 @@ class TestH2ProxyConnectResidual:
                     trust_env=False,
                     timeout=5,
                 ) as client:
+                    for _ in range(2):
+                        response = client.get(f"https://{host}:{port}/health")
+                        assert response.status_code == 200
+                        assert response.http_version == "HTTP/2"
+                        assert response.text == "ok"
+                assert [(r["method"], r["target"]) for r in handler.recorded_requests] == [
+                    ("CONNECT", f"{host}:{port}")
+                ]
+                assert counter.count == 1
+
+    @pytest.mark.asyncio
+    async def test_async_h2_only_connect_negotiates(self):
+        with local_tls_h2_server() as (host, port, _client_ssl, cert_path, _counter):
+            with local_proxy_server() as (proxy_host, proxy_port, handler):
+                async with AsyncClient(
+                    http1=False, http2=True, verify=cert_path,
+                    proxy=f"http://{proxy_host}:{proxy_port}", trust_env=False, timeout=5,
+                ) as client:
+                    response = await client.get(f"https://{host}:{port}/health")
+                    assert response.status_code == 200
+                    assert response.http_version == "HTTP/2"
+                    assert response.text == "ok"
+                assert [(r["method"], r["target"]) for r in handler.recorded_requests] == [
+                    ("CONNECT", f"{host}:{port}")
+                ]
+
+    def test_h2_only_connect_rejects_untrusted_origin(self):
+        with local_tls_h2_server() as (host, port, _client_ssl, _cert_path, _counter):
+            with local_proxy_server() as (proxy_host, proxy_port, handler):
+                with Client(
+                    http1=False, http2=True, verify=True,
+                    proxy=f"http://{proxy_host}:{proxy_port}", trust_env=False, timeout=5,
+                ) as client:
                     with pytest.raises((RequestError, ConnectError)):
                         client.get(f"https://{host}:{port}/health")
+                assert [(r["method"], r["target"]) for r in handler.recorded_requests] == [
+                    ("CONNECT", f"{host}:{port}")
+                ]
 
-
+    def test_h2_only_manual_connect_refuses_instead_of_downgrading(self):
+        with local_tls_h2_server() as (host, port, _client_ssl, cert_path, counter):
+            with local_proxy_server() as (proxy_host, proxy_port, handler):
+                with Client(
+                    http1=False, http2=True, verify=cert_path,
+                    proxy=f"http://{proxy_host}:{proxy_port}", trust_env=False, timeout=5,
+                ) as client:
+                    with pytest.raises((RequestError, ConnectError)):
+                        client.get(
+                            f"https://{host}:{port}/health",
+                            headers={"Proxy-Authorization": "Basic dGVzdDpmaXh0dXJl"},
+                        )
+                assert handler.recorded_requests == []
+                assert counter.count == 0
 
 
 class TestH2cWireProof:

@@ -1,7 +1,7 @@
 # Residual Differences from HTTPX 0.28.1
 
 The HTTPX 0.28.1 and httpx2 2.12.0 facades are Stage C qualified on frozen
-executable SHA `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` (2026-12-26).
+executable SHA `88772c085f628f93940c3009483464a17b36dae3` (2026-12-29).
 Full compatibility, extended, package and live security gates passed; prior
 bindings are historical. Facade qualification remains Python 3.10–3.14.
 The canonical record is in `plans/httpx-parity-correction-status.md`.
@@ -107,16 +107,16 @@ and parity case `H2-008`.
 
 For an HTTPS origin reached through an HTTP proxy, the CONNECT handshake is
 still HTTP/1.1. Ordinary single-target requests then use the Hyper-managed
-origin connection when the route is compatible; multi-address target
-snapshots and other unsupported framing combinations retain the legacy
-HTTP/1.1 fallback so typed proxy rejection and pinning semantics remain
-unchanged. The compatibility fixture continues to assert the bounded
-H2-only behavior of its local proxy/server combination. Direct TLS, cleartext
-prior knowledge, direct/local-address and socket-option routes, SNI override,
-SOCKS, and UDS H2 are separately enforced and tested.
+origin connection when the route is compatible, including verified HTTP/2
+negotiation and reuse. Multi-address target snapshots and other unsupported
+framing combinations retain the manual HTTP/1.1 path when policy permits;
+strict H2-only refuses that path rather than downgrading. The compatibility
+fixture verifies successful H2 origin framing, observed CONNECT target,
+reuse, and refusal of untrusted origin TLS and unsupported manual routes.
+Direct TLS, cleartext prior knowledge, direct/local-address and socket-option
+routes, SNI override, SOCKS, and UDS H2 are separately enforced and tested.
 
-Evidence: `TestH2ProxyConnectResidual::test_candidate_proxy_connect_remains_http1`
-and parity case `H2-009`.
+Evidence: `TestH2ProxyConnect` and parity case `H2-009`.
 
 ## Cookie `Domain` attribute policy
 

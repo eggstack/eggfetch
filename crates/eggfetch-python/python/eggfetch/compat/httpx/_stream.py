@@ -72,6 +72,9 @@ class IteratorByteStream(SyncByteStream):
         self._stream = stream
         self._is_stream_consumed = False
         self._is_generator = inspect.isgenerator(stream)
+        # Private bridge metadata for a seekable source whose length was
+        # established during Request construction. Not an arbitrary header.
+        self._eggfetch_known_length: int | None = None
 
     def __iter__(self) -> Iterator[bytes]:
         if self._is_stream_consumed and self._is_generator:
