@@ -1543,8 +1543,8 @@ mod tests {
         let plain = vec![b'x'; 256 * 1024];
         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
         encoder.write_all(&plain).unwrap();
-        let encoded = encoder.finish().unwrap();
-        let chunks: Vec<_> = encoded
+        let wire_bytes = encoder.finish().unwrap();
+        let chunks: Vec<_> = wire_bytes
             .chunks(4096)
             .map(|chunk| Ok(bytes::Bytes::copy_from_slice(chunk)))
             .collect();
@@ -1652,10 +1652,10 @@ mod tests {
         let mut encoder =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::none());
         encoder.write_all(&plain).unwrap();
-        let encoded = encoder.finish().unwrap();
-        assert!(encoded.len() > DEFLATE_REPLAY_LIMIT);
+        let wire_bytes = encoder.finish().unwrap();
+        assert!(wire_bytes.len() > DEFLATE_REPLAY_LIMIT);
         let shared = Arc::new(std::sync::Mutex::new(DeflateInput::new(Box::pin(
-            futures_util::stream::iter([Ok(bytes::Bytes::from(encoded))]),
+            futures_util::stream::iter([Ok(bytes::Bytes::from(wire_bytes))]),
         ))));
         let mut decoded = DeflateStream {
             phase: DeflatePhase::Zlib(deflate_zlib_stream(Arc::clone(&shared))),
@@ -1688,11 +1688,11 @@ mod tests {
             input.record(b"q");
             assert!(!input.begin_replay());
         }
-        let decoder: DeflateIoStream = Box::pin(futures_util::stream::iter([Err(
+        let failure_stream: DeflateIoStream = Box::pin(futures_util::stream::iter([Err(
             std::io::Error::other("decoder failed after probe budget"),
         )]));
         let mut decoded = DeflateStream {
-            phase: DeflatePhase::Zlib(decoder),
+            phase: DeflatePhase::Zlib(failure_stream),
             shared: Arc::clone(&shared),
             emitted: false,
         };
