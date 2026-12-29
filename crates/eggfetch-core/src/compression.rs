@@ -723,11 +723,80 @@ fn is_zlib_header(prefix: &[u8]) -> bool {
     cmf & 0x0F == 8 && (cmf * 256 + flg) % 31 == 0
 }
 
+// Once the probe budget is exhausted, keep decoding zlib without fallback.
+#[cfg(feature = "compression-deflate")]
+const DEFLATE_REPLAY_LIMIT: usize = 64 * 1024;
+
+#[cfg(feature = "compression-deflate")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeflateInputMode {
+    Probe,
+    Replay,
+    Committed,
+}
+
 #[cfg(feature = "compression-deflate")]
 struct DeflateInput {
     stream: Option<BoxBytesStream>,
     recorded: Vec<u8>,
+    pending: bytes::Bytes,
+    mode: DeflateInputMode,
     eof: bool,
+}
+
+#[cfg(feature = "compression-deflate")]
+impl DeflateInput {
+    fn new(stream: BoxBytesStream) -> Self {
+        Self {
+            stream: Some(stream),
+            recorded: Vec::new(),
+            pending: bytes::Bytes::new(),
+            mode: DeflateInputMode::Probe,
+            eof: false,
+        }
+    }
+
+    fn commit(&mut self) {
+        self.mode = DeflateInputMode::Committed;
+        self.recorded = Vec::new();
+    }
+
+    fn begin_replay(&mut self) -> bool {
+        if self.mode != DeflateInputMode::Probe {
+            return false;
+        }
+        self.mode = DeflateInputMode::Replay;
+        true
+    }
+
+    fn record(&mut self, bytes: &[u8]) {
+        if self.mode != DeflateInputMode::Probe {
+            return;
+        }
+        if bytes.len() > DEFLATE_REPLAY_LIMIT - self.recorded.len() {
+            self.commit();
+        } else {
+            // Do not retain a whole upstream chunk solely for fallback.
+            let required = self.recorded.len() + bytes.len();
+            if required > self.recorded.capacity() {
+                let target = self
+                    .recorded
+                    .capacity()
+                    .saturating_mul(2)
+                    .max(required)
+                    .clamp(4096, DEFLATE_REPLAY_LIMIT);
+                self.recorded.reserve_exact(target - self.recorded.len());
+            }
+            self.recorded.extend_from_slice(bytes);
+        }
+    }
+
+    fn finish(&mut self) {
+        self.commit();
+        self.pending = bytes::Bytes::new();
+        self.stream = None;
+        self.eof = true;
+    }
 }
 
 #[cfg(feature = "compression-deflate")]
@@ -761,10 +830,27 @@ impl tokio::io::AsyncRead for DeflateReplayReader {
                 .shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if this.pos < input.recorded.len() {
-                let end = (this.pos + buf.remaining()).min(input.recorded.len());
-                buf.put_slice(&input.recorded[this.pos..end]);
-                this.pos = end;
+            if input.mode == DeflateInputMode::Replay {
+                if this.pos < input.recorded.len() {
+                    let take = buf.remaining().min(input.recorded.len() - this.pos);
+                    let end = this.pos + take;
+                    buf.put_slice(&input.recorded[this.pos..end]);
+                    this.pos = end;
+                    if end == input.recorded.len() {
+                        input.commit();
+                    }
+                    return Poll::Ready(Ok(()));
+                }
+                input.commit();
+            }
+            if !input.pending.is_empty() {
+                let take = buf.remaining().min(input.pending.len());
+                let chunk = input.pending.split_to(take);
+                if input.pending.is_empty() {
+                    input.pending = bytes::Bytes::new();
+                }
+                input.record(&chunk);
+                buf.put_slice(&chunk);
                 return Poll::Ready(Ok(()));
             }
             if input.eof {
@@ -780,7 +866,7 @@ impl tokio::io::AsyncRead for DeflateReplayReader {
                     if chunk.is_empty() {
                         continue;
                     }
-                    input.recorded.extend_from_slice(&chunk);
+                    input.pending = chunk;
                 }
                 Poll::Ready(Some(Err(error))) => {
                     input.eof = true;
@@ -859,21 +945,43 @@ impl futures_core::Stream for DeflateStream {
                     if chunk.is_empty() {
                         continue;
                     }
+                    if was_zlib && !this.emitted {
+                        this.shared
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .commit();
+                    }
                     this.emitted = true;
                     return Poll::Ready(Some(Ok(chunk)));
                 }
                 Poll::Ready(Some(Err(error))) => {
                     let error = map_io_error(&error);
-                    if was_zlib && !this.emitted && matches!(error, Error::Decompression(_)) {
+                    if was_zlib
+                        && !this.emitted
+                        && matches!(error, Error::Decompression(_))
+                        && this
+                            .shared
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .begin_replay()
+                    {
                         this.phase =
                             DeflatePhase::Raw(deflate_raw_stream(Arc::clone(&this.shared)));
                         continue;
                     }
                     this.phase = DeflatePhase::Done;
+                    this.shared
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .finish();
                     return Poll::Ready(Some(Err(error)));
                 }
                 Poll::Ready(None) => {
                     this.phase = DeflatePhase::Done;
+                    this.shared
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .finish();
                     return Poll::Ready(None);
                 }
                 Poll::Pending => return Poll::Pending,
@@ -884,11 +992,7 @@ impl futures_core::Stream for DeflateStream {
 
 #[cfg(feature = "compression-deflate")]
 fn make_deflate_decoder(stream: BoxBytesStream) -> BoxBytesStream {
-    let shared = Arc::new(std::sync::Mutex::new(DeflateInput {
-        stream: Some(stream),
-        recorded: Vec::new(),
-        eof: false,
-    }));
+    let shared = Arc::new(std::sync::Mutex::new(DeflateInput::new(stream)));
     Box::pin(DeflateStream {
         phase: DeflatePhase::Zlib(deflate_zlib_stream(Arc::clone(&shared))),
         shared,
@@ -1428,6 +1532,192 @@ mod tests {
             output.extend_from_slice(&chunk.unwrap());
         }
         assert_eq!(&output[..], &plain[..]);
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn deflate_releases_replay_storage_after_first_output() {
+        use futures_util::StreamExt;
+        use std::io::Write;
+
+        let plain = vec![b'x'; 256 * 1024];
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+        encoder.write_all(&plain).unwrap();
+        let wire_bytes = encoder.finish().unwrap();
+        let chunks: Vec<_> = wire_bytes
+            .chunks(4096)
+            .map(|chunk| Ok(bytes::Bytes::copy_from_slice(chunk)))
+            .collect();
+        let shared = Arc::new(std::sync::Mutex::new(DeflateInput::new(Box::pin(
+            futures_util::stream::iter(chunks),
+        ))));
+        let mut decoded = DeflateStream {
+            phase: DeflatePhase::Zlib(deflate_zlib_stream(Arc::clone(&shared))),
+            shared: Arc::clone(&shared),
+            emitted: false,
+        };
+        let mut output = Vec::new();
+        while let Some(chunk) = decoded.next().await {
+            output.extend_from_slice(&chunk.unwrap());
+            let input = shared.lock().unwrap();
+            assert_eq!(
+                input.recorded.len(),
+                0,
+                "committed decoder cannot retain replay history"
+            );
+            assert_eq!(
+                input.recorded.capacity(),
+                0,
+                "release the replay allocation"
+            );
+        }
+        assert_eq!(output, plain);
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn deflate_replay_budget_commits_without_losing_pending_bytes() {
+        use tokio::io::AsyncReadExt;
+
+        let data = bytes::Bytes::from(vec![b'x'; DEFLATE_REPLAY_LIMIT + 8192]);
+        let shared = Arc::new(std::sync::Mutex::new(DeflateInput::new(Box::pin(
+            futures_util::stream::iter([Ok(data.clone())]),
+        ))));
+        let mut reader = DeflateReplayReader::new(Arc::clone(&shared));
+        let mut prefix = vec![0; DEFLATE_REPLAY_LIMIT];
+        reader.read_exact(&mut prefix).await.unwrap();
+        {
+            let input = shared.lock().unwrap();
+            assert_eq!(input.recorded.len(), DEFLATE_REPLAY_LIMIT);
+            assert!(input.recorded.capacity() <= DEFLATE_REPLAY_LIMIT);
+            assert_eq!(input.pending.len(), 8192);
+            assert!(input.mode == DeflateInputMode::Probe);
+        }
+
+        let mut next = [0];
+        reader.read_exact(&mut next).await.unwrap();
+        {
+            let mut input = shared.lock().unwrap();
+            assert_eq!(input.recorded.capacity(), 0);
+            assert!(
+                !input.begin_replay(),
+                "late fallback is no longer permitted"
+            );
+            assert_eq!(input.pending.len(), 8191);
+        }
+        let mut tail = Vec::new();
+        reader.read_to_end(&mut tail).await.unwrap();
+        prefix.extend_from_slice(&next);
+        prefix.extend_from_slice(&tail);
+        assert_eq!(prefix, data);
+        assert_eq!(shared.lock().unwrap().recorded.capacity(), 0);
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn deflate_replay_drains_then_releases_prefix_and_never_records_raw_input() {
+        use tokio::io::AsyncReadExt;
+
+        let data = bytes::Bytes::from(vec![b'q'; DEFLATE_REPLAY_LIMIT + 1024]);
+        let shared = Arc::new(std::sync::Mutex::new(DeflateInput::new(Box::pin(
+            futures_util::stream::iter([Ok(data.clone())]),
+        ))));
+        let mut probe = DeflateReplayReader::new(Arc::clone(&shared));
+        let mut prefix = vec![0; 8192];
+        probe.read_exact(&mut prefix).await.unwrap();
+        drop(probe);
+        assert!(shared.lock().unwrap().begin_replay());
+
+        let mut raw = DeflateReplayReader::new(Arc::clone(&shared));
+        let mut replay = vec![0; 4096];
+        raw.read_exact(&mut replay).await.unwrap();
+        assert_eq!(shared.lock().unwrap().recorded.len(), 8192);
+        let mut rest = Vec::new();
+        raw.read_to_end(&mut rest).await.unwrap();
+        replay.extend_from_slice(&rest);
+        assert_eq!(replay, data);
+        let mut input = shared.lock().unwrap();
+        assert_eq!(input.recorded.capacity(), 0);
+        assert!(input.pending.is_empty());
+        assert!(!input.begin_replay());
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn deflate_large_raw_single_chunk_preserves_streaming_fallback() {
+        use futures_util::StreamExt;
+        use std::io::Write;
+
+        let plain = vec![b'r'; 256 * 1024];
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::none());
+        encoder.write_all(&plain).unwrap();
+        let wire_bytes = encoder.finish().unwrap();
+        assert!(wire_bytes.len() > DEFLATE_REPLAY_LIMIT);
+        let shared = Arc::new(std::sync::Mutex::new(DeflateInput::new(Box::pin(
+            futures_util::stream::iter([Ok(bytes::Bytes::from(wire_bytes))]),
+        ))));
+        let mut decoded = DeflateStream {
+            phase: DeflatePhase::Zlib(deflate_zlib_stream(Arc::clone(&shared))),
+            shared: Arc::clone(&shared),
+            emitted: false,
+        };
+        let mut output = Vec::new();
+        while let Some(chunk) = decoded.next().await {
+            output.extend_from_slice(&chunk.unwrap());
+            assert!(shared.lock().unwrap().recorded.len() <= DEFLATE_REPLAY_LIMIT);
+        }
+        assert_eq!(output, plain);
+        let input = shared.lock().unwrap();
+        assert_eq!(input.recorded.capacity(), 0);
+        assert!(input.pending.is_empty());
+        assert!(input.stream.is_none());
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn deflate_late_error_after_probe_commit_does_not_replay() {
+        use futures_util::StreamExt;
+
+        let shared = Arc::new(std::sync::Mutex::new(DeflateInput::new(Box::pin(
+            futures_util::stream::empty(),
+        ))));
+        {
+            let mut input = shared.lock().unwrap();
+            input.record(&vec![b'p'; DEFLATE_REPLAY_LIMIT]);
+            input.record(b"q");
+            assert!(!input.begin_replay());
+        }
+        let failure_stream: DeflateIoStream = Box::pin(futures_util::stream::iter([Err(
+            std::io::Error::other("decoder failed after probe budget"),
+        )]));
+        let mut decoded = DeflateStream {
+            phase: DeflatePhase::Zlib(failure_stream),
+            shared: Arc::clone(&shared),
+            emitted: false,
+        };
+        let error = decoded.next().await.unwrap().unwrap_err();
+        assert!(
+            matches!(error, Error::Decompression(message) if message == "decoder failed after probe budget")
+        );
+        assert!(decoded.next().await.is_none());
+        let input = shared.lock().unwrap();
+        assert_eq!(input.recorded.capacity(), 0);
+        assert!(input.stream.is_none());
+    }
+
+    #[cfg(feature = "compression-deflate")]
+    #[tokio::test]
+    async fn deflate_upstream_error_is_not_empty_eof_or_fallback() {
+        use futures_util::StreamExt;
+        let input: BoxBytesStream = Box::pin(futures_util::stream::iter([Err(Error::Body(
+            "upstream failed".into(),
+        ))]));
+        let mut decoded =
+            decompress_stream(input, Some("deflate"), true, DecompressionLimit::new()).unwrap();
+        let error = decoded.next().await.unwrap().unwrap_err();
+        assert!(matches!(error, Error::Body(message) if message == "upstream failed"));
+        assert!(decoded.next().await.is_none());
     }
 
     #[cfg(feature = "compression-deflate")]
