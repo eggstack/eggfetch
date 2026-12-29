@@ -55,6 +55,13 @@ The primary decompression path wraps the response body stream in a decoder chain
 
 The decoder chain is built lazily: the first poll triggers decoding of the first chunk.
 
+For streaming deflate, the standard zlib wrapper is preferred. Raw deflate
+fallback is permitted only before the decoder produces output and while at
+most 64 KiB of compressed input is retained for replay. When that budget is
+exceeded, decoding continues with the zlib wrapper and late framing errors are
+reported rather than replaying an unbounded prefix. Once the decoder commits,
+the replay allocation is released; unread bytes continue through the stream.
+
 ## Buffered Decompression
 
 For response bodies that have already been collected into memory, synchronous decompression is used via `flate2` for gzip and deflate. Brotli and zstd are only supported through the streaming path.

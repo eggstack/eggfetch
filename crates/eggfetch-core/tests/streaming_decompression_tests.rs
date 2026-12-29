@@ -561,3 +561,94 @@ async fn decoded_response_strips_headers_but_keeps_wire_metadata() {
     assert_eq!(&body[..], &plain[..]);
     let _ = server.await;
 }
+
+#[cfg(feature = "compression-deflate")]
+#[tokio::test]
+async fn high_level_large_deflate_stream_delivers_before_server_finishes() {
+    use std::io::Write;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let plain = vec![b'd'; 256 * 1024];
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+    zlib.write_all(&plain).unwrap();
+    let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::none());
+    raw.write_all(&plain).unwrap();
+    for compressed in [zlib.finish().unwrap(), raw.finish().unwrap()] {
+        assert!(compressed.len() > 64 * 1024);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut stream = reader.into_inner();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                compressed.len()
+            );
+            stream.write_all(header.as_bytes()).await.unwrap();
+            let split = compressed.len() / 2;
+            stream.write_all(&compressed[..split]).await.unwrap();
+            stream.flush().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), wait)
+                .await
+                .unwrap()
+                .unwrap();
+            stream.write_all(&compressed[split..]).await.unwrap();
+            stream.flush().await.unwrap();
+        });
+
+        let client = Client::builder().timeout(Timeout::from_secs(10)).build();
+        let mut response = client
+            .get(&format!("http://127.0.0.1:{port}/"))
+            .unwrap()
+            .send()
+            .await
+            .unwrap();
+        let mut decoded = response.bytes_stream().unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), decoded.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!first.is_empty());
+        assert!(first.len() < plain.len());
+        release.send(()).unwrap();
+        let mut output = first.to_vec();
+        while let Some(chunk) = decoded.next().await {
+            output.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(output, plain);
+        server.await.unwrap();
+    }
+}
+
+#[cfg(feature = "compression-deflate")]
+#[tokio::test]
+async fn deflate_stream_preserves_size_and_ratio_limits_for_both_framings() {
+    let plain = plaintext();
+    for compressed in [zlib_compress(&plain), deflate_compress(&plain)] {
+        for (limit, kind) in [
+            (
+                DecompressionLimit::try_new(Some(10), None).unwrap(),
+                "decoded_body_too_large",
+            ),
+            (
+                DecompressionLimit::try_new(None, Some(0.01)).unwrap(),
+                "decompression_ratio_exceeded",
+            ),
+        ] {
+            let input = to_stream(split_items(&compressed, &[1, 2, 7]));
+            let decoded = decompress_stream(input, Some("deflate"), true, limit).unwrap();
+            assert_eq!(collect_decoded(decoded).await.unwrap_err().kind(), kind);
+        }
+    }
+}
