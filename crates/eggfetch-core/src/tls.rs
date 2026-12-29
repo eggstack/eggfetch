@@ -417,14 +417,15 @@ impl TlsConfig {
                     "PQC policy cannot be combined with a custom crypto provider".into(),
                 ));
             }
-            let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+            let mut provider = eggnet_tls::pqc::prefer_hybrid_provider();
             if policy == PqcPolicy::RequireHybrid {
                 if self.max_version == Some(TlsVersion::Tls12) {
                     return Err(Error::TlsConfig("strict PQC requires TLS 1.3".into()));
                 }
-                provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+                Arc::make_mut(&mut provider).kx_groups =
+                    vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
             }
-            return Ok(Arc::new(provider));
+            return Ok(provider);
         }
         if let Some(provider) = &self.crypto_provider {
             return Ok(provider.clone());
@@ -432,7 +433,7 @@ impl TlsConfig {
         // Resolve per-config providers without changing process-wide state.
         #[cfg(feature = "tls-aws-lc-pqc")]
         {
-            Ok(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            Ok(eggnet_tls::pqc::prefer_hybrid_provider())
         }
         #[cfg(not(feature = "tls-aws-lc-pqc"))]
         {
@@ -1129,6 +1130,89 @@ mod tests {
         assert!(config.verify_hostname());
         assert!(config.verify_certificate());
         assert!(config.sni_enabled());
+    }
+
+    #[cfg(feature = "tls-aws-lc-pqc")]
+    #[test]
+    fn shared_pqc_provider_preserves_default_and_explicit_group_policy() {
+        let original = rustls::crypto::aws_lc_rs::default_provider();
+        let groups = |provider: &rustls::crypto::CryptoProvider| {
+            provider
+                .kx_groups
+                .iter()
+                .map(|group| group.name())
+                .collect::<Vec<_>>()
+        };
+        let suites = |provider: &rustls::crypto::CryptoProvider| {
+            provider
+                .cipher_suites
+                .iter()
+                .map(rustls::SupportedCipherSuite::suite)
+                .collect::<Vec<_>>()
+        };
+        let before = rustls::crypto::CryptoProvider::get_default().cloned();
+        for policy in [
+            None,
+            Some(PqcPolicy::PreferHybrid),
+            Some(PqcPolicy::RequireHybrid),
+        ] {
+            let builder = TlsConfig::builder().trust_store(TrustStore::WebPkiOnly);
+            let builder = match policy {
+                Some(policy) => builder.pqc_policy(policy),
+                None => builder,
+            };
+            let tls = builder.build();
+            let provider = tls.resolve_crypto_provider().unwrap();
+            let expected = if policy == Some(PqcPolicy::RequireHybrid) {
+                vec![rustls::NamedGroup::X25519MLKEM768]
+            } else {
+                groups(&original)
+            };
+            assert_eq!(groups(&provider), expected);
+            assert_eq!(suites(&provider), suites(&original));
+            assert_eq!(
+                provider
+                    .signature_verification_algorithms
+                    .supported_schemes(),
+                original
+                    .signature_verification_algorithms
+                    .supported_schemes()
+            );
+            assert_eq!(
+                groups(tls.build_rustls_config().unwrap().crypto_provider()),
+                expected
+            );
+            assert_eq!(
+                groups(tls.build_quic_rustls_config().unwrap().crypto_provider()),
+                expected
+            );
+        }
+        assert_eq!(
+            rustls::crypto::CryptoProvider::get_default().map(Arc::as_ptr),
+            before.as_ref().map(Arc::as_ptr)
+        );
+    }
+
+    #[cfg(feature = "tls-aws-lc-pqc")]
+    #[test]
+    fn shared_pqc_provider_retains_policy_conflicts() {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        for policy in [PqcPolicy::PreferHybrid, PqcPolicy::RequireHybrid] {
+            let tls = TlsConfig::builder()
+                .crypto_provider(provider.clone())
+                .pqc_policy(policy)
+                .trust_store(TrustStore::WebPkiOnly)
+                .build();
+            assert!(tls.build_rustls_config().is_err());
+            assert!(tls.build_quic_rustls_config().is_err());
+        }
+        let tls = TlsConfig::builder()
+            .max_tls_version(TlsVersion::Tls12)
+            .pqc_policy(PqcPolicy::RequireHybrid)
+            .trust_store(TrustStore::WebPkiOnly)
+            .build();
+        assert!(tls.build_rustls_config().is_err());
+        assert!(tls.build_quic_rustls_config().is_err());
     }
 
     #[test]

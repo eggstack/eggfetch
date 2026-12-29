@@ -31,6 +31,9 @@ owning feature is selected.
   a second native/WebPKI fallback.
 - **pin-project-lite** -- lightweight pin projections for stream wrappers (read/write timeout streams).
 - **rustls** -- optional memory-safe TLS implementation (`tls-rustls`).
+- **eggnet-tls** -- optional shared AWS-LC hybrid provider construction
+  (`tls-aws-lc-pqc`); the lean Rustls and cleartext profiles omit it. EggFetch
+  owns client authentication, roots, versions, ALPN, SNI, and session policy.
 - **tokio** -- async runtime.
 - **tokio-rustls** -- optional async TLS streams for tokio + Rustls
   (`tls-rustls`).
@@ -64,13 +67,12 @@ owning feature is selected.
 
 The native frame API and `NativeHttpService` adapter add no dependency: they expose the existing direct
 `http-body` 1.x contract and erases bodies at the existing Hyper boundary.
-Likewise, `TlsConfigBuilder::crypto_provider` accepts a caller-owned Rustls
-`CryptoProvider`; eggfetch does not add AWS-LC, FIPS, or another provider to
-its ordinary feature graph merely to support injection. Alternate providers
-belong to the embedding application's dependency/qualification profile. The
-external-style `qualification/native-http-body-tls/` fixture carries AWS-LC
-only in that isolated qualification crate, where it also proves mTLS key
-loading; it is not a runtime dependency of `eggfetch-core`.
+`TlsConfigBuilder::crypto_provider` accepts a caller-owned Rustls
+`CryptoProvider`. The `tls-aws-lc-pqc` feature owns the stock AWS-LC provider
+and the shared `eggnet-tls` hybrid provider helper; callers retain independent
+provider injection. The external-style `qualification/native-http-body-tls/`
+fixture disables default core features and supplies AWS-LC explicitly to prove
+mTLS key loading and provider isolation in that profile.
 
 ## Core dependency ownership inventory
 
@@ -89,6 +91,7 @@ Rustls; a dependency can still be shared by other optional routes.
 | `hyper-rustls` | standard HTTPS connector | no | yes | `tls-rustls` | optional; root policy is supplied by `TlsConfig` |
 | `h2` | typed H2 error classification | no | H2 only | `http2` | optional |
 | `rustls`, `tokio-rustls` | TLS config and async handshakes | no | yes | `tls-rustls` | optional |
+| `eggnet-tls` | Explicit preferred hybrid provider | no | PQC only | `tls-aws-lc-pqc` | optional; no client trust or connection ownership |
 | `webpki-roots` | deterministic bundled roots | no | yes | `tls-rustls` | optional but always available with Rustls |
 | `rustls-native-certs` | system trust-store loader | no | yes | `tls-native-roots` | optional; default enables it |
 | `pem-rfc7468` | custom CA and mTLS PEM parsing | no | yes | `tls-rustls` | optional with TLS API |

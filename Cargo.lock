@@ -572,6 +572,7 @@ dependencies = [
  "bytes",
  "cookie",
  "eggfetch-http-connect",
+ "eggnet-tls",
  "flate2",
  "futures-core",
  "futures-util",
@@ -654,6 +655,16 @@ dependencies = [
  "pyo3-async-runtimes",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "eggnet-tls"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c85f4412835948f2cbead10e8934f59a358d653dc64461e98c012b6cb3e42ac6"
+dependencies = [
+ "rustls",
+ "rustls-pki-types",
 ]
 
 [[package]]
