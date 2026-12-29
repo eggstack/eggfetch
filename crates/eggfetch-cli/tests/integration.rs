@@ -1290,10 +1290,22 @@ fn test_file_upload() {
     assert_eq!(code, Some(0));
     let reqs = server.captured_requests();
     assert_eq!(reqs.len(), 1);
+    let content_type = reqs[0]
+        .headers
+        .get("content-type")
+        .expect("multipart uploads must send a Content-Type header");
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .expect("Content-Type must declare the multipart boundary");
+    assert_ne!(boundary, "");
     let body_str = String::from_utf8_lossy(&reqs[0].body);
     assert!(
         body_str.contains("--"),
         "multipart body should contain boundary markers"
+    );
+    assert!(
+        body_str.starts_with(&format!("--{boundary}\r\n")),
+        "multipart body must start with the advertised boundary"
     );
     assert!(
         body_str.contains("file contents here"),
@@ -1318,6 +1330,36 @@ fn test_file_upload_implies_post() {
     let reqs = server.captured_requests();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].method, "POST", "--file must imply POST");
+}
+
+#[test]
+fn test_file_upload_content_type_override() {
+    let server = TestServer::start();
+    let url = format!("{}/post-body", server.url());
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("upload.txt");
+    std::fs::write(&file_path, "file contents here").unwrap();
+    let path = file_path.to_str().unwrap();
+    let file_arg = format!("upload=@{path}");
+    let (_stdout, _stderr, code) = run_cli(&[
+        "-X",
+        "POST",
+        &url,
+        "--file",
+        &file_arg,
+        "-H",
+        "content-type: multipart/form-data; boundary=custom",
+    ]);
+    assert_eq!(code, Some(0));
+    let reqs = server.captured_requests();
+    assert_eq!(reqs.len(), 1);
+    let content_types: Vec<&str> = reqs[0]
+        .raw_headers
+        .iter()
+        .filter(|(name, _)| name == "content-type")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(content_types, vec!["multipart/form-data; boundary=custom"]);
 }
 
 #[test]

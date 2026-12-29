@@ -237,7 +237,7 @@ async fn build_client(cli: &Cli) -> Result<Client> {
     Ok(client_builder.build())
 }
 
-async fn build_multipart_body(cli: &Cli) -> Result<RequestBody> {
+async fn build_multipart_body(cli: &Cli) -> Result<(RequestBody, String)> {
     let mut multipart = Multipart::new();
     for f in &cli.form {
         let (name, value) = parse_form(f)?;
@@ -256,7 +256,8 @@ async fn build_multipart_body(cli: &Cli) -> Result<RequestBody> {
         let mime = guess_mime(&path);
         multipart = multipart.bytes(&name, &fname, mime, Bytes::from(data))?;
     }
-    Ok(multipart.into_body())
+    let boundary = multipart.boundary().as_str().to_owned();
+    Ok((multipart.into_body(), boundary))
 }
 
 async fn apply_body(
@@ -304,7 +305,14 @@ async fn apply_body(
         let body_bytes = read_body_file(body_file).await?;
         Ok(req_builder.body(body_bytes))
     } else if has_files {
-        Ok(req_builder.body(build_multipart_body(cli).await?))
+        let (body, boundary) = build_multipart_body(cli).await?;
+        let req_builder = if has_content_type {
+            req_builder
+        } else {
+            let content_type = format!("multipart/form-data; boundary={boundary}");
+            req_builder.header("content-type", &content_type)
+        };
+        Ok(req_builder.body(body))
     } else if has_form {
         let mut params = Vec::new();
         for f in &cli.form {
