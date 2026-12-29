@@ -7944,4 +7944,3 @@ candidate = "None"
 rationale = "Strict API comparator tracks exact current HTTPX facade signature difference at stream.extensions; runtime call compatibility is preserved."
 owner = "eggfetch-team"
 review-milestone = "stage-d"
-

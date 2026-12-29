@@ -10318,4 +10318,3 @@ candidate = "None"
 rationale = "Strict API comparator tracks exact current HTTPX facade signature difference at websocket.subprotocols; runtime call compatibility is preserved."
 owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
-
