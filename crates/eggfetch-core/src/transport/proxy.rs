@@ -681,6 +681,9 @@ async fn send_http_proxy_request_hyper(
         if name.as_str().eq_ignore_ascii_case("proxy-authorization") {
             continue;
         }
+        if headers.contains(name.as_str()) {
+            continue;
+        }
         request = request.header(name, value);
     }
     let request = request

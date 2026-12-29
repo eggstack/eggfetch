@@ -788,6 +788,89 @@ async fn http_proxy_get_returns_correct_response() {
 }
 
 #[tokio::test]
+async fn forward_proxy_does_not_repeat_proxy_headers_present_on_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let captured_headers = captured.clone();
+    let proxy_task = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).await.unwrap();
+        assert!(
+            request_line.starts_with("GET http://origin.invalid/dup-header HTTP/1.1"),
+            "unexpected request line: {request_line}"
+        );
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap() == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.trim_end().split_once(':') {
+                captured_headers
+                    .lock()
+                    .unwrap()
+                    .push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+            }
+        }
+        let mut stream = reader.into_inner();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+    });
+
+    let mut proxy_headers = Headers::new();
+    proxy_headers
+        .insert("X-Shared-Proxy", "proxy-value")
+        .unwrap();
+    proxy_headers.insert("X-Proxy-Only", "only-value").unwrap();
+    let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+    let client = Client::builder()
+        .proxy(Proxy::all(&proxy_url).unwrap().proxy_headers(proxy_headers))
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+
+    let mut response = client
+        .get("http://origin.invalid/dup-header")
+        .unwrap()
+        .header("x-shared-proxy", "origin-value")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(response.bytes().await.unwrap(), "ok");
+    proxy_task.await.unwrap();
+
+    let headers = captured.lock().unwrap().clone();
+    let shared: Vec<_> = headers
+        .iter()
+        .filter(|(name, _)| name == "x-shared-proxy")
+        .collect();
+    assert_eq!(
+        shared.len(),
+        1,
+        "proxy-only header must not repeat an origin header: {headers:?}"
+    );
+    assert_eq!(shared[0].1, "origin-value");
+    let proxy_only: Vec<_> = headers
+        .iter()
+        .filter(|(name, _)| name == "x-proxy-only")
+        .collect();
+    assert_eq!(
+        proxy_only.len(),
+        1,
+        "proxy-only header must reach the proxy: {headers:?}"
+    );
+    assert_eq!(proxy_only[0].1, "only-value");
+}
+
+#[tokio::test]
 async fn http_proxy_post_with_body() {
     let echo = EchoHttpServer::start().await;
     let proxy = HttpProxyServer::start(HttpProxyConfig::default()).await;
