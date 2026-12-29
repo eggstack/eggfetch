@@ -1,7 +1,7 @@
 # Residual Differences from HTTPX 0.28.1
 
 The HTTPX 0.28.1 and httpx2 2.12.0 facades are Stage C qualified on frozen
-executable SHA `88772c085f628f93940c3009483464a17b36dae3` (2026-12-29).
+executable SHA `5cfb61727bd017ba493e27b5374c8eca81217fbf` (2026-12-29).
 Full compatibility, extended, package and live security gates passed; prior
 bindings are historical. Facade qualification remains Python 3.10–3.14.
 The canonical record is in `plans/httpx-parity-correction-status.md`.
