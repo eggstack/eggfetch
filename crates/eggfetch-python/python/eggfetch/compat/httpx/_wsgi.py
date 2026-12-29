@@ -38,6 +38,7 @@ class WSGITransport(BaseTransport):
 
     def handle_request(self, request: Request) -> Response:
         """Convert HTTPX request to WSGI environ and call the app."""
+        request.read()
         environ = self._build_environ(request)
 
         status: str | None = None
@@ -48,13 +49,14 @@ class WSGITransport(BaseTransport):
             wsgi_status: str,
             wsgi_headers: list[tuple[str, str]],
             exc_info: tuple | None = None,
-        ) -> None:
+        ) -> Callable[[bytes], typing.Any]:
             nonlocal status, exc_info_stored
             status = wsgi_status
             response_headers.clear()
             response_headers.extend(wsgi_headers)
             if exc_info is not None:
                 exc_info_stored = exc_info
+            return lambda _data: None
 
         app_iter = None
         body = b""
@@ -80,9 +82,6 @@ class WSGITransport(BaseTransport):
                 except Exception:
                     pass
 
-        # If start_response was called with exc_info, re-raise the stored
-        # exception (matching HTTPX behaviour where exc_info causes the
-        # original exception to propagate after the response is built).
         if exc_info_stored is not None and self._raise_app_exceptions:
             exc_type, exc_value, _tb = exc_info_stored
             if exc_value is not None:
@@ -92,12 +91,20 @@ class WSGITransport(BaseTransport):
             status = "500 Internal Server Error"
 
         status_code = int(status.split(" ", 1)[0])
+        app_has_content_length = any(
+            (name.lower() if isinstance(name, bytes) else str(name).lower())
+            in ("content-length", b"content-length")
+            for name, _value in response_headers
+        )
 
-        return Response(
+        response = Response(
             status_code,
             headers=response_headers,
             content=body,
         )
+        if not app_has_content_length:
+            response.headers.pop("content-length", None)
+        return response
 
     def _build_environ(self, request: Request) -> dict:
         """Build a WSGI environ dict from an HTTPX Request."""
@@ -111,7 +118,7 @@ class WSGITransport(BaseTransport):
         query = ""
         if url.query:
             q = url.query
-            query = q.decode() if isinstance(q, bytes) else str(q)
+            query = q.decode("ascii") if isinstance(q, bytes) else str(q)
 
         server_port = port or (443 if scheme == "https" else 80)
 
@@ -123,25 +130,21 @@ class WSGITransport(BaseTransport):
             "SERVER_NAME": host,
             "SERVER_PORT": str(server_port),
             "SERVER_PROTOCOL": "HTTP/1.1",
-            "HTTPS": "on" if scheme == "https" else "",
             "wsgi.version": (1, 0),
             "wsgi.url_scheme": scheme,
-            "wsgi.input": io.BytesIO(request.content or b""),
-            "wsgi.errors": sys.stderr,
-            "wsgi.multithread": False,
+            "wsgi.input": io.BytesIO(request.content),
+            "wsgi.errors": self._wsgi_errors or sys.stderr,
+            "wsgi.multithread": True,
             "wsgi.multiprocess": False,
             "wsgi.run_once": False,
             "REMOTE_ADDR": self._remote_addr,
         }
 
-        for name, value in request.headers.items():
-            wsgi_name = "HTTP_" + name.upper().replace("-", "_")
-            environ[wsgi_name] = value
-
-        if "content-type" in request.headers:
-            environ["CONTENT_TYPE"] = request.headers["content-type"]
-        if "content-length" in request.headers:
-            environ["CONTENT_LENGTH"] = request.headers["content-length"]
+        for header_key, header_value in request.headers.raw:
+            key = header_key.decode("ascii").upper().replace("-", "_")
+            if key not in ("CONTENT_TYPE", "CONTENT_LENGTH"):
+                key = "HTTP_" + key
+            environ[key] = header_value.decode("ascii")
 
         return environ
 

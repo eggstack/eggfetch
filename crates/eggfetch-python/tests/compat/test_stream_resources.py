@@ -99,6 +99,9 @@ class _EchoHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", str(len(body)))
+        if self.path == "/file-length":
+            self.send_header("X-Received-Content-Length", self.headers.get("Content-Length", ""))
+            self.send_header("X-Received-Transfer-Encoding", self.headers.get("Transfer-Encoding", ""))
         self.end_headers()
         self.wfile.write(body)
         self.wfile.flush()
@@ -126,31 +129,80 @@ def server():
 
 
 class TestFileBodyOwnership:
-    def test_file_like_object_read_incrementally(self, server):
-        """File-like objects are read incrementally, not buffered entirely."""
-        data = b"test data for file-like body"
-        buf = io.BytesIO(data)
-
-        with Client() as client:
-            resp = client.post(f"{server}/hello", content=buf)
-            assert resp.status_code == 200
-
-    def test_file_like_object_closed_after_send(self, server):
-        """File-like objects are not closed by eggfetch (user-owned)."""
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    def test_file_like_object_read_incrementally(self, server, implementation):
+        """The known-length file is sent incrementally with exact bytes."""
+        data = b"file-like data" * 16384
+        reads = []
 
         class TrackingBytesIO(io.BytesIO):
-            closed_flag = False
+            def read(self, size=-1):
+                reads.append(size)
+                return super().read(size)
 
-            def close(self):
-                self.closed_flag = True
-                super().close()
+        buf = TrackingBytesIO(data)
+        with implementation.Client(trust_env=False) as client:
+            req = client.build_request("POST", f"{server}/file-length", content=buf)
+            assert req.headers["content-length"] == str(len(data))
+            assert reads == []
+            resp = client.send(req)
+            assert resp.status_code == 200
+            assert resp.content == data
+            assert resp.headers["X-Received-Content-Length"] == str(len(data))
+            assert resp.headers["X-Received-Transfer-Encoding"] == ""
+        assert len(reads) > 1
+        assert all(0 < size <= 65536 for size in reads)
+        assert not buf.closed
 
-        buf = TrackingBytesIO(b"data")
-        with Client() as client:
-            client.post(f"{server}/hello", content=buf)
-        # eggfetch should NOT close user-owned files
-        # (HTTPX doesn't close them either)
+    @pytest.mark.parametrize("implementation", [httpx, httpx2, compat_httpx, compat_httpx2])
+    def test_file_like_object_closed_after_send(self, server, implementation):
+        """File-like objects remain user-owned after sending."""
+        buf = io.BytesIO(b"data")
+        with implementation.Client(trust_env=False) as client:
+            resp = client.post(f"{server}/hello", content=buf)
+            assert resp.content == b"data"
+        assert not buf.closed
 
+    @pytest.mark.parametrize("implementation", [compat_httpx, compat_httpx2])
+    def test_unseekable_pipe_uses_chunked_framing(self, server, implementation):
+        reader, writer = os.pipe()
+        try:
+            os.write(writer, b"pipe-body")
+        finally:
+            os.close(writer)
+        with os.fdopen(reader, "rb") as source:
+            with implementation.Client(trust_env=False) as client:
+                req = client.build_request("POST", f"{server}/file-length", content=source)
+                assert "content-length" not in req.headers
+                resp = client.send(req)
+                assert resp.content == b"pipe-body"
+                assert resp.headers["X-Received-Content-Length"] == ""
+                assert resp.headers["X-Received-Transfer-Encoding"].lower() == "chunked"
+            assert not source.closed
+
+    @pytest.mark.parametrize("implementation", [compat_httpx, compat_httpx2])
+    @pytest.mark.parametrize("replacement", [b"", b"longer-than-declared"])
+    def test_mutated_file_does_not_silently_send_mismatched_length(self, server, implementation, replacement):
+        buf = io.BytesIO(b"data")
+        with implementation.Client(trust_env=False, timeout=3) as client:
+            req = client.build_request("POST", f"{server}/hello", content=buf)
+            buf.seek(0)
+            buf.truncate()
+            buf.write(replacement)
+            buf.seek(0)
+            with pytest.raises(implementation.RequestError):
+                client.send(req)
+        assert not buf.closed
+
+    @pytest.mark.parametrize("implementation", [compat_httpx, compat_httpx2])
+    def test_caller_length_cannot_override_measured_or_unknown_body(self, server, implementation):
+        with implementation.Client(trust_env=False) as client:
+            with pytest.raises(implementation.RequestError, match="Content-Length mismatch"):
+                client.post(f"{server}/hello", content=io.BytesIO(b"data"),
+                            headers={"Content-Length": "5"})
+            with pytest.raises(implementation.RequestError, match="unknown-length stream"):
+                client.post(f"{server}/hello", content=iter([b"data"]),
+                            headers={"Content-Length": "4"})
 
 
 class TestRequestProducerFailures:

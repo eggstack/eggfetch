@@ -63,6 +63,14 @@ def _parse_content_type_charset(content_type: str) -> str | None:
     return msg.get_content_charset(failobj=None)
 
 
+def _is_known_encoding(encoding: str) -> bool:
+    try:
+        codecs.lookup(encoding)
+    except LookupError:
+        return False
+    return True
+
+
 class _LineDecoder:
     """Incremental line decoder matching HTTPX/str.splitlines behavior."""
 
@@ -208,7 +216,7 @@ class Response:
         self._status_code = status_code
         self._default_encoding = default_encoding
         self._request = request
-        self._extensions: dict = extensions if extensions is not None else {}
+        self._extensions: dict = dict(extensions) if extensions is not None else {}
         self._history: list[Response] = list(history) if history else []
         self._is_closed = stream is None
         self._stream_consumed = stream is None
@@ -217,49 +225,52 @@ class Response:
         self._num_bytes_downloaded = 0
         self._next_request = None
 
-        # Build headers
-        if isinstance(headers, Headers):
-            self._headers = headers
-        else:
-            self._headers = Headers(headers)
+        self._headers = Headers(headers)
 
-        # Build content
         self._content: bytes | None = None
         self._json: Any = None
         self._text: str | None = None
         self._encoding: str | None = None
+        self._encoding_resolved = False
+        default_headers: dict[str, str] = {}
 
         if content is not None:
-            self._content = content if isinstance(content, bytes) else content.encode("utf-8")
+            self._content = (
+                bytes(content)
+                if isinstance(content, (bytes, bytearray))
+                else content.encode("utf-8")
+            )
+            if self._content:
+                default_headers["Content-Length"] = str(len(self._content))
             self._num_bytes_downloaded = 0
         elif text is not None:
-            self._text = text
-            enc = self.charset_encoding or (
-                self._default_encoding
-                if isinstance(self._default_encoding, str)
-                else "utf-8"
-            )
-            self._content = text.encode(enc)
+            self._content = text.encode("utf-8")
+            default_headers["Content-Length"] = str(len(self._content))
+            default_headers["Content-Type"] = "text/plain; charset=utf-8"
             self._num_bytes_downloaded = 0
         elif html is not None:
-            self._text = html
-            self._encoding = "utf-8"
             self._content = html.encode("utf-8")
+            default_headers["Content-Length"] = str(len(self._content))
+            default_headers["Content-Type"] = "text/html; charset=utf-8"
             self._num_bytes_downloaded = 0
-            if "content-type" not in self._headers:
-                self._headers["content-type"] = "text/html; charset=utf-8"
         elif json is not None:
             self._json = json
-            self._content = _json.dumps(json).encode("utf-8")
+            self._content = _json.dumps(
+                json,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+            default_headers["Content-Length"] = str(len(self._content))
+            default_headers["Content-Type"] = "application/json"
             self._num_bytes_downloaded = 0
-            if "content-type" not in self._headers:
-                self._headers["content-type"] = "application/json"
         elif stream is None:
             self._content = b""
             self._num_bytes_downloaded = 0
 
-        if stream is None and "content-length" not in self._headers:
-            self._headers["content-length"] = str(len(self._content or b""))
+        if stream is None:
+            for name, value in default_headers.items():
+                self._headers.setdefault(name, value)
 
         if stream is None:
             self.stream = ByteStream(self._content or b"")
@@ -306,9 +317,17 @@ class Response:
     def status_code(self) -> int:
         return self._status_code
 
+    @status_code.setter
+    def status_code(self, value: int) -> None:
+        self._status_code = value
+
     @property
     def headers(self) -> Headers:
         return self._headers
+
+    @headers.setter
+    def headers(self, value) -> None:
+        self._headers = value if isinstance(value, Headers) else Headers(value)
 
     @property
     def url(self) -> URL:
@@ -330,16 +349,26 @@ class Response:
 
     @property
     def encoding(self) -> str | None:
+        if not self._encoding_resolved:
+            encoding = self.charset_encoding
+            if encoding is None or not _is_known_encoding(encoding):
+                if isinstance(self._default_encoding, str):
+                    encoding = self._default_encoding
+                elif self._content is not None:
+                    encoding = self._default_encoding(self._content)
+            self._encoding = encoding or "utf-8"
+            self._encoding_resolved = True
         return self._encoding
 
     @encoding.setter
-    def encoding(self, value: str) -> None:
+    def encoding(self, value: str | None) -> None:
         if self._text is not None:
             raise ValueError(
                 "The `response.encoding` cannot be set after "
                 "`response.text` has been accessed."
             )
         self._encoding = value
+        self._encoding_resolved = True
 
     @property
     def charset_encoding(self) -> str | None:
@@ -350,17 +379,7 @@ class Response:
 
     def _resolve_encoding(self) -> str:
         """Resolve the effective encoding string."""
-        if self._encoding is not None:
-            return self._encoding
-        cs = self.charset_encoding
-        if cs is not None:
-            return cs
-        if callable(self._default_encoding):
-            # HTTPX calls the callable with the content bytes
-            if self._content is not None:
-                return self._default_encoding(self._content)
-            return "utf-8"
-        return self._default_encoding
+        return self.encoding or "utf-8"
 
     @property
     def content(self) -> bytes:
@@ -378,8 +397,8 @@ class Response:
             if self._stream is not None or self._native_stream is not None:
                 raise ResponseNotRead()
             return ""
-        enc = self._resolve_encoding()
-        self._text = self._content.decode(enc)
+        decoder = codecs.getincrementaldecoder(self._resolve_encoding())(errors="replace")
+        self._text = decoder.decode(self._content, final=True)
         return self._text
 
     @property
@@ -430,6 +449,10 @@ class Response:
     @property
     def extensions(self) -> dict:
         return self._extensions
+
+    @extensions.setter
+    def extensions(self, value: dict) -> None:
+        self._extensions = value if value is not None else {}
 
     @property
     def links(self) -> dict:
@@ -655,7 +678,7 @@ class Response:
             self.close()
 
     def iter_text(self, chunk_size: int | None = 8192) -> Iterator[str]:
-        decoder = codecs.getincrementaldecoder(self._resolve_encoding())()
+        decoder = codecs.getincrementaldecoder(self._resolve_encoding())(errors="replace")
         for chunk in self.iter_bytes(chunk_size):
             text = decoder.decode(chunk, final=False)
             if text:
@@ -770,7 +793,7 @@ class Response:
             await self.aclose()
 
     async def aiter_text(self, chunk_size: int | None = 8192) -> AsyncIterator[str]:
-        decoder = codecs.getincrementaldecoder(self._resolve_encoding())()
+        decoder = codecs.getincrementaldecoder(self._resolve_encoding())(errors="replace")
         async for chunk in self.aiter_bytes(chunk_size):
             text = decoder.decode(chunk, final=False)
             if text:

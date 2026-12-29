@@ -14,8 +14,6 @@ from eggfetch.compat.httpx._transports import AsyncBaseTransport
 if typing.TYPE_CHECKING:
     pass
 
-# Default chunk size for streaming request bodies through the ASGI
-# receive channel (64 KiB).
 _CHUNK_SIZE = 65_536
 
 
@@ -48,50 +46,63 @@ class ASGITransport(AsyncBaseTransport):
         scope = self._build_scope(request)
 
         status_code = 200
-        headers: list[tuple[str, str]] = []
+        headers: list[Any] = []
         body_parts: list[bytes] = []
 
-        body = request.content or b""
-        body_offset = 0
-        body_consumed = False
+        content = request._content
+        stream = request._stream if content is None else None
+        stream_iter = None
+        stream_is_async = False
+        if stream is not None:
+            if hasattr(stream, "__aiter__"):
+                stream_iter = stream.__aiter__()
+                stream_is_async = True
+            else:
+                stream_iter = iter(stream)
+
+        content_offset = 0
+        terminal_sent = False
 
         async def receive() -> dict:
-            nonlocal body_offset, body_consumed
-            if body_offset < len(body):
-                chunk = body[body_offset : body_offset + _CHUNK_SIZE]
-                body_offset += len(chunk)
-                more_body = body_offset < len(body)
-                if not more_body:
-                    body_consumed = True
-                return {
-                    "type": "http.request",
-                    "body": chunk,
-                    "more_body": more_body,
-                }
-            if not body_consumed:
-                body_consumed = True
-                return {
-                    "type": "http.request",
-                    "body": b"",
-                    "more_body": False,
-                }
-            # All body consumed — deliver disconnect signal
-            return {"type": "http.disconnect"}
+            nonlocal content_offset, terminal_sent
+            if terminal_sent:
+                return {"type": "http.disconnect"}
+            if content is not None:
+                if content_offset < len(content):
+                    chunk = content[content_offset : content_offset + _CHUNK_SIZE]
+                    content_offset += len(chunk)
+                    return {
+                        "type": "http.request",
+                        "body": chunk,
+                        "more_body": True,
+                    }
+                terminal_sent = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            if stream_iter is not None:
+                try:
+                    if stream_is_async:
+                        chunk = await stream_iter.__anext__()
+                    else:
+                        chunk = next(stream_iter)
+                except (StopAsyncIteration, StopIteration):
+                    terminal_sent = True
+                    return {"type": "http.request", "body": b"", "more_body": False}
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("utf-8")
+                elif isinstance(chunk, (bytearray, memoryview)):
+                    chunk = bytes(chunk)
+                return {"type": "http.request", "body": chunk, "more_body": True}
+            terminal_sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
 
         async def send(message: dict) -> None:
             nonlocal status_code, headers
             if message["type"] == "http.response.start":
                 status_code = message["status"]
-                headers = [
-                    (
-                        name.decode() if isinstance(name, bytes) else name,
-                        value.decode() if isinstance(value, bytes) else value,
-                    )
-                    for name, value in message.get("headers", [])
-                ]
+                headers = list(message.get("headers", []))
             elif message["type"] == "http.response.body":
                 body_chunk = message.get("body", b"")
-                if body_chunk:
+                if body_chunk and request.method != "HEAD":
                     body_parts.append(body_chunk)
 
         try:
@@ -102,12 +113,20 @@ class ASGITransport(AsyncBaseTransport):
             return Response(500, content=b"Internal Server Error")
 
         body_bytes = b"".join(body_parts)
+        app_has_content_length = any(
+            (name.lower() if isinstance(name, bytes) else str(name).lower())
+            in ("content-length", b"content-length")
+            for name, _value in headers
+        )
 
-        return Response(
+        response = Response(
             status_code,
             headers=headers,
             content=body_bytes,
         )
+        if not app_has_content_length:
+            response.headers.pop("content-length", None)
+        return response
 
     def handle_request(self, request: Request) -> Response:
         """Sync variant — runs async app in an event loop."""
@@ -131,7 +150,7 @@ class ASGITransport(AsyncBaseTransport):
 
         scheme = url.scheme or "http"
         host = url.host or "localhost"
-        port = url.port or (443 if scheme == "https" else 80)
+        port = url.port
         path = url.path or "/"
 
         query_string = url.query or b""
@@ -146,7 +165,7 @@ class ASGITransport(AsyncBaseTransport):
 
         scope: dict[str, Any] = {
             "type": "http",
-            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "asgi": {"version": "3.0"},
             "http_version": "1.1",
             "method": request.method,
             "scheme": scheme,

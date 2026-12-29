@@ -88,3 +88,78 @@ class TestWSGITransport:
         with Client(transport=WSGITransport(script_app, script_name="/api")) as client:
             resp = client.get("http://testserver/test")
             assert resp.content == b"/api"
+
+class TestWSGITransportFidelity:
+    def test_environ_header_mapping_flags_and_write_callable(self):
+        import io
+
+        captured = {}
+        errors = io.StringIO()
+
+        def app(environ, start_response):
+            captured["environ"] = environ
+            write = start_response("200 OK", [("Content-Type", "text/plain")])
+            captured["write"] = write
+            write(b"ignored")
+            return [b"ab"]
+
+        with Client(transport=WSGITransport(app, wsgi_errors=errors)) as client:
+            resp = client.post(
+                "https://testserver/path?q=1",
+                headers={
+                    "Content-Type": "text/plain",
+                    "Content-Length": "2",
+                    "X-Custom": "v",
+                },
+                content=b"hi",
+            )
+
+        environ = captured["environ"]
+        assert environ["PATH_INFO"] == "/path"
+        assert environ["QUERY_STRING"] == "q=1"
+        assert environ["CONTENT_TYPE"] == "text/plain"
+        assert environ["CONTENT_LENGTH"] == "2"
+        assert environ["HTTP_X_CUSTOM"] == "v"
+        assert "HTTP_CONTENT_TYPE" not in environ
+        assert "HTTP_CONTENT_LENGTH" not in environ
+        assert "HTTPS" not in environ
+        assert environ["wsgi.url_scheme"] == "https"
+        assert environ["wsgi.multithread"] is True
+        assert environ["wsgi.input"].read() == b"hi"
+        assert environ["wsgi.errors"] is errors
+        assert callable(captured["write"])
+        assert resp.headers.raw == [(b"Content-Type", b"text/plain")]
+
+    def test_streaming_request_body_is_read_before_environ(self):
+        seen = {}
+
+        def app(environ, start_response):
+            seen["body"] = environ["wsgi.input"].read()
+            seen["transfer_encoding"] = environ.get("HTTP_TRANSFER_ENCODING")
+            start_response("200 OK", [("Content-Type", "text/plain")])
+            return [b"ok"]
+
+        with Client(transport=WSGITransport(app)) as client:
+            resp = client.post(
+                "http://testserver/",
+                content=(chunk for chunk in [b"a", b"b"]),
+            )
+
+        assert seen == {"body": b"ab", "transfer_encoding": "chunked"}
+        assert resp.headers.raw == [(b"Content-Type", b"text/plain")]
+
+    def test_app_supplied_content_length_is_preserved(self):
+        def app(environ, start_response):
+            start_response(
+                "200 OK",
+                [("Content-Type", "text/plain"), ("Content-Length", "2")],
+            )
+            return [b"ok"]
+
+        with Client(transport=WSGITransport(app)) as client:
+            resp = client.get("http://testserver/")
+
+        assert resp.headers.raw == [
+            (b"Content-Type", b"text/plain"),
+            (b"Content-Length", b"2"),
+        ]

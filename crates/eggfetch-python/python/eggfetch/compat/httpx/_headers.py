@@ -27,6 +27,9 @@ def _normalize_header_value(value, encoding: str | None = None) -> bytes:
     return value.encode(encoding or "ascii")
 
 
+_UNSET = object()
+
+
 class Headers(MutableMapping):
     """HTTPX-compatible Headers class.
 
@@ -221,10 +224,12 @@ class Headers(MutableMapping):
                 self.pop(key)
         self._list.extend(incoming._list)
 
-    def pop(self, name, default=None):
+    def pop(self, name, default=_UNSET):
         try:
             value = self[name]
         except KeyError:
+            if default is _UNSET:
+                raise
             return default
         del self[name]
         return value

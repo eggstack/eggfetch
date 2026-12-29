@@ -40,6 +40,7 @@ class MockTransport(AsyncBaseTransport, BaseTransport):
                 "Cannot use an async handler with a synchronous client. "
                 "Use AsyncClient instead."
             )
+        request.read()
         response = self._handler(request)
         if not isinstance(response, Response):
             raise TypeError(
@@ -59,6 +60,7 @@ class MockTransport(AsyncBaseTransport, BaseTransport):
         """
         if self._is_closed:
             raise RuntimeError("MockTransport is closed")
+        await request.aread()
         if asyncio.iscoroutinefunction(self._handler):
             response = await self._handler(request)
         else:

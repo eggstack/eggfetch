@@ -141,6 +141,15 @@ class TestHeadersMutation:
         val = h.pop("missing", "default")
         assert val == "default"
 
+    def test_pop_missing_raises_key_error(self):
+        h = Headers({"x-a": "1"})
+        with pytest.raises(KeyError):
+            h.pop("missing")
+
+    def test_pop_explicit_none_default(self):
+        h = Headers()
+        assert h.pop("missing", None) is None
+
     def test_clear(self):
         h = Headers({"x-a": "1"})
         h.clear()

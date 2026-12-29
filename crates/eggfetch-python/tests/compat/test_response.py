@@ -33,6 +33,18 @@ class TestResponseConstruction:
         resp = Response(200, json={"key": "value"})
         assert resp.json() == {"key": "value"}
 
+    def test_json_uses_httpx_compact_utf8_serialization(self):
+        resp = Response(200, json={"b": "\u00e9", "a": [1, 2]})
+        assert resp.content == '{"b":"\u00e9","a":[1,2]}'.encode("utf-8")
+        assert resp.headers.raw == [
+            (b"Content-Length", str(len(resp.content)).encode("ascii")),
+            (b"Content-Type", b"application/json"),
+        ]
+
+    def test_json_rejects_nan(self):
+        with pytest.raises(ValueError):
+            Response(200, json={"a": float("nan")})
+
     def test_html(self):
         resp = Response(200, html="<p>hi</p>")
         assert resp.text == "<p>hi</p>"

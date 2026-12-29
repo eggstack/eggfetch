@@ -4,6 +4,7 @@ import pytest
 
 from eggfetch.compat.httpx import Client, MockTransport, Request, Response, Timeout
 from eggfetch.compat.httpx._exceptions import RequestNotRead, StreamConsumed
+from eggfetch.compat.httpx._transports import BaseTransport
 
 
 def test_timeout_override_uses_httpx_mapping():
@@ -320,7 +321,11 @@ def test_unreplayable_body_fails_before_second_dispatch():
             return Response(307, headers={"Location": "/target"})
         return Response(200)
 
-    with Client(transport=MockTransport(handler), follow_redirects=True) as client:
+    class NonReadingTransport(BaseTransport):
+        def handle_request(self, request):
+            return handler(request)
+
+    with Client(transport=NonReadingTransport(), follow_redirects=True) as client:
         with pytest.raises(StreamConsumed):
             client.post(
                 "http://testserver/redirect",

@@ -3,18 +3,53 @@
 from __future__ import annotations
 
 import json as _json
+import os
+import stat
 import typing
-from collections.abc import Mapping
+from collections.abc import AsyncIterable, Iterable, Mapping
 from urllib.parse import urlencode
 
 from eggfetch.compat.httpx._urls import URL, QueryParams, _param_value_to_str
 from eggfetch.compat.httpx._headers import Headers
 from eggfetch.compat.httpx._cookies import Cookies
 from eggfetch.compat.httpx._exceptions import RequestNotRead, StreamConsumed
-from eggfetch.compat.httpx._stream import ByteStream
+from eggfetch.compat.httpx._stream import (
+    AsyncIteratorByteStream,
+    ByteStream,
+    IteratorByteStream,
+)
 
 if typing.TYPE_CHECKING:
     from typing import AsyncIterator, Iterator
+
+
+def _peek_filelike_length(stream) -> int | None:
+    try:
+        fd = stream.fileno()
+        metadata = os.fstat(fd)
+        # Pipes/devices report a stat size without a reliable body length.
+        if not stat.S_ISREG(metadata.st_mode):
+            return None
+        length = metadata.st_size
+    except (AttributeError, OSError):
+        try:
+            offset = stream.tell()
+            length = stream.seek(0, os.SEEK_END)
+            stream.seek(offset)
+        except (AttributeError, OSError):
+            return None
+    return length
+
+
+
+def _request_chunk_to_bytes(chunk) -> bytes:
+    if isinstance(chunk, bytes):
+        return chunk
+    if isinstance(chunk, (bytearray, memoryview)):
+        return bytes(chunk)
+    if isinstance(chunk, str):
+        return chunk.encode("utf-8")
+    return str(chunk).encode("utf-8")
 
 
 class Request:
@@ -91,66 +126,68 @@ class Request:
         self._http_version = "HTTP/1.1"
         self._is_stream_consumed = False
         self._stream_consumed = False
-        self._stream = stream
-
-        # Track whether the Cookie header was explicitly provided by the user.
-        # This is used during redirects to decide whether to carry the header
-        # or regenerate from the client jar.
-        self._explicit_cookie_header: str | None = None
-
-        # Build headers from user-provided value
-        if isinstance(headers, Headers):
-            self._headers = headers
-        else:
-            self._headers = Headers(headers)
-
-        # Capture explicit Cookie header before jar merge happens.
-        # Used during redirects to decide whether to carry or regenerate.
-        self._explicit_cookie_header = self._headers.get("cookie")
-
-        # Build params
-        if isinstance(params, QueryParams):
-            self._params = params
-        else:
-            self._params = QueryParams(params)
-
-        # Build cookies
-        if isinstance(cookies, Cookies):
-            self._cookies = cookies
-        else:
-            self._cookies = Cookies(cookies)
-
+        self._stream = None
         self._content: bytes | None = None
         self._files = None
         self._multipart_data = None
+        self._headers = Headers(headers)
+        self._explicit_cookie_header: str | None = self._headers.get("cookie")
+        self._params = params if isinstance(params, QueryParams) else QueryParams(params)
+        self._cookies = cookies if isinstance(cookies, Cookies) else Cookies(cookies)
+        self._extensions: dict = dict(extensions) if extensions is not None else {}
 
-        if has_content:
-            if hasattr(content, "read") and not isinstance(content, (bytes, bytearray)):
-                def _file_reader():
-                    while True:
-                        chunk = content.read(8192)
-                        if not chunk:
-                            break
-                        if isinstance(chunk, str):
-                            chunk = chunk.encode("utf-8")
-                        yield chunk
+        if params is None:
+            self._url = URL(url) if not isinstance(url, URL) else url
+        else:
+            self._url = URL(url, params=params)
 
-                self._stream = _file_reader()
-            elif hasattr(content, "__iter__") and not isinstance(content, (bytes, str)):
-                self._stream = content
+        if self._cookies:
+            self._cookies.set_cookie_header(self)
+
+        explicit_stream = stream is not None
+        default_headers: dict[str, str] = {}
+
+        if explicit_stream:
+            self._stream = stream
+        elif has_content:
+            if isinstance(content, (bytes, bytearray)):
+                self._content = bytes(content)
+                if self._content:
+                    default_headers["Content-Length"] = str(len(self._content))
+                self._stream = ByteStream(self._content)
+            elif isinstance(content, str):
+                self._content = content.encode("utf-8")
+                if self._content:
+                    default_headers["Content-Length"] = str(len(self._content))
+                self._stream = ByteStream(self._content)
+            elif isinstance(content, Iterable) and not isinstance(content, Mapping):
+                length = _peek_filelike_length(content)
+                if length is None:
+                    default_headers["Transfer-Encoding"] = "chunked"
+                else:
+                    default_headers["Content-Length"] = str(length)
+                self._stream = IteratorByteStream(content)
+                self._stream._eggfetch_known_length = length
+            elif isinstance(content, AsyncIterable):
+                default_headers["Transfer-Encoding"] = "chunked"
+                self._stream = AsyncIteratorByteStream(content)
             else:
-                self._content = content if isinstance(content, bytes) else content.encode("utf-8")
+                raise TypeError(
+                    f"Unexpected type for 'content', {type(content)!r}"
+                )
         elif has_json:
             self._content = _json.dumps(
-                json, separators=(",", ":"), ensure_ascii=False
+                json,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
             ).encode("utf-8")
-            if "content-type" not in self._headers:
-                self._headers["content-type"] = "application/json"
+            default_headers["Content-Length"] = str(len(self._content))
+            default_headers["Content-Type"] = "application/json"
+            self._stream = ByteStream(self._content)
         elif has_data and has_files:
-            # data + files → multipart: store both for later encoding
             self._files = files
             self._multipart_data = data
-            self._content = None
         elif has_data:
             if isinstance(data, Mapping):
                 plain_data = []
@@ -165,49 +202,60 @@ class Request:
                             (_param_value_to_str(key), _param_value_to_str(value))
                         )
                 self._content = urlencode(plain_data, doseq=True).encode("utf-8")
-                if "content-type" not in self._headers:
-                    self._headers["content-type"] = "application/x-www-form-urlencoded"
+                if data:
+                    default_headers["Content-Length"] = str(len(self._content))
+                    default_headers["Content-Type"] = "application/x-www-form-urlencoded"
             elif isinstance(data, (list, tuple)):
                 plain_data = [
                     (_param_value_to_str(key), _param_value_to_str(value))
                     for key, value in data
                 ]
                 self._content = urlencode(plain_data, doseq=True).encode("utf-8")
-                if "content-type" not in self._headers:
-                    self._headers["content-type"] = "application/x-www-form-urlencoded"
+                if data:
+                    default_headers["Content-Length"] = str(len(self._content))
+                    default_headers["Content-Type"] = "application/x-www-form-urlencoded"
             elif isinstance(data, str):
                 self._content = data.encode("utf-8")
+                if self._content:
+                    default_headers["Content-Length"] = str(len(self._content))
             elif isinstance(data, bytes):
                 self._content = data
+                if self._content:
+                    default_headers["Content-Length"] = str(len(self._content))
             else:
                 self._content = str(data).encode("utf-8")
+                if self._content:
+                    default_headers["Content-Length"] = str(len(self._content))
+            self._stream = ByteStream(self._content)
         elif has_files:
             self._files = files
-
-        if params is None:
-            self._url = URL(url) if not isinstance(url, URL) else url
         else:
-            self._url = URL(url, params=params)
+            self._content = b""
+            self._stream = ByteStream(b"")
 
-        if self._url.host is not None and not has_stream:
-            if "host" not in self._headers:
-                self._headers["host"] = self._url.netloc.decode("ascii")
+        if not explicit_stream:
+            for name, value in default_headers.items():
+                if name.lower() == "transfer-encoding" and "content-length" in self._headers:
+                    continue
+                self._headers.setdefault(name, value)
 
-        # Content-Length for encoded content
-        if self._content is not None:
-            if "content-length" not in self._headers:
-                self._headers["content-length"] = str(len(self._content))
-
-        elif (
-            self._files is None
-            and self._stream is None
-            and self._method in {"POST", "PUT", "PATCH"}
-        ):
-            if "content-length" not in self._headers and "transfer-encoding" not in self._headers:
-                self._headers["content-length"] = "0"
-
-        # Extensions
-        self._extensions: dict = extensions if extensions is not None else {}
+            auto_headers: list[tuple[str, str]] = []
+            if self._url.host is not None and "host" not in self._headers:
+                auto_headers.append(("Host", self._url.netloc.decode("ascii")))
+            has_content_length = (
+                "content-length" in self._headers or "transfer-encoding" in self._headers
+            )
+            if (
+                not has_content_length
+                and self._files is None
+                and self._method in {"POST", "PUT", "PATCH"}
+            ):
+                auto_headers.append(("Content-Length", "0"))
+            if auto_headers:
+                self._headers = Headers(
+                    [(name.encode("ascii"), value.encode("ascii")) for name, value in auto_headers]
+                    + self._headers.raw
+                )
 
     @staticmethod
     def _encode_files(files, data=None) -> bytes:
@@ -326,6 +374,10 @@ class Request:
     def method(self) -> str:
         return self._method
 
+    @method.setter
+    def method(self, value: str) -> None:
+        self._method = value
+
     @property
     def url(self) -> URL:
         return self._url
@@ -337,6 +389,10 @@ class Request:
     @property
     def headers(self) -> Headers:
         return self._headers
+
+    @headers.setter
+    def headers(self, value) -> None:
+        self._headers = value if isinstance(value, Headers) else Headers(value)
 
     @property
     def cookies(self) -> Cookies:
@@ -356,6 +412,10 @@ class Request:
     def stream(self):
         return self._stream
 
+    @stream.setter
+    def stream(self, value) -> None:
+        self._stream = value
+
     @property
     def files(self):
         return self._files
@@ -363,6 +423,10 @@ class Request:
     @property
     def extensions(self) -> dict:
         return self._extensions
+
+    @extensions.setter
+    def extensions(self, value: dict) -> None:
+        self._extensions = value if value is not None else {}
 
     @property
     def is_stream_consumed(self) -> bool:
@@ -382,12 +446,7 @@ class Request:
                 raise StreamConsumed()
             chunks: list[bytes] = []
             for chunk in self._stream:
-                if isinstance(chunk, bytes):
-                    chunks.append(chunk)
-                elif isinstance(chunk, str):
-                    chunks.append(chunk.encode("utf-8"))
-                else:
-                    chunks.append(str(chunk).encode("utf-8"))
+                chunks.append(_request_chunk_to_bytes(chunk))
             self._content = b"".join(chunks)
             self._is_stream_consumed = True
             self._stream_consumed = True
@@ -401,13 +460,12 @@ class Request:
             if self._stream_consumed:
                 raise StreamConsumed()
             chunks: list[bytes] = []
-            async for chunk in self._stream:  # type: ignore[union-attr]
-                if isinstance(chunk, bytes):
-                    chunks.append(chunk)
-                elif isinstance(chunk, str):
-                    chunks.append(chunk.encode("utf-8"))
-                else:
-                    chunks.append(str(chunk).encode("utf-8"))
+            if hasattr(self._stream, "__aiter__"):
+                async for chunk in self._stream:  # type: ignore[union-attr]
+                    chunks.append(_request_chunk_to_bytes(chunk))
+            else:
+                for chunk in self._stream:
+                    chunks.append(_request_chunk_to_bytes(chunk))
             self._content = b"".join(chunks)
             self._is_stream_consumed = True
             self._stream_consumed = True

@@ -278,12 +278,15 @@ pub(crate) fn extract_bytes_like(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<
 }
 
 /// Create a `RequestBody` from a Python sync iterable.
-pub fn python_iterable_to_request_body(iterator: Py<PyIterator>) -> eggfetch_core::RequestBody {
+pub fn python_iterable_to_request_body(
+    iterator: Py<PyIterator>,
+    length: Option<usize>,
+) -> eggfetch_core::RequestBody {
     use futures_util::stream;
 
     let state = PythonBodyIterator { iterator };
-    let stream = stream::unfold(Some(state), |state| async move {
-        let state = state?;
+    let stream = stream::unfold(Some((state, length)), |state| async move {
+        let (state, remaining) = state?;
         let result = match tokio::task::spawn_blocking(move || {
             let next_chunk = Python::attach(|py| {
                 let mut iterator = state.iterator.bind(py).clone();
@@ -315,12 +318,34 @@ pub fn python_iterable_to_request_body(iterator: Py<PyIterator>) -> eggfetch_cor
         let (state, next_chunk) = result;
 
         match next_chunk {
-            Ok(Some(chunk)) => Some((Ok(chunk), Some(state))),
+            Ok(Some(chunk)) => {
+                let next = match remaining {
+                    Some(n) => match n.checked_sub(chunk.len()) {
+                        Some(next) => Some(next),
+                        None => {
+                            return Some((
+                                Err(eggfetch_core::Error::Body(
+                                    "stream exceeds declared body length".into(),
+                                )),
+                                None,
+                            ));
+                        }
+                    },
+                    None => None,
+                };
+                Some((Ok(chunk), Some((state, next))))
+            }
+            Ok(None) if remaining.is_some_and(|n| n != 0) => Some((
+                Err(eggfetch_core::Error::Body(
+                    "stream ended before declared body length".into(),
+                )),
+                None,
+            )),
             Ok(None) => None,
             Err(error) => Some((Err(eggfetch_core::Error::Body(error.to_string())), None)),
         }
     });
-    eggfetch_core::RequestBody::from_stream(Box::pin(stream), None)
+    eggfetch_core::RequestBody::from_stream(Box::pin(stream), length)
 }
 
 /// Create a lazy request body from a Python asynchronous iterable.

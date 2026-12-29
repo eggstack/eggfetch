@@ -479,7 +479,11 @@ pub(crate) fn prepare_request<'py>(
                 body = Some(eggfetch_core::RequestBody::Bytes(bytes.into()));
             }
             PythonBodyKind::Sync(iterator) => {
-                body = Some(python_iterable_to_request_body(iterator));
+                // The compatibility wrapper measured a seekable file source
+                // without consuming it. Native iterables still cannot derive
+                // a length solely from a caller-provided Content-Length.
+                let length = compat_file_body_length(py, content)?;
+                body = Some(python_iterable_to_request_body(iterator, length));
             }
             PythonBodyKind::Async(_iterator) if !allow_async_body => {
                 return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
@@ -541,4 +545,27 @@ pub(crate) fn prepare_request<'py>(
         follow_redirects,
         max_redirects,
     })
+}
+
+fn compat_file_body_length(py: Python<'_>, content: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+    let modules = py.import("sys")?.getattr("modules")?;
+    let Ok(module) = modules.get_item("eggfetch.compat.httpx._stream") else {
+        return Ok(None);
+    };
+    let Ok(class) = module.getattr("IteratorByteStream") else {
+        return Ok(None);
+    };
+    if !content.is_instance(&class)? {
+        return Ok(None);
+    }
+    let value = content.getattr("_eggfetch_known_length")?;
+    if value.is_none() {
+        return Ok(None);
+    }
+    if value.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
+            "file body length must be an integer",
+        ));
+    }
+    value.extract::<usize>().map(Some)
 }

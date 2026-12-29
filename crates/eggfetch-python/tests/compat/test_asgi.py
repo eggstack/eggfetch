@@ -254,3 +254,135 @@ class TestASGITransport:
         assert [value for name, value in scope["headers"] if name == b"x-obs"] == [
             b"\x80", b"\xff",
         ]
+
+
+class TestASGITransportFidelity:
+    @pytest.mark.asyncio
+    async def test_duplicate_request_headers_and_scope_metadata(self):
+        scope_captured = []
+
+        async def capture_app(scope, receive, send):
+            scope_captured.append(scope)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        async with AsyncClient(
+            async_transport=ASGITransport(capture_app)
+        ) as client:
+            await client.get(
+                "http://testserver/path?q=1",
+                headers=[("X-Dup", "1"), ("X-Dup", "2"), ("x-a", "b")],
+            )
+
+        scope = scope_captured[0]
+        assert scope["raw_path"] == b"/path"
+        assert scope["query_string"] == b"q=1"
+        assert scope["server"] == ("testserver", None)
+        assert scope["asgi"] == {"version": "3.0"}
+        assert scope["headers"] == [
+            (b"host", b"testserver"),
+            (b"accept", b"*/*"),
+            (b"accept-encoding", b"gzip, deflate, br"),
+            (b"connection", b"keep-alive"),
+            (b"user-agent", b"python-httpx/0.28.1"),
+            (b"x-dup", b"1"),
+            (b"x-dup", b"2"),
+            (b"x-a", b"b"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_streaming_async_request_body_frames_and_disconnect(self):
+        messages = []
+
+        async def body():
+            yield b"one"
+            yield b"two"
+
+        async def capture_app(scope, receive, send):
+            while True:
+                message = await receive()
+                messages.append(message)
+                if message["type"] == "http.disconnect":
+                    break
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        async with AsyncClient(
+            async_transport=ASGITransport(capture_app)
+        ) as client:
+            await client.post("http://testserver/", content=body())
+
+        assert messages == [
+            {"type": "http.request", "body": b"one", "more_body": True},
+            {"type": "http.request", "body": b"two", "more_body": True},
+            {"type": "http.request", "body": b"", "more_body": False},
+            {"type": "http.disconnect"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_response_headers_preserved_and_content_length_not_injected(self):
+        async def response_app(scope, receive, send):
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 200,
+                    "headers": [
+                        (b"content-type", b"text/plain"),
+                        (b"content-type", b"text/html"),
+                        (b"x-raw", b"caf\xe9"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        async with AsyncClient(
+            async_transport=ASGITransport(response_app)
+        ) as client:
+            resp = await client.get("http://testserver/")
+
+        assert resp.headers.raw == [
+            (b"content-type", b"text/plain"),
+            (b"content-type", b"text/html"),
+            (b"x-raw", b"caf\xe9"),
+        ]
+        assert resp.content == b"ok"
+
+    @pytest.mark.asyncio
+    async def test_head_response_body_is_suppressed(self):
+        async def response_app(scope, receive, send):
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 200,
+                    "headers": [(b"content-length", b"5")],
+                }
+            )
+            await send({"type": "http.response.body", "body": b"hello"})
+
+        async with AsyncClient(
+            async_transport=ASGITransport(response_app)
+        ) as client:
+            resp = await client.head("http://testserver/")
+
+        assert resp.content == b""
+        assert resp.headers.raw == [(b"content-length", b"5")]
+
+    @pytest.mark.asyncio
+    async def test_custom_port_preserved_in_scope_server(self):
+        scope_captured = []
+
+        async def capture_app(scope, receive, send):
+            scope_captured.append(scope)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        async with AsyncClient(
+            async_transport=ASGITransport(capture_app)
+        ) as client:
+            await client.get("https://example.com:8443/a%20b?x=y")
+
+        scope = scope_captured[0]
+        assert scope["server"] == ("example.com", 8443)
+        assert scope["path"] == "/a b"
+        assert scope["raw_path"] == b"/a%20b"
+        assert scope["query_string"] == b"x=y"

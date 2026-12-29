@@ -281,3 +281,71 @@ class TestResponseExtensionIsolation:
             resp = client.get("http://example.com/")
 
         assert captured[0].extensions.get("timeout") == {"connect": 10.0, "read": 10.0, "write": 10.0, "pool": 10.0}
+
+class TestTimeoutExtensionParity:
+    def test_build_request_sets_default_and_kwarg_timeout_extensions(self):
+        with Client(transport=MockTransport(lambda r: Response(200)), timeout=5) as client:
+            default = client.build_request("GET", "http://example.com/")
+            override = client.build_request("GET", "http://example.com/", timeout=2)
+            disabled = client.build_request("GET", "http://example.com/", timeout=None)
+            explicit = client.build_request(
+                "GET",
+                "http://example.com/",
+                extensions={"timeout": {"connect": 1}},
+            )
+        assert default.extensions["timeout"] == {
+            "connect": 5, "read": 5, "write": 5, "pool": 5,
+        }
+        assert override.extensions["timeout"] == {
+            "connect": 2, "read": 2, "write": 2, "pool": 2,
+        }
+        assert disabled.extensions["timeout"] == {
+            "connect": None, "read": None, "write": None, "pool": None,
+        }
+        assert explicit.extensions["timeout"] == {"connect": 1}
+
+    def test_send_timeout_override_replaces_request_extension(self):
+        seen = []
+
+        def handler(request):
+            seen.append(dict(request.extensions.get("timeout")))
+            return Response(200, content=b"ok")
+
+        with Client(transport=MockTransport(handler), timeout=5) as client:
+            client.get("http://example.com/", timeout=None)
+            client.get("http://example.com/", timeout=2)
+            req = client.build_request("GET", "http://example.com/", timeout=3)
+            client.send(req, timeout=None)
+
+        assert seen == [
+            {"connect": None, "read": None, "write": None, "pool": None},
+            {"connect": 2, "read": 2, "write": 2, "pool": 2},
+            {"connect": None, "read": None, "write": None, "pool": None},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_async_timeout_extensions_and_send_override(self):
+        seen = []
+
+        def handler(request):
+            seen.append(dict(request.extensions.get("timeout")))
+            return Response(200, content=b"ok")
+
+        async with AsyncClient(
+            async_transport=MockTransport(handler),
+            timeout=5,
+        ) as client:
+            default = client.build_request("GET", "http://example.com/")
+            await client.get("http://example.com/", timeout=None)
+            await client.get("http://example.com/", timeout=2)
+            req = client.build_request("GET", "http://example.com/", timeout=3)
+            await client.send(req, timeout=None)
+
+        assert default.extensions["timeout"] == {
+            "connect": 5, "read": 5, "write": 5, "pool": 5,
+        }
+        assert seen == [
+            {"connect": None, "read": None, "write": None, "pool": None},
+            {"connect": 2, "read": 2, "write": 2, "pool": 2},
+            {"connect": None, "read": None, "write": None, "pool": None},
+        ]
