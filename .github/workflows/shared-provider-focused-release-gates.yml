@@ -1,0 +1,89 @@
+name: EggFetch exact shared-provider focused release gates
+on:
+  push:
+    branches: [work/shared-provider-focused-release-gates]
+    paths: [.github/workflows/shared-provider-focused-release-gates.yml]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: -D warnings
+jobs:
+  facades:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5db93560f4884768474dfc05262d0d0bae9096cd
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.14"
+      - name: Install canonical reference dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "5db93560f4884768474dfc05262d0d0bae9096cd"
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install -r scripts/ci-requirements.txt -r compat/httpx/0.28.1/requirements.txt -r compat/httpx2/2.12.0/requirements.txt
+      - name: Run canonical selected gate functions (not full Tier 2)
+        run: |
+          source .venv/bin/activate
+          # Load the canonical function definitions without the CLI dispatcher.
+          # The frozen source, tests, and gate bodies remain unmodified.
+          test "$(grep -c '^MODE=' scripts/check.sh)" = 1
+          sed '/^MODE=/,$d' scripts/check.sh > scripts/.focused-stage-c.sh
+          trap 'rm -f scripts/.focused-stage-c.sh' EXIT
+          source scripts/.focused-stage-c.sh
+          require_python_env
+          tier1_python_build
+          tier2_full_compat
+          tier2_api_manifest
+          git diff --exit-code
+  rust-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5db93560f4884768474dfc05262d0d0bae9096cd
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Install exact oracle tools
+        run: |
+          test "$(git rev-parse HEAD)" = "5db93560f4884768474dfc05262d0d0bae9096cd"
+          rustup toolchain install nightly-2026-05-07 --profile minimal
+          cargo install cargo-public-api --version 0.52.0 --locked
+          cargo install cargo-semver-checks --version 0.49.0 --locked
+          git cat-file -e 05f14f442dba697d7c140ead552e87f126ceac6b^{commit}
+          cargo-public-api --version
+          cargo-semver-checks --version
+      - name: Canonical eight-profile oracle and default semver
+        run: |
+          python3 scripts/test_rust_public_api_oracle.py
+          python3 scripts/check_rust_public_api.py
+          git diff --exit-code
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5db93560f4884768474dfc05262d0d0bae9096cd
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: "1.98.1"
+      - name: Canonical security preflight
+        run: |
+          test "$(git rev-parse HEAD)" = "5db93560f4884768474dfc05262d0d0bae9096cd"
+          cargo install cargo-deny --version 0.19.0 --locked
+          cargo install cargo-audit --version 0.22.2 --locked
+          ./scripts/check_security.sh
+          git diff --exit-code
