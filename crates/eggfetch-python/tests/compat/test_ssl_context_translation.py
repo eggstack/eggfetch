@@ -243,6 +243,17 @@ class TestPrivateSSLContextExport:
         client = NativeClient(verify=ctx)
         client.close()
 
+    def test_unrepresentable_max_version_fails_before_dispatch(self):
+        from eggfetch import Client as NativeClient
+        from eggfetch._ssl_context import _export_ssl_context_state
+
+        ctx = ssl.create_default_context()
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_1
+        payload = _export_ssl_context_state(ctx)
+        assert payload["classification"] == "unrepresentable"
+        with pytest.raises(TypeError, match="cannot safely translate"):
+            NativeClient(verify=ctx)
+
     def test_export_helper_mtls_provenance(self):
         from eggfetch._ssl_context import (
             _eggfetch_ssl_registry,
@@ -603,6 +614,92 @@ class TestClassification:
 
         ctx = ssl.create_default_context()
         assert _classify_context(ctx) == Classification.EXACTLY_REPRESENTABLE
+
+    def test_max_version_tls11_rejected(self):
+        from eggfetch.compat.httpx._ssl_context import (
+            Classification,
+            _classify_context,
+        )
+
+        ctx = ssl.create_default_context()
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_1
+        assert _classify_context(ctx) == Classification.UNREPRESENTABLE
+
+    def test_out_of_range_version_snapshots_rejected(self):
+        from eggfetch.compat.httpx._ssl_context import (
+            Classification,
+            _classify_context,
+            snapshot_context,
+        )
+
+        ctx = ssl.create_default_context()
+        for attr, value in (("min_version", 773), ("max_version", 769)):
+            snap = snapshot_context(ctx)
+            setattr(snap, attr, value)
+            assert _classify_context(ctx, snap) == Classification.UNREPRESENTABLE
+
+    def test_cert_none_custom_cipher_policy_rejected(self):
+        from eggfetch.compat.httpx._ssl_context import (
+            Classification,
+            _classify_context,
+            context_to_eggfetch_kwargs,
+        )
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.set_ciphers("AES256-SHA")
+        assert _classify_context(ctx) == Classification.UNREPRESENTABLE
+        with pytest.raises(TypeError, match="cannot safely translate"):
+            context_to_eggfetch_kwargs(ctx)
+
+    def test_cert_none_security_option_rejected(self):
+        from eggfetch.compat.httpx._ssl_context import (
+            Classification,
+            _classify_context,
+        )
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.options |= ssl.OP_NO_TICKET
+        assert _classify_context(ctx) == Classification.UNREPRESENTABLE
+
+    def test_cert_none_subclass_rejected(self):
+        from eggfetch.compat.httpx._ssl_context import (
+            Classification,
+            _classify_context,
+            context_to_eggfetch_kwargs,
+        )
+
+        class CustomSSLContext(ssl.SSLContext):
+            pass
+
+        ctx = CustomSSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        assert _classify_context(ctx) == Classification.UNREPRESENTABLE
+        with pytest.raises(TypeError, match="cannot safely translate"):
+            context_to_eggfetch_kwargs(ctx)
+
+    def test_registered_passthrough_subclass_with_custom_ca_rejected(self):
+        import certifi
+
+        from eggfetch.compat.httpx._ssl_context import (
+            Classification,
+            _classify_context,
+            context_to_eggfetch_kwargs,
+        )
+
+        class CustomSSLContext(ssl.SSLContext):
+            pass
+
+        ctx = CustomSSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations(cafile=certifi.where())
+        assert create_ssl_context(verify=ctx) is ctx
+        assert _classify_context(ctx) == Classification.UNREPRESENTABLE
+        with pytest.raises(TypeError, match="cannot safely translate"):
+            context_to_eggfetch_kwargs(ctx)
 
 
 

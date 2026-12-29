@@ -239,15 +239,9 @@ def _classify_context(
     # Two version systems: default sentinels (-2 min/-1 max) and explicit wire
     # constants (TLS 1.2=771, 1.3=772). Only 1.2/1.3 are representable by
     # rustls; sentinels are safe and must not reject.
-    _TLS_1_2_WIRE = 771
-    _TLS_1_3_WIRE = 772
-    if snapshot.min_version is not None:
-        if snapshot.min_version > 0 and snapshot.min_version < _TLS_1_2_WIRE:
-            # Explicit version below TLS 1.2 (e.g., TLSv1_1=770, TLSv1=769)
-            return Classification.UNREPRESENTABLE
-    if snapshot.max_version is not None:
-        if snapshot.max_version > _TLS_1_3_WIRE:
-            # Explicit version above TLS 1.3
+    representable_versions = (771, 772)
+    for version in (snapshot.min_version, snapshot.max_version):
+        if version is not None and version > 0 and version not in representable_versions:
             return Classification.UNREPRESENTABLE
 
     if snapshot.verify_mode == ssl.CERT_NONE:
@@ -255,10 +249,7 @@ def _classify_context(
             # CERT_NONE + check_hostname is an invalid combination in
             # modern Python but we should still reject it.
             return Classification.UNREPRESENTABLE
-        # CERT_NONE with hostname disabled: representable (dangerous mode)
-        return Classification.REPRESENTABLE_WITH_DEFAULTS
-
-    if snapshot.verify_mode != ssl.CERT_REQUIRED:
+    elif snapshot.verify_mode != ssl.CERT_REQUIRED:
         # Unknown verify mode value
         return Classification.UNREPRESENTABLE
 
@@ -293,23 +284,15 @@ def _classify_context(
     # External contexts can hide client certs or ALPN mutations, so reject
     # non-standard subclasses (class_name != "SSLContext"); plain SSLContext
     # instances are observable enough for bounded translation.
-    if not _eggfetch_ssl_registry.is_eggfetch_context(ctx):
-        if snapshot.class_name != "SSLContext":
-            return Classification.UNREPRESENTABLE
+    if snapshot.class_name != "SSLContext":
+        return Classification.UNREPRESENTABLE
 
-    # Custom CAs are passed as DER anchors regardless of count, so rustls
-    # builds an exact trust store; no default-store comparison is needed.
-    if snapshot.ca_certs_der:
-        return Classification.EXACTLY_REPRESENTABLE
+    if snapshot.verify_mode == ssl.CERT_NONE:
+        # CERT_NONE with hostname disabled: representable (dangerous mode)
+        return Classification.REPRESENTABLE_WITH_DEFAULTS
 
-    # A standard ``ssl.SSLContext`` subclass (e.g. ``create_default_context()``
-    # with no custom trust) uses system/WebPKI roots and is exactly
-    # representable.
-    if snapshot.class_name == "SSLContext":
-        return Classification.EXACTLY_REPRESENTABLE
-
-    # Unknown subclass or third-party context: conservative rejection.
-    return Classification.UNREPRESENTABLE
+    # Custom CAs are passed as DER anchors; default trust maps to native roots.
+    return Classification.EXACTLY_REPRESENTABLE
 
 
 
