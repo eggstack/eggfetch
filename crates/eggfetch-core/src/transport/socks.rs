@@ -89,6 +89,7 @@ pub(crate) async fn socks5_handshake(
     remaining_total: Option<std::time::Duration>,
     pinned_targets: Option<&[std::net::SocketAddr]>,
 ) -> Result<tokio::net::TcpStream> {
+    let dest_host = crate::transport::strip_ipv6_brackets(dest_host);
     // Overflow expires the deadline; dropping it would make the handshake unbounded.
     let now = std::time::Instant::now();
     let deadline = remaining_total.map(|duration| now.checked_add(duration).unwrap_or(now));

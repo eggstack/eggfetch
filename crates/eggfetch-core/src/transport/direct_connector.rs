@@ -20,10 +20,7 @@ use crate::error::Error;
 pub(crate) fn tls_server_name(
     host: &str,
 ) -> std::result::Result<tokio_rustls::rustls::pki_types::ServerName<'static>, String> {
-    let ip_host = host
-        .strip_prefix('[')
-        .and_then(|value| value.strip_suffix(']'))
-        .unwrap_or(host);
+    let ip_host = crate::transport::strip_ipv6_brackets(host);
     if let Ok(ip) = ip_host.parse::<std::net::IpAddr>() {
         return Ok(tokio_rustls::rustls::pki_types::ServerName::IpAddress(
             ip.into(),
@@ -433,7 +430,8 @@ impl Service<Uri> for DirectConnector {
             let addresses = if let Some(addresses) = resolved_addresses {
                 addresses.to_vec()
             } else {
-                match tokio::net::lookup_host((host.as_str(), port)).await {
+                let lookup_host = crate::transport::strip_ipv6_brackets(host.as_str());
+                match tokio::net::lookup_host((lookup_host, port)).await {
                     Ok(addrs) => addrs.collect(),
                     Err(e) => {
                         if let Some(ref m) = metrics {

@@ -186,6 +186,35 @@ fn short_value_option() -> SocketOption {
 }
 
 #[tokio::test]
+async fn test_direct_connector_resolves_ipv6_literal_host() {
+    let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+        return;
+    };
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 1024];
+        let _ = stream.read(&mut request).await;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await
+            .unwrap();
+    });
+
+    let client = Client::builder()
+        .socket_options(vec![tcp_nodelay_option()])
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+    let url = format!("http://[::1]:{}/ipv6", address.port());
+    let mut response = client.get(&url).unwrap().send().await.unwrap();
+    assert_eq!(response.bytes().await.unwrap(), "ok");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn test_pool_isolation_different_socket_options() {
     let mut server = TestServer::start(&TestServerConfig::default());
     let url = server.url();

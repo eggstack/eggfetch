@@ -212,6 +212,13 @@ pub(crate) mod http3;
 /// The ALPN protocol identifier for HTTP/2.
 pub(crate) const ALPN_HTTP2: &[u8] = b"h2";
 
+/// Strip brackets from an IPv6 literal URI host.
+pub(crate) fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 /// Whether the negotiated ALPN protocol selects HTTP/2.
 pub(crate) fn negotiated_http2(alpn: Option<&[u8]>) -> bool {
     alpn.is_some_and(|protocol| protocol == ALPN_HTTP2)

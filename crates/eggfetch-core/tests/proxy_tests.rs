@@ -660,7 +660,13 @@ struct EchoHttpServer {
 
 impl EchoHttpServer {
     async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::start_on("127.0.0.1:0")
+            .await
+            .expect("echo server should bind")
+    }
+
+    async fn start_on(bind_addr: &str) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(bind_addr).await?;
         let port = listener.local_addr().unwrap().port();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
@@ -681,10 +687,10 @@ impl EchoHttpServer {
             }
         });
 
-        Self {
+        Ok(Self {
             port,
             shutdown: shutdown_tx,
-        }
+        })
     }
 
     fn url(&self) -> String {
@@ -3162,6 +3168,8 @@ async fn handle_socks5_connection(
 
     let dest_addr = if dest_host == "localhost" {
         format!("127.0.0.1:{dest_port}")
+    } else if let Ok(ip) = dest_host.parse::<std::net::Ipv6Addr>() {
+        format!("[{ip}]:{dest_port}")
     } else {
         format!("{dest_host}:{dest_port}")
     };
@@ -3485,6 +3493,70 @@ async fn test_socks5_remote_dns() {
 
     socks_server.shutdown();
     http_server.shutdown();
+}
+
+#[tokio::test]
+async fn socks5_ipv6_literal_destination_uses_ipv6_address_type() {
+    let Ok(echo) = EchoHttpServer::start_on("[::1]:0").await else {
+        return;
+    };
+    let socks_server = Socks5Server::start(Socks5Config::default()).await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&socks_server.url()).unwrap())
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+
+    let mut response = client
+        .get(&format!("http://[::1]:{}/socks-ipv6", echo.port))
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("/socks-ipv6"), "got: {body}");
+    assert_eq!(
+        socks_server.last_connect(),
+        Some(("::1".to_owned(), echo.port, 0x04))
+    );
+
+    socks_server.shutdown();
+    echo.shutdown();
+}
+
+#[tokio::test]
+async fn socks5h_ipv6_literal_destination_uses_ipv6_address_type() {
+    let Ok(echo) = EchoHttpServer::start_on("[::1]:0").await else {
+        return;
+    };
+    let socks_server = Socks5Server::start(Socks5Config::default()).await;
+    let client = Client::builder()
+        .proxy(Proxy::all(&socks_server.url_remote_dns()).unwrap())
+        .timeout(Timeout {
+            total: Some(Duration::from_secs(5)),
+            ..Default::default()
+        })
+        .build();
+
+    let mut response = client
+        .get(&format!("http://[::1]:{}/socks5h-ipv6", echo.port))
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("/socks5h-ipv6"), "got: {body}");
+    assert_eq!(
+        socks_server.last_connect(),
+        Some(("::1".to_owned(), echo.port, 0x04))
+    );
+
+    socks_server.shutdown();
+    echo.shutdown();
 }
 
 #[tokio::test]
