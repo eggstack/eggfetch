@@ -135,3 +135,38 @@ facades/downstream/security and full installed wheel/sdist matrix.
 No package or native platform qualification transfers automatically.
 Preserve current main's compatibility and security fixes. Do not
 retry old missing macOS jobs to qualify this new combined source.
+
+### Dec 29 release-repair executable freeze (PR #39)
+
+The automatic native Python discovery implementation is already on main
+(PR #37); this corrective PR does not change that default. The frozen
+executable candidate is `88772c085f628f93940c3009483464a17b36dae3`, tree
+`eda69ffa0fc59ed0512ec8fa2398e7c293c69c82`, with the unchanged Cargo.lock
+blob `505cf88bd0a604f53ae1d9517dc6e88fc0c51945`.
+
+- [Ordinary CI](https://github.com/eggstack/eggfetch/actions/runs/52437642020)
+  and all three [focused core, installed and independent interoperability
+  gates](https://github.com/eggstack/eggfetch/actions/runs/52437641944) passed.
+- [Stage C](https://github.com/eggstack/eggfetch/actions/runs/52437651065)
+  passed extended, security and required profiles (2387 passed, one
+  approved skip each). The Rust API oracle passed all eight profiles
+  and 223 semver checks (30 skipped).
+- [Full wheel and sdist rehearsal](https://github.com/eggstack/eggfetch/actions/runs/52437658630)
+  passed: 32 wheels, one sdist and assembled artifact 18117111580,
+  SHA-256 `2f23fd59b823ea1d6adf5849c4be7bbab6381f800912ae6048daaadcbe86103f`.
+  No publication.
+- [Installed native platform gate](https://github.com/eggstack/eggfetch/actions/runs/52437654097)
+  explicitly checks out the freeze above. Merge requires completed success
+  on Linux ARM, Windows and actual Apple Silicon, including the Mac
+  retry (job 162282107160); a canceled job does not count as proof.
+  The run and its job conclusions are the authoritative platform evidence.
+
+The separate earlier IPv6 loopback/process IPv4 socket-denial evidence is
+not a true IPv6-only network qualification. That limitation remains
+explicitly unqualified, as does receipt of an early H3 response during an
+indefinitely stalled request producer. HTTP/3 remains experimental and
+outside the facade Stage C support decision. The exact current native
+operator opt-out is `http3=False` (optionally `http2=True`); `http3=True`
+remains strict H3. A cold one-shot CLI invocation and HTTPX/HTTPX2
+facades retain their prior behavior. The recorded qualification and merge
+are not authorization for tagging or publishing a release.

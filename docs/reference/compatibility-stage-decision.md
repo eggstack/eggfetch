@@ -5,7 +5,7 @@
 The documented asyncio-supported public surfaces for `eggfetch.compat.httpx`
 (HTTPX 0.28.1) and `eggfetch.compat.httpx2` (HTTPX2 2.12.0) passed Stage C
 qualification on frozen executable SHA
-`fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` (2026-12-26), where the full compatibility, extended, package, and live
+`88772c085f628f93940c3009483464a17b36dae3` (2026-12-29), where the full compatibility, extended, package, and live
 security gates passed. The previous renewals and earlier bindings are
 historical. Facade qualification remains Python 3.10–3.14;
 3.15 wheel coverage is not facade qualification.

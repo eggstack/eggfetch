@@ -4,7 +4,49 @@ This record is the exact-SHA-bound status for the HTTPX 0.28.1 compatibility
 facade. Historical phase and corrective-pass records remain in the git history
 and referenced plans; counts below are only from the runs named here.
 
+## Stage C renewed after automatic HTTP/3 and compatibility repairs (2026-12-29)
+
+Both documented facades are **Stage C qualified (renewal)** on frozen executable
+SHA `88772c085f628f93940c3009483464a17b36dae3` (PR #39, tree
+`eda69ffa0fc59ed0512ec8fa2398e7c293c69c82`, base
+`02cb8c54c33c670f12c57b5af9424b99949dd17e`). The preceding
+`fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f` binding is historical.
+The intervening automatic HTTP/3, security, header, query, compatibility
+and lazy file-body changes required exact-SHA requalification.
+
+| Gate | Exact evidence |
+|---|---|
+| Tier 1 | [Ordinary CI](https://github.com/eggstack/eggfetch/actions/runs/52437642020), job 162212538900; frozen release validation [52437658630](https://github.com/eggstack/eggfetch/actions/runs/52437658630), job 162264211852, passed `./scripts/check.sh` |
+| Tier 2 | [52437651065](https://github.com/eggstack/eggfetch/actions/runs/52437651065), job 162212569515 — `./scripts/check.sh extended` passed, including both API manifests, eight Rust API profiles / 223 semver checks passed (30 skipped), downstream artifact manifest and `overall_pass: true`; both mandatory suites 2387 passed / 1 approved skip each |
+| Required compatibility profiles | Same Stage C workflow, job 162212569069 — installed frozen wheel, HTTPX 0.28.1 and HTTPX2 2.12.0 each 2387 passed / 1 approved google-genai skip |
+| Tier 3 | [52437658630](https://github.com/eggstack/eggfetch/actions/runs/52437658630), job 162264211852 — `./scripts/check.sh package`, wheel smoke, package content and installed-wheel typing gates passed |
+| Live security preflight | [52437651065](https://github.com/eggstack/eggfetch/actions/runs/52437651065), job 162212569459 passed |
+| Non-publishing distribution assembly | [52437658630](https://github.com/eggstack/eggfetch/actions/runs/52437658630) — 32 wheels and 1 sdist, assembled artifact 18117111580, archive SHA-256 `2f23fd59b823ea1d6adf5849c4be7bbab6381f800912ae6048daaadcbe86103f`, expires 2027-01-05T05:07:18Z |
+
+Stage C and package workflow trigger commits
+`daf0505dcabc88811273f614a552ffef0fc0424a` and
+`0fee5999f281be241569dd7c0cc8615bd645759d` are not the executable freeze:
+their jobs check out the exact frozen source above. Cargo.lock blob
+`505cf88bd0a604f53ae1d9517dc6e88fc0c51945` is unchanged. Required facade
+tests ran under CPython 3.14; facade scope remains Python 3.10–3.14,
+distinct from 3.15 distribution coverage.
+
+The release-repair candidate preserves raw header octets, duplicate
+occurrences, omitted-vs-explicit-empty URL params, and length-checked lazy
+file upload; unknown bodies cannot infer length from a caller header.
+The independent automatic HTTP/3 focused gates passed
+[52437641944](https://github.com/eggstack/eggfetch/actions/runs/52437641944).
+HTTP/3 remains a separate experimental support tier outside facade Stage C.
+No publication or new protocol default is authorized by this record.
+
+Any executable or validation-input change invalidates the binding; a
+docs/profile-only descendant does not (ADR-0003).
+
+---
+
 ## Stage C renewed after the code-quality pass (2026-12-26)
+
+> **Superseded 2026-12-29.** The latest renewal above is the live binding.
 
 Both documented facades are **Stage C qualified (renewal)** on frozen executable
 SHA `fbdea3a8dbea63cd8a39d77fae6db40ee1f2e54f`. The previous
