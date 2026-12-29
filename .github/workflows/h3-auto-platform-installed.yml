@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 9678a86ea8d24a119301bc3a7050137d5bece43a
+          ref: 88772c085f628f93940c3009483464a17b36dae3
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
@@ -39,7 +39,7 @@ jobs:
           python-version: "3.12"
       - name: Verify frozen source and native host architecture
         run: |
-          test "$(git rev-parse HEAD)" = 9678a86ea8d24a119301bc3a7050137d5bece43a
+          test "$(git rev-parse HEAD)" = 88772c085f628f93940c3009483464a17b36dae3
           test "$(git hash-object Cargo.lock)" = 505cf88bd0a604f53ae1d9517dc6e88fc0c51945
           rustc -vV
           python -c 'import platform; print(platform.platform(), platform.machine()); assert platform.machine().lower() == "${{ matrix.machine }}".lower()'
