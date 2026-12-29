@@ -7299,18 +7299,6 @@ review-milestone = "httpx2-baseline"
 id = "STRICT-H2-0467"
 category = "intentional-difference"
 symbol = "Headers"
-difference-type = "parameter-default"
-member = "pop.default"
-reference = "<object object>"
-candidate = "None"
-rationale = "Strict API comparator tracks exact current HTTPX facade signature difference at Headers.pop.default; runtime call compatibility is preserved."
-owner = "eggfetch-team"
-review-milestone = "httpx2-baseline"
-
-[[difference]]
-id = "STRICT-H2-0468"
-category = "intentional-difference"
-symbol = "Headers"
 difference-type = "return-annotation"
 member = "popitem"
 reference = "None"
@@ -7320,7 +7308,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0469"
+id = "STRICT-H2-0468"
 category = "intentional-difference"
 symbol = "Headers"
 difference-type = "parameter-name"
@@ -7332,7 +7320,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0470"
+id = "STRICT-H2-0469"
 category = "intentional-difference"
 symbol = "Headers"
 difference-type = "parameter-annotation"
@@ -7344,7 +7332,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0471"
+id = "STRICT-H2-0470"
 category = "intentional-difference"
 symbol = "Headers"
 difference-type = "parameter-default"
@@ -7356,7 +7344,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0472"
+id = "STRICT-H2-0471"
 category = "intentional-difference"
 symbol = "Headers"
 difference-type = "return-annotation"
@@ -7368,7 +7356,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0473"
+id = "STRICT-H2-0472"
 category = "intentional-difference"
 symbol = "Headers"
 difference-type = "parameter-annotation"
@@ -7380,7 +7368,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0474"
+id = "STRICT-H2-0473"
 category = "intentional-difference"
 symbol = "Headers"
 difference-type = "return-annotation"
@@ -7392,7 +7380,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0475"
+id = "STRICT-H2-0474"
 category = "intentional-difference"
 symbol = "InvalidURL"
 difference-type = "variadic-shape"
@@ -7404,7 +7392,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0476"
+id = "STRICT-H2-0475"
 category = "intentional-difference"
 symbol = "InvalidURL"
 difference-type = "variadic-shape"
@@ -7416,7 +7404,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0477"
+id = "STRICT-H2-0476"
 category = "intentional-difference"
 symbol = "Limits"
 difference-type = "parameter-annotation"
@@ -7428,7 +7416,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0478"
+id = "STRICT-H2-0477"
 category = "intentional-difference"
 symbol = "Limits"
 difference-type = "parameter-annotation"
@@ -7440,7 +7428,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0479"
+id = "STRICT-H2-0478"
 category = "intentional-difference"
 symbol = "Limits"
 difference-type = "parameter-annotation"
@@ -7452,7 +7440,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0480"
+id = "STRICT-H2-0479"
 category = "intentional-difference"
 symbol = "LocalProtocolError"
 difference-type = "variadic-shape"
@@ -7464,7 +7452,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0481"
+id = "STRICT-H2-0480"
 category = "intentional-difference"
 symbol = "LocalProtocolError"
 difference-type = "variadic-shape"
@@ -7476,7 +7464,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0482"
+id = "STRICT-H2-0481"
 category = "intentional-difference"
 symbol = "MockTransport"
 difference-type = "parameter-annotation"
@@ -7488,7 +7476,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0483"
+id = "STRICT-H2-0482"
 category = "intentional-difference"
 symbol = "NetworkError"
 difference-type = "variadic-shape"
@@ -7500,7 +7488,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0484"
+id = "STRICT-H2-0483"
 category = "intentional-difference"
 symbol = "NetworkError"
 difference-type = "variadic-shape"
@@ -7512,7 +7500,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0485"
+id = "STRICT-H2-0484"
 category = "intentional-difference"
 symbol = "Origin"
 difference-type = "parameter-annotation"
@@ -7524,7 +7512,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0486"
+id = "STRICT-H2-0485"
 category = "intentional-difference"
 symbol = "PoolTimeout"
 difference-type = "variadic-shape"
@@ -7536,7 +7524,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0487"
+id = "STRICT-H2-0486"
 category = "intentional-difference"
 symbol = "PoolTimeout"
 difference-type = "variadic-shape"
@@ -7548,7 +7536,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0488"
+id = "STRICT-H2-0487"
 category = "intentional-difference"
 symbol = "ProtocolError"
 difference-type = "variadic-shape"
@@ -7560,7 +7548,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0489"
+id = "STRICT-H2-0488"
 category = "intentional-difference"
 symbol = "ProtocolError"
 difference-type = "variadic-shape"
@@ -7572,7 +7560,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0490"
+id = "STRICT-H2-0489"
 category = "intentional-difference"
 symbol = "Proxy"
 difference-type = "parameter-annotation"
@@ -7584,7 +7572,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0491"
+id = "STRICT-H2-0490"
 category = "intentional-difference"
 symbol = "Proxy"
 difference-type = "parameter-annotation"
@@ -7596,7 +7584,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0492"
+id = "STRICT-H2-0491"
 category = "intentional-difference"
 symbol = "Proxy"
 difference-type = "parameter-annotation"
@@ -7608,7 +7596,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0493"
+id = "STRICT-H2-0492"
 category = "intentional-difference"
 symbol = "Proxy"
 difference-type = "parameter-annotation"
@@ -7620,7 +7608,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0494"
+id = "STRICT-H2-0493"
 category = "intentional-difference"
 symbol = "ProxyError"
 difference-type = "variadic-shape"
@@ -7632,7 +7620,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0495"
+id = "STRICT-H2-0494"
 category = "intentional-difference"
 symbol = "ProxyError"
 difference-type = "variadic-shape"
@@ -7644,7 +7632,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0496"
+id = "STRICT-H2-0495"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "parameter-annotation"
@@ -7656,7 +7644,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0497"
+id = "STRICT-H2-0496"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "parameter-annotation"
@@ -7668,7 +7656,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0498"
+id = "STRICT-H2-0497"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "parameter-annotation"
@@ -7680,7 +7668,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0499"
+id = "STRICT-H2-0498"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "return-annotation"
@@ -7692,7 +7680,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0500"
+id = "STRICT-H2-0499"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "parameter-annotation"
@@ -7704,7 +7692,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0501"
+id = "STRICT-H2-0500"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "parameter-annotation"
@@ -7716,7 +7704,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0502"
+id = "STRICT-H2-0501"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "return-annotation"
@@ -7728,7 +7716,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0503"
+id = "STRICT-H2-0502"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "return-annotation"
@@ -7740,7 +7728,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0504"
+id = "STRICT-H2-0503"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "return-annotation"
@@ -7752,7 +7740,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0505"
+id = "STRICT-H2-0504"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "parameter-annotation"
@@ -7764,7 +7752,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0506"
+id = "STRICT-H2-0505"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "return-annotation"
@@ -7776,7 +7764,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0507"
+id = "STRICT-H2-0506"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "return-annotation"
@@ -7788,7 +7776,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0508"
+id = "STRICT-H2-0507"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "parameter-annotation"
@@ -7800,7 +7788,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0509"
+id = "STRICT-H2-0508"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "return-annotation"
@@ -7812,7 +7800,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0510"
+id = "STRICT-H2-0509"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "parameter-annotation"
@@ -7824,7 +7812,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0511"
+id = "STRICT-H2-0510"
 category = "intentional-difference"
 symbol = "QueryParams"
 difference-type = "return-annotation"
@@ -7836,7 +7824,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0512"
+id = "STRICT-H2-0511"
 category = "intentional-difference"
 symbol = "ReadError"
 difference-type = "variadic-shape"
@@ -7848,7 +7836,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0513"
+id = "STRICT-H2-0512"
 category = "intentional-difference"
 symbol = "ReadError"
 difference-type = "variadic-shape"
@@ -7860,7 +7848,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0514"
+id = "STRICT-H2-0513"
 category = "intentional-difference"
 symbol = "ReadTimeout"
 difference-type = "variadic-shape"
@@ -7872,7 +7860,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0515"
+id = "STRICT-H2-0514"
 category = "intentional-difference"
 symbol = "ReadTimeout"
 difference-type = "variadic-shape"
@@ -7884,7 +7872,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0516"
+id = "STRICT-H2-0515"
 category = "intentional-difference"
 symbol = "RemoteProtocolError"
 difference-type = "variadic-shape"
@@ -7896,7 +7884,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0517"
+id = "STRICT-H2-0516"
 category = "intentional-difference"
 symbol = "RemoteProtocolError"
 difference-type = "variadic-shape"
@@ -7908,7 +7896,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0518"
+id = "STRICT-H2-0517"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -7920,7 +7908,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0519"
+id = "STRICT-H2-0518"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -7932,7 +7920,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0520"
+id = "STRICT-H2-0519"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -7944,7 +7932,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0521"
+id = "STRICT-H2-0520"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -7956,7 +7944,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0522"
+id = "STRICT-H2-0521"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -7968,7 +7956,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0523"
+id = "STRICT-H2-0522"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -7980,7 +7968,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0524"
+id = "STRICT-H2-0523"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -7992,7 +7980,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0525"
+id = "STRICT-H2-0524"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -8004,7 +7992,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0526"
+id = "STRICT-H2-0525"
 category = "intentional-difference"
 symbol = "Request"
 difference-type = "parameter-annotation"
@@ -8016,7 +8004,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0527"
+id = "STRICT-H2-0526"
 category = "intentional-difference"
 symbol = "RequestError"
 difference-type = "variadic-shape"
@@ -8028,7 +8016,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0528"
+id = "STRICT-H2-0527"
 category = "intentional-difference"
 symbol = "RequestError"
 difference-type = "variadic-shape"
@@ -8040,7 +8028,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0529"
+id = "STRICT-H2-0528"
 category = "intentional-difference"
 symbol = "RequestNotRead"
 difference-type = "variadic-shape"
@@ -8052,7 +8040,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0530"
+id = "STRICT-H2-0529"
 category = "intentional-difference"
 symbol = "RequestNotRead"
 difference-type = "variadic-shape"
@@ -8064,7 +8052,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0531"
+id = "STRICT-H2-0530"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-annotation"
@@ -8076,7 +8064,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0532"
+id = "STRICT-H2-0531"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-annotation"
@@ -8088,7 +8076,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0533"
+id = "STRICT-H2-0532"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-annotation"
@@ -8100,7 +8088,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0534"
+id = "STRICT-H2-0533"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-annotation"
@@ -8112,7 +8100,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0535"
+id = "STRICT-H2-0534"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-annotation"
@@ -8124,7 +8112,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0536"
+id = "STRICT-H2-0535"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-annotation"
@@ -8136,7 +8124,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0537"
+id = "STRICT-H2-0536"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-annotation"
@@ -8148,7 +8136,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0538"
+id = "STRICT-H2-0537"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-default"
@@ -8160,7 +8148,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0539"
+id = "STRICT-H2-0538"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "return-annotation"
@@ -8172,7 +8160,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0540"
+id = "STRICT-H2-0539"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "return-annotation"
@@ -8184,7 +8172,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0541"
+id = "STRICT-H2-0540"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-default"
@@ -8196,7 +8184,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0542"
+id = "STRICT-H2-0541"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-default"
@@ -8208,7 +8196,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0543"
+id = "STRICT-H2-0542"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-default"
@@ -8220,7 +8208,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0544"
+id = "STRICT-H2-0543"
 category = "intentional-difference"
 symbol = "Response"
 difference-type = "parameter-annotation"
@@ -8232,7 +8220,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0545"
+id = "STRICT-H2-0544"
 category = "intentional-difference"
 symbol = "ResponseNotRead"
 difference-type = "variadic-shape"
@@ -8244,7 +8232,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0546"
+id = "STRICT-H2-0545"
 category = "intentional-difference"
 symbol = "ResponseNotRead"
 difference-type = "variadic-shape"
@@ -8256,7 +8244,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0547"
+id = "STRICT-H2-0546"
 category = "intentional-difference"
 symbol = "SSEError"
 difference-type = "variadic-shape"
@@ -8268,7 +8256,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0548"
+id = "STRICT-H2-0547"
 category = "intentional-difference"
 symbol = "SSEError"
 difference-type = "variadic-shape"
@@ -8280,7 +8268,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0549"
+id = "STRICT-H2-0548"
 category = "intentional-difference"
 symbol = "StreamClosed"
 difference-type = "variadic-shape"
@@ -8292,7 +8280,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0550"
+id = "STRICT-H2-0549"
 category = "intentional-difference"
 symbol = "StreamClosed"
 difference-type = "variadic-shape"
@@ -8304,7 +8292,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0551"
+id = "STRICT-H2-0550"
 category = "intentional-difference"
 symbol = "StreamConsumed"
 difference-type = "variadic-shape"
@@ -8316,7 +8304,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0552"
+id = "STRICT-H2-0551"
 category = "intentional-difference"
 symbol = "StreamConsumed"
 difference-type = "variadic-shape"
@@ -8328,7 +8316,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0553"
+id = "STRICT-H2-0552"
 category = "intentional-difference"
 symbol = "StreamError"
 difference-type = "variadic-shape"
@@ -8340,7 +8328,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0554"
+id = "STRICT-H2-0553"
 category = "intentional-difference"
 symbol = "StreamError"
 difference-type = "variadic-shape"
@@ -8352,7 +8340,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0555"
+id = "STRICT-H2-0554"
 category = "intentional-difference"
 symbol = "Timeout"
 difference-type = "parameter-annotation"
@@ -8364,7 +8352,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0556"
+id = "STRICT-H2-0555"
 category = "intentional-difference"
 symbol = "Timeout"
 difference-type = "parameter-annotation"
@@ -8376,7 +8364,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0557"
+id = "STRICT-H2-0556"
 category = "intentional-difference"
 symbol = "Timeout"
 difference-type = "parameter-annotation"
@@ -8388,7 +8376,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0558"
+id = "STRICT-H2-0557"
 category = "intentional-difference"
 symbol = "Timeout"
 difference-type = "parameter-annotation"
@@ -8400,7 +8388,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0559"
+id = "STRICT-H2-0558"
 category = "intentional-difference"
 symbol = "Timeout"
 difference-type = "parameter-annotation"
@@ -8412,7 +8400,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0560"
+id = "STRICT-H2-0559"
 category = "intentional-difference"
 symbol = "TimeoutException"
 difference-type = "variadic-shape"
@@ -8424,7 +8412,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0561"
+id = "STRICT-H2-0560"
 category = "intentional-difference"
 symbol = "TimeoutException"
 difference-type = "variadic-shape"
@@ -8436,7 +8424,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0562"
+id = "STRICT-H2-0561"
 category = "intentional-difference"
 symbol = "TooManyRedirects"
 difference-type = "variadic-shape"
@@ -8448,7 +8436,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0563"
+id = "STRICT-H2-0562"
 category = "intentional-difference"
 symbol = "TooManyRedirects"
 difference-type = "variadic-shape"
@@ -8460,7 +8448,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0564"
+id = "STRICT-H2-0563"
 category = "intentional-difference"
 symbol = "TransportError"
 difference-type = "variadic-shape"
@@ -8472,7 +8460,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0565"
+id = "STRICT-H2-0564"
 category = "intentional-difference"
 symbol = "TransportError"
 difference-type = "variadic-shape"
@@ -8484,7 +8472,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0566"
+id = "STRICT-H2-0565"
 category = "intentional-difference"
 symbol = "URL"
 difference-type = "parameter-annotation"
@@ -8496,7 +8484,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0567"
+id = "STRICT-H2-0566"
 category = "intentional-difference"
 symbol = "URL"
 difference-type = "parameter-annotation"
@@ -8508,7 +8496,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0568"
+id = "STRICT-H2-0567"
 category = "intentional-difference"
 symbol = "URL"
 difference-type = "parameter-annotation"
@@ -8520,7 +8508,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0569"
+id = "STRICT-H2-0568"
 category = "intentional-difference"
 symbol = "URL"
 difference-type = "parameter-annotation"
@@ -8532,7 +8520,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0570"
+id = "STRICT-H2-0569"
 category = "intentional-difference"
 symbol = "URL"
 difference-type = "parameter-name"
@@ -8544,7 +8532,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0571"
+id = "STRICT-H2-0570"
 category = "intentional-difference"
 symbol = "UnsupportedProtocol"
 difference-type = "variadic-shape"
@@ -8556,7 +8544,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0572"
+id = "STRICT-H2-0571"
 category = "intentional-difference"
 symbol = "UnsupportedProtocol"
 difference-type = "variadic-shape"
@@ -8568,7 +8556,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0573"
+id = "STRICT-H2-0572"
 category = "intentional-difference"
 symbol = "WSGITransport"
 difference-type = "parameter-annotation"
@@ -8580,7 +8568,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0574"
+id = "STRICT-H2-0573"
 category = "intentional-difference"
 symbol = "WSGITransport"
 difference-type = "parameter-annotation"
@@ -8592,7 +8580,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0575"
+id = "STRICT-H2-0574"
 category = "intentional-difference"
 symbol = "WriteError"
 difference-type = "variadic-shape"
@@ -8604,7 +8592,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0576"
+id = "STRICT-H2-0575"
 category = "intentional-difference"
 symbol = "WriteError"
 difference-type = "variadic-shape"
@@ -8616,7 +8604,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0577"
+id = "STRICT-H2-0576"
 category = "intentional-difference"
 symbol = "WriteTimeout"
 difference-type = "variadic-shape"
@@ -8628,7 +8616,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0578"
+id = "STRICT-H2-0577"
 category = "intentional-difference"
 symbol = "WriteTimeout"
 difference-type = "variadic-shape"
@@ -8640,7 +8628,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0579"
+id = "STRICT-H2-0578"
 category = "intentional-difference"
 symbol = "codes"
 difference-type = "variadic-shape"
@@ -8652,7 +8640,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0580"
+id = "STRICT-H2-0579"
 category = "intentional-difference"
 symbol = "create_ssl_context"
 difference-type = "parameter-annotation"
@@ -8664,7 +8652,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0581"
+id = "STRICT-H2-0580"
 category = "intentional-difference"
 symbol = "create_ssl_context"
 difference-type = "parameter-annotation"
@@ -8676,7 +8664,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0582"
+id = "STRICT-H2-0581"
 category = "intentional-difference"
 symbol = "create_ssl_context"
 difference-type = "parameter-annotation"
@@ -8688,7 +8676,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0583"
+id = "STRICT-H2-0582"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8700,7 +8688,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0584"
+id = "STRICT-H2-0583"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8712,7 +8700,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0585"
+id = "STRICT-H2-0584"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8724,7 +8712,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0586"
+id = "STRICT-H2-0585"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8736,7 +8724,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0587"
+id = "STRICT-H2-0586"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8748,7 +8736,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0588"
+id = "STRICT-H2-0587"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8760,7 +8748,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0589"
+id = "STRICT-H2-0588"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8772,7 +8760,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0590"
+id = "STRICT-H2-0589"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8784,7 +8772,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0591"
+id = "STRICT-H2-0590"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8796,7 +8784,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0592"
+id = "STRICT-H2-0591"
 category = "intentional-difference"
 symbol = "delete"
 difference-type = "parameter-annotation"
@@ -8808,7 +8796,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0593"
+id = "STRICT-H2-0592"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8820,7 +8808,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0594"
+id = "STRICT-H2-0593"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8832,7 +8820,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0595"
+id = "STRICT-H2-0594"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8844,7 +8832,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0596"
+id = "STRICT-H2-0595"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8856,7 +8844,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0597"
+id = "STRICT-H2-0596"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8868,7 +8856,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0598"
+id = "STRICT-H2-0597"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8880,7 +8868,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0599"
+id = "STRICT-H2-0598"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8892,7 +8880,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0600"
+id = "STRICT-H2-0599"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8904,7 +8892,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0601"
+id = "STRICT-H2-0600"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8916,7 +8904,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0602"
+id = "STRICT-H2-0601"
 category = "intentional-difference"
 symbol = "get"
 difference-type = "parameter-annotation"
@@ -8928,7 +8916,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0603"
+id = "STRICT-H2-0602"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -8940,7 +8928,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0604"
+id = "STRICT-H2-0603"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -8952,7 +8940,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0605"
+id = "STRICT-H2-0604"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -8964,7 +8952,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0606"
+id = "STRICT-H2-0605"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -8976,7 +8964,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0607"
+id = "STRICT-H2-0606"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -8988,7 +8976,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0608"
+id = "STRICT-H2-0607"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -9000,7 +8988,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0609"
+id = "STRICT-H2-0608"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -9012,7 +9000,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0610"
+id = "STRICT-H2-0609"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -9024,7 +9012,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0611"
+id = "STRICT-H2-0610"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -9036,7 +9024,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0612"
+id = "STRICT-H2-0611"
 category = "intentional-difference"
 symbol = "head"
 difference-type = "parameter-annotation"
@@ -9048,7 +9036,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0613"
+id = "STRICT-H2-0612"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9060,7 +9048,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0614"
+id = "STRICT-H2-0613"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9072,7 +9060,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0615"
+id = "STRICT-H2-0614"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9084,7 +9072,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0616"
+id = "STRICT-H2-0615"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9096,7 +9084,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0617"
+id = "STRICT-H2-0616"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9108,7 +9096,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0618"
+id = "STRICT-H2-0617"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9120,7 +9108,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0619"
+id = "STRICT-H2-0618"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9132,7 +9120,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0620"
+id = "STRICT-H2-0619"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9144,7 +9132,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0621"
+id = "STRICT-H2-0620"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9156,7 +9144,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0622"
+id = "STRICT-H2-0621"
 category = "intentional-difference"
 symbol = "options"
 difference-type = "parameter-annotation"
@@ -9168,7 +9156,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0623"
+id = "STRICT-H2-0622"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9180,7 +9168,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0624"
+id = "STRICT-H2-0623"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9192,7 +9180,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0625"
+id = "STRICT-H2-0624"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9204,7 +9192,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0626"
+id = "STRICT-H2-0625"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9216,7 +9204,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0627"
+id = "STRICT-H2-0626"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9228,7 +9216,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0628"
+id = "STRICT-H2-0627"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9240,7 +9228,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0629"
+id = "STRICT-H2-0628"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9252,7 +9240,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0630"
+id = "STRICT-H2-0629"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9264,7 +9252,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0631"
+id = "STRICT-H2-0630"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9276,7 +9264,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0632"
+id = "STRICT-H2-0631"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9288,7 +9276,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0633"
+id = "STRICT-H2-0632"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9300,7 +9288,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0634"
+id = "STRICT-H2-0633"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9312,7 +9300,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0635"
+id = "STRICT-H2-0634"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9324,7 +9312,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0636"
+id = "STRICT-H2-0635"
 category = "intentional-difference"
 symbol = "patch"
 difference-type = "parameter-annotation"
@@ -9336,7 +9324,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0637"
+id = "STRICT-H2-0636"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9348,7 +9336,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0638"
+id = "STRICT-H2-0637"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9360,7 +9348,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0639"
+id = "STRICT-H2-0638"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9372,7 +9360,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0640"
+id = "STRICT-H2-0639"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9384,7 +9372,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0641"
+id = "STRICT-H2-0640"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9396,7 +9384,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0642"
+id = "STRICT-H2-0641"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9408,7 +9396,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0643"
+id = "STRICT-H2-0642"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9420,7 +9408,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0644"
+id = "STRICT-H2-0643"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9432,7 +9420,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0645"
+id = "STRICT-H2-0644"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9444,7 +9432,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0646"
+id = "STRICT-H2-0645"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9456,7 +9444,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0647"
+id = "STRICT-H2-0646"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9468,7 +9456,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0648"
+id = "STRICT-H2-0647"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9480,7 +9468,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0649"
+id = "STRICT-H2-0648"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9492,7 +9480,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0650"
+id = "STRICT-H2-0649"
 category = "intentional-difference"
 symbol = "post"
 difference-type = "parameter-annotation"
@@ -9504,7 +9492,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0651"
+id = "STRICT-H2-0650"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9516,7 +9504,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0652"
+id = "STRICT-H2-0651"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9528,7 +9516,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0653"
+id = "STRICT-H2-0652"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9540,7 +9528,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0654"
+id = "STRICT-H2-0653"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9552,7 +9540,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0655"
+id = "STRICT-H2-0654"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9564,7 +9552,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0656"
+id = "STRICT-H2-0655"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9576,7 +9564,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0657"
+id = "STRICT-H2-0656"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9588,7 +9576,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0658"
+id = "STRICT-H2-0657"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9600,7 +9588,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0659"
+id = "STRICT-H2-0658"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9612,7 +9600,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0660"
+id = "STRICT-H2-0659"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9624,7 +9612,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0661"
+id = "STRICT-H2-0660"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9636,7 +9624,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0662"
+id = "STRICT-H2-0661"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9648,7 +9636,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0663"
+id = "STRICT-H2-0662"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9660,7 +9648,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0664"
+id = "STRICT-H2-0663"
 category = "intentional-difference"
 symbol = "put"
 difference-type = "parameter-annotation"
@@ -9672,7 +9660,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0665"
+id = "STRICT-H2-0664"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9684,7 +9672,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0666"
+id = "STRICT-H2-0665"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9696,7 +9684,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0667"
+id = "STRICT-H2-0666"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9708,7 +9696,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0668"
+id = "STRICT-H2-0667"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9720,7 +9708,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0669"
+id = "STRICT-H2-0668"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9732,7 +9720,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0670"
+id = "STRICT-H2-0669"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9744,7 +9732,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0671"
+id = "STRICT-H2-0670"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9756,7 +9744,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0672"
+id = "STRICT-H2-0671"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9768,7 +9756,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0673"
+id = "STRICT-H2-0672"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9780,7 +9768,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0674"
+id = "STRICT-H2-0673"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9792,7 +9780,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0675"
+id = "STRICT-H2-0674"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9804,7 +9792,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0676"
+id = "STRICT-H2-0675"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9816,7 +9804,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0677"
+id = "STRICT-H2-0676"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9828,7 +9816,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0678"
+id = "STRICT-H2-0677"
 category = "intentional-difference"
 symbol = "query"
 difference-type = "parameter-annotation"
@@ -9840,7 +9828,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0679"
+id = "STRICT-H2-0678"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9852,7 +9840,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0680"
+id = "STRICT-H2-0679"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9864,7 +9852,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0681"
+id = "STRICT-H2-0680"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9876,7 +9864,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0682"
+id = "STRICT-H2-0681"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9888,7 +9876,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0683"
+id = "STRICT-H2-0682"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9900,7 +9888,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0684"
+id = "STRICT-H2-0683"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9912,7 +9900,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0685"
+id = "STRICT-H2-0684"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9924,7 +9912,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0686"
+id = "STRICT-H2-0685"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9936,7 +9924,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0687"
+id = "STRICT-H2-0686"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9948,7 +9936,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0688"
+id = "STRICT-H2-0687"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9960,7 +9948,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0689"
+id = "STRICT-H2-0688"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9972,7 +9960,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0690"
+id = "STRICT-H2-0689"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9984,7 +9972,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0691"
+id = "STRICT-H2-0690"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -9996,7 +9984,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0692"
+id = "STRICT-H2-0691"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -10008,7 +9996,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0693"
+id = "STRICT-H2-0692"
 category = "intentional-difference"
 symbol = "request"
 difference-type = "parameter-annotation"
@@ -10020,7 +10008,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0694"
+id = "STRICT-H2-0693"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10032,7 +10020,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0695"
+id = "STRICT-H2-0694"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10044,7 +10032,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0696"
+id = "STRICT-H2-0695"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10056,7 +10044,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0697"
+id = "STRICT-H2-0696"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10068,7 +10056,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0698"
+id = "STRICT-H2-0697"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10080,7 +10068,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0699"
+id = "STRICT-H2-0698"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10092,7 +10080,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0700"
+id = "STRICT-H2-0699"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10104,7 +10092,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0701"
+id = "STRICT-H2-0700"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10116,7 +10104,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0702"
+id = "STRICT-H2-0701"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10128,7 +10116,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0703"
+id = "STRICT-H2-0702"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10140,7 +10128,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0704"
+id = "STRICT-H2-0703"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10152,7 +10140,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0705"
+id = "STRICT-H2-0704"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10164,7 +10152,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0706"
+id = "STRICT-H2-0705"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10176,7 +10164,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0707"
+id = "STRICT-H2-0706"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10188,7 +10176,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0708"
+id = "STRICT-H2-0707"
 category = "intentional-difference"
 symbol = "stream"
 difference-type = "parameter-annotation"
@@ -10200,7 +10188,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0709"
+id = "STRICT-H2-0708"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10212,7 +10200,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0710"
+id = "STRICT-H2-0709"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10224,7 +10212,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0711"
+id = "STRICT-H2-0710"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10236,7 +10224,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0712"
+id = "STRICT-H2-0711"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10248,7 +10236,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0713"
+id = "STRICT-H2-0712"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10260,7 +10248,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0714"
+id = "STRICT-H2-0713"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10272,7 +10260,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0715"
+id = "STRICT-H2-0714"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10284,7 +10272,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0716"
+id = "STRICT-H2-0715"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10296,7 +10284,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0717"
+id = "STRICT-H2-0716"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10308,7 +10296,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0718"
+id = "STRICT-H2-0717"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10320,7 +10308,7 @@ owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
 
 [[difference]]
-id = "STRICT-H2-0719"
+id = "STRICT-H2-0718"
 category = "intentional-difference"
 symbol = "websocket"
 difference-type = "parameter-annotation"
@@ -10330,3 +10318,4 @@ candidate = "None"
 rationale = "Strict API comparator tracks exact current HTTPX facade signature difference at websocket.subprotocols; runtime call compatibility is preserved."
 owner = "eggfetch-team"
 review-milestone = "httpx2-baseline"
+

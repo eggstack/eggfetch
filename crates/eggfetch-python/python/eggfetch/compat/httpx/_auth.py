@@ -101,7 +101,7 @@ class BasicAuth(Auth):
         return f"Basic {encoded}"
 
     def auth_flow(self, request: Request) -> Generator[Request, Response, None]:
-        request.headers["authorization"] = self._build_auth_header()
+        request.headers["Authorization"] = self._build_auth_header()
         yield request
 
     def __repr__(self) -> str:
@@ -300,7 +300,7 @@ class DigestAuth(Auth):
             headers=request.headers,
             content=request.content,
         )
-        auth_request.headers["authorization"] = f"Digest {digest_header}"
+        auth_request.headers["Authorization"] = f"Digest {digest_header}"
 
         # Yield the authenticated request
         yield auth_request

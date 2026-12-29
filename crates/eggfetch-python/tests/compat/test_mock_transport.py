@@ -161,3 +161,68 @@ class TestBuildResponse:
     def test_build_with_headers(self):
         resp = _build_response(200, headers={"x-test": "yes"})
         assert resp.headers["x-test"] == "yes"
+
+class TestMockTransportRequestReading:
+    def test_sync_handler_sees_streamed_request_content(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request.content)
+            return Response(200)
+
+        with Client(transport=MockTransport(handler)) as client:
+            client.post(
+                "http://testserver/",
+                content=(chunk for chunk in [b"a", b"b"]),
+            )
+        assert seen == [b"ab"]
+
+    @pytest.mark.asyncio
+    async def test_async_handler_sees_streamed_request_content(self):
+        seen = []
+
+        async def body():
+            yield b"a"
+            yield b"b"
+
+        async def handler(request):
+            seen.append(request.content)
+            return Response(200)
+
+        async with AsyncClient(
+            async_transport=MockTransport(handler)
+        ) as client:
+            await client.post(
+                "http://testserver/",
+                content=body(),
+            )
+        assert seen == [b"ab"]
+
+    def test_transport_error_gets_request_context(self):
+        from eggfetch.compat.httpx._exceptions import ConnectError
+
+        def handler(request):
+            raise ConnectError("boom")
+
+        with Client(transport=MockTransport(handler)) as client:
+            with pytest.raises(ConnectError) as exc_info:
+                client.get("http://testserver/path")
+
+        assert exc_info.value.message == "boom"
+        assert str(exc_info.value.request.url) == "http://testserver/path"
+
+    @pytest.mark.asyncio
+    async def test_async_transport_error_gets_request_context(self):
+        from eggfetch.compat.httpx._exceptions import ConnectError
+
+        async def handler(request):
+            raise ConnectError("boom")
+
+        async with AsyncClient(
+            async_transport=MockTransport(handler)
+        ) as client:
+            with pytest.raises(ConnectError) as exc_info:
+                await client.get("http://testserver/path")
+
+        assert exc_info.value.message == "boom"
+        assert str(exc_info.value.request.url) == "http://testserver/path"

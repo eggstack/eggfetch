@@ -240,10 +240,10 @@ def _validate_transport_options(
 def _default_httpx_headers() -> Headers:
     """Return HTTPX-equivalent default headers."""
     headers = Headers()
-    headers["accept"] = "*/*"
-    headers["accept-encoding"] = "gzip, deflate, br"
-    headers["connection"] = "keep-alive"
-    headers["user-agent"] = "python-httpx/0.28.1"
+    headers["Accept"] = "*/*"
+    headers["Accept-Encoding"] = "gzip, deflate, br"
+    headers["Connection"] = "keep-alive"
+    headers["User-Agent"] = "python-httpx/0.28.1"
     return headers
 
 
@@ -363,6 +363,14 @@ def _convert_proxy(proxy):
     return None
 
 
+def _attach_request_context(exc, request) -> None:
+    if (
+        isinstance(exc, (RequestError, TransportError))
+        and getattr(exc, "_request", None) is None
+    ):
+        exc.request = request
+
+
 def _map_exception(native_exc, compat_request=None):
     msg = str(native_exc)
 
@@ -405,13 +413,15 @@ def _wrap_response(native_resp, compat_request=None, default_encoding="utf-8"):
     from datetime import timedelta
 
     status_code = native_resp.status_code
-    native_headers = native_resp.headers
-
-    header_list = []
-    if hasattr(native_headers, "multi_items"):
-        header_list = native_headers.multi_items()
-    elif hasattr(native_headers, "items"):
-        header_list = native_headers.items()
+    if isinstance(native_resp, Response):
+        header_list = native_resp.headers.raw
+    else:
+        native_headers = native_resp.headers
+        header_list = []
+        if hasattr(native_headers, "multi_items"):
+            header_list = native_headers.multi_items()
+        elif hasattr(native_headers, "items"):
+            header_list = native_headers.items()
     _overlay_wire_headers(header_list, native_resp)
 
     try:
@@ -437,18 +447,21 @@ def _wrap_response(native_resp, compat_request=None, default_encoding="utf-8"):
     resp = Response(
         status_code,
         headers=header_list,
-        content=content,
+        stream=ByteStream(content),
         request=compat_request,
         history=history,
         default_encoding=default_encoding,
         extensions=extensions if extensions else None,
     )
+    resp.read()
 
     start = compat_request.extensions.get("_eggfetch_started_at") if compat_request is not None else None
     if start is not None:
         resp.elapsed = timedelta(seconds=max(0.0, time.monotonic() - start))
     elif hasattr(native_resp, "elapsed") and native_resp.elapsed is not None:
         resp.elapsed = native_resp.elapsed
+    else:
+        resp.elapsed = timedelta(0)
 
     return resp
 
@@ -469,7 +482,7 @@ def _overlay_wire_headers(header_list, native_resp):
 def _wrap_streaming_response(native_resp, compat_request=None, default_encoding="utf-8"):
     if isinstance(native_resp, Response):
         status_code = native_resp.status_code
-        header_list = native_resp.headers.multi_items()
+        header_list = native_resp.headers.raw
         stream_obj = native_resp._stream
         history = native_resp.history or []
         existing_content = native_resp._content
@@ -739,9 +752,9 @@ def _prepare_cookie_header(request):
     if explicit and generated:
         names = {part.split("=", 1)[0].strip() for part in explicit.split(";")}
         additions = [part.strip() for part in generated.split(";") if part.split("=", 1)[0].strip() not in names]
-        request.headers["cookie"] = "; ".join([explicit, *additions]) if additions else explicit
+        request.headers["Cookie"] = "; ".join([explicit, *additions]) if additions else explicit
     elif explicit:
-        request.headers["cookie"] = explicit
+        request.headers["Cookie"] = explicit
 
 
 def _request_timeout(request, fallback):
@@ -1302,7 +1315,11 @@ class Client:
         merged_params = self._merge_params(kwargs.get("params"))
         merged_headers = self._merge_headers(kwargs.get("headers"))
         merged_cookies = self._merge_cookies(kwargs.get("cookies"))
-        merged_extensions = self._merge_extensions(kwargs.get("extensions"))
+        merged_extensions = dict(self._merge_extensions(kwargs.get("extensions")) or {})
+        timeout = kwargs.get("timeout", _USE_CLIENT_DEFAULT)
+        if "timeout" not in merged_extensions:
+            effective_timeout = self._timeout if timeout is _USE_CLIENT_DEFAULT else timeout
+            merged_extensions["timeout"] = _timeout_mapping(effective_timeout)
 
         if merged_params:
             merged_url = merged_url.copy_with(params=merged_params)
@@ -1318,7 +1335,7 @@ class Client:
             files=kwargs.get("files"),
             json=kwargs.get("json"),
             stream=kwargs.get("stream"),
-            extensions=merged_extensions if merged_extensions else None,
+            extensions=merged_extensions,
         )
 
 
@@ -1362,6 +1379,7 @@ class Client:
         except Exception as exc:
             if not isinstance(exc, (RequestError, TransportError)):
                 raise _map_exception(exc, request) from exc
+            _attach_request_context(exc, request)
             raise
         if stream:
             return _wrap_streaming_response(native_resp, request, self._default_encoding)
@@ -1411,6 +1429,7 @@ class Client:
             except Exception as exc:
                 if not isinstance(exc, (RequestError, TransportError)):
                     raise _map_exception(exc, request) from exc
+                _attach_request_context(exc, request)
                 raise
         elif self._transport is not None:
             # No match or explicit None — use default transport.
@@ -1419,6 +1438,7 @@ class Client:
             except Exception as exc:
                 if not isinstance(exc, (RequestError, TransportError)):
                     raise _map_exception(exc, request) from exc
+                _attach_request_context(exc, request)
                 raise
         else:
             self._ensure_client()
@@ -1479,8 +1499,10 @@ class Client:
         if not isinstance(request, Request):
             raise TypeError(f"send() requires a Request object, got {type(request).__name__}")
 
-        effective_timeout = self._timeout if timeout is _USE_CLIENT_DEFAULT else timeout
-        _ensure_timeout_extension(request, effective_timeout)
+        if timeout is _USE_CLIENT_DEFAULT:
+            _ensure_timeout_extension(request, self._timeout)
+        else:
+            request.extensions["timeout"] = _timeout_mapping(timeout)
 
         # 1. Resolve effective follow_redirects
         effective_follow = (
@@ -1606,7 +1628,7 @@ class Client:
             method, url,
             params=params, headers=headers, cookies=cookies,
             content=content, data=data, files=files, json=json,
-            extensions=extensions,
+            timeout=timeout, extensions=extensions,
         )
         return self.send(
             req,
@@ -1702,7 +1724,7 @@ class Client:
             method, url,
             content=content, data=data, files=files, json=json,
             params=params, headers=headers, cookies=cookies,
-            extensions=extensions,
+            timeout=timeout, extensions=extensions,
         )
         response = None
         try:
@@ -1772,7 +1794,7 @@ class Client:
 
     def _merge_params(self, request_params):
         if request_params is None:
-            return self._params
+            return self._params if self._params else None
         if isinstance(request_params, QueryParams):
             req = request_params
         else:
@@ -2022,7 +2044,11 @@ class AsyncClient:
         merged_params = self._merge_params(kwargs.get("params"))
         merged_headers = self._merge_headers(kwargs.get("headers"))
         merged_cookies = self._merge_cookies(kwargs.get("cookies"))
-        merged_extensions = self._merge_extensions(kwargs.get("extensions"))
+        merged_extensions = dict(self._merge_extensions(kwargs.get("extensions")) or {})
+        timeout = kwargs.get("timeout", _USE_CLIENT_DEFAULT)
+        if "timeout" not in merged_extensions:
+            effective_timeout = self._timeout if timeout is _USE_CLIENT_DEFAULT else timeout
+            merged_extensions["timeout"] = _timeout_mapping(effective_timeout)
 
         if merged_params:
             merged_url = merged_url.copy_with(params=merged_params)
@@ -2038,7 +2064,7 @@ class AsyncClient:
             files=kwargs.get("files"),
             json=kwargs.get("json"),
             stream=kwargs.get("stream"),
-            extensions=merged_extensions if merged_extensions else None,
+            extensions=merged_extensions,
         )
 
 
@@ -2093,6 +2119,7 @@ class AsyncClient:
         except Exception as exc:
             if not isinstance(exc, (RequestError, TransportError)):
                 raise _map_exception(exc, request) from exc
+            _attach_request_context(exc, request)
             raise
         if stream:
             return _wrap_streaming_response(native_resp, request, self._default_encoding)
@@ -2104,6 +2131,7 @@ class AsyncClient:
         except Exception as exc:
             if not isinstance(exc, (RequestError, TransportError)):
                 raise _map_exception(exc, request) from exc
+            _attach_request_context(exc, request)
             raise
         if stream:
             return _wrap_streaming_response(native_resp, request, self._default_encoding)
@@ -2158,6 +2186,7 @@ class AsyncClient:
             except Exception as exc:
                 if not isinstance(exc, (RequestError, TransportError)):
                     raise _map_exception(exc, request) from exc
+                _attach_request_context(exc, request)
                 raise
         elif self._async_transport is not None:
             try:
@@ -2165,6 +2194,7 @@ class AsyncClient:
             except Exception as exc:
                 if not isinstance(exc, (RequestError, TransportError)):
                     raise _map_exception(exc, request) from exc
+                _attach_request_context(exc, request)
                 raise
         elif self._transport is not None:
             try:
@@ -2172,6 +2202,7 @@ class AsyncClient:
             except Exception as exc:
                 if not isinstance(exc, (RequestError, TransportError)):
                     raise _map_exception(exc, request) from exc
+                _attach_request_context(exc, request)
                 raise
         else:
             self._ensure_client()
@@ -2231,8 +2262,10 @@ class AsyncClient:
         if not isinstance(request, Request):
             raise TypeError(f"send() requires a Request object, got {type(request).__name__}")
 
-        effective_timeout = self._timeout if timeout is _USE_CLIENT_DEFAULT else timeout
-        _ensure_timeout_extension(request, effective_timeout)
+        if timeout is _USE_CLIENT_DEFAULT:
+            _ensure_timeout_extension(request, self._timeout)
+        else:
+            request.extensions["timeout"] = _timeout_mapping(timeout)
 
         # 1. Resolve effective follow_redirects
         effective_follow = (
@@ -2348,7 +2381,7 @@ class AsyncClient:
             method, url,
             params=params, headers=headers, cookies=cookies,
             content=content, data=data, files=files, json=json,
-            extensions=extensions,
+            timeout=timeout, extensions=extensions,
         )
         return await self.send(
             req,
@@ -2444,7 +2477,7 @@ class AsyncClient:
             method, url,
             content=content, data=data, files=files, json=json,
             params=params, headers=headers, cookies=cookies,
-            extensions=extensions,
+            timeout=timeout, extensions=extensions,
         )
         response = None
         try:
@@ -2533,7 +2566,7 @@ class AsyncClient:
 
     def _merge_params(self, request_params):
         if request_params is None:
-            return self._params
+            return self._params if self._params else None
         if isinstance(request_params, QueryParams):
             req = request_params
         else:

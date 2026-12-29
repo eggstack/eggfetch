@@ -300,38 +300,17 @@ class QueryParams(Mapping):
     def update(self, params=None) -> None:
         if params is None:
             return
-        if isinstance(params, QueryParams):
-            new_items = [(k, v) for k, v in self._items if k not in dict(params._items)]
-            new_items.extend(params._items)
-            self._items = new_items
-        elif isinstance(params, dict):
-            for k, v in params.items():
-                self.set(k, v)
-        elif isinstance(params, (list, tuple)):
-            for k, v in params:
-                self.set(k, v)
-        else:
-            raise TypeError(
-                f"update() argument must be QueryParams, dict, or list of tuples, "
-                f"not {type(params).__name__}"
-            )
+        incoming = params if isinstance(params, QueryParams) else QueryParams(params)
+        incoming_keys = {k for k, _ in incoming._items}
+        new_items = [(k, v) for k, v in self._items if k not in incoming_keys]
+        new_items.extend(incoming._items)
+        self._items = new_items
 
     def merge(self, params=None) -> None:
         if params is None:
             return
-        if isinstance(params, QueryParams):
-            self._items.extend(params._items)
-        elif isinstance(params, dict):
-            for k, v in params.items():
-                self.add(k, v)
-        elif isinstance(params, (list, tuple)):
-            for k, v in params:
-                self.add(k, v)
-        else:
-            raise TypeError(
-                f"merge() argument must be QueryParams, dict, or list of tuples, "
-                f"not {type(params).__name__}"
-            )
+        incoming = params if isinstance(params, QueryParams) else QueryParams(params)
+        self._items.extend(incoming._items)
 
     def __getitem__(self, key: str) -> str:
         for k, v in reversed(self._items):

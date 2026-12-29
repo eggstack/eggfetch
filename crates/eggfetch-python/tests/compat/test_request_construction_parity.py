@@ -213,3 +213,109 @@ class TestMultipartForm:
         f = FakeFile()
         req = Request("POST", "https://example.test/upload", content=f)
         assert not f.read_called
+
+class TestRequestStreamingAndHeadersParity:
+    def test_iterable_content_uses_chunked_iterator_stream(self):
+        from eggfetch.compat.httpx._stream import IteratorByteStream
+
+        req = Request("POST", "https://example.test/upload", content=iter([b"a", b"b"]))
+        assert req.headers["transfer-encoding"] == "chunked"
+        assert isinstance(req.stream, IteratorByteStream)
+        assert req.read() == b"ab"
+        assert req.read() == b"ab"
+
+    def test_filelike_content_uses_peeked_length_without_reading(self):
+        import io
+
+        from eggfetch.compat.httpx._stream import IteratorByteStream
+
+        f = io.BytesIO(b"abcdef")
+        req = Request("POST", "https://example.test/upload", content=f)
+        assert req.headers["content-length"] == "6"
+        assert isinstance(req.stream, IteratorByteStream)
+        assert f.tell() == 0
+        assert req.read() == b"abcdef"
+
+    def test_async_iterable_content_uses_chunked_async_stream(self):
+        import asyncio
+
+        from eggfetch.compat.httpx._stream import AsyncIteratorByteStream
+
+        async def body():
+            yield b"a"
+            yield b"b"
+
+        req = Request("POST", "https://example.test/upload", content=body())
+        assert req.headers["transfer-encoding"] == "chunked"
+        assert isinstance(req.stream, AsyncIteratorByteStream)
+        assert asyncio.run(req.aread()) == b"ab"
+
+    def test_explicit_stream_has_no_auto_headers(self):
+        req = Request(
+            "POST",
+            "https://example.test/upload",
+            stream=iter([b"x"]),
+        )
+        assert req.headers.raw == []
+
+    def test_request_copies_headers_and_extensions(self):
+        headers = {"x-a": "1"}
+        extensions = {"trace": "t"}
+        req = Request(
+            "GET",
+            "https://example.test/",
+            headers=headers,
+            extensions=extensions,
+        )
+        headers["x-a"] = "changed"
+        extensions["trace"] = "changed"
+        assert req.headers["x-a"] == "1"
+        assert req.extensions == {"trace": "t"}
+
+    def test_request_cookie_header_is_set_at_construction(self):
+        req = Request("GET", "https://example.test/", cookies={"a": "1"})
+        assert req.headers["cookie"] == "a=1"
+
+    def test_request_attribute_setters(self):
+        req = Request(
+            "GET",
+            "https://example.test/",
+            stream=iter([b"old"]),
+        )
+        req.method = "post"
+        req.headers = {"x-test": "yes"}
+        req.extensions = {"trace": "t"}
+        req.stream = iter([b"body"])
+        assert req.method == "post"
+        assert req.headers["x-test"] == "yes"
+        assert req.extensions == {"trace": "t"}
+        assert req.read() == b"body"
+
+    def test_empty_data_mapping_does_not_add_content_type(self):
+        req = Request("POST", "https://example.test/", data={})
+        assert req.headers.raw == [
+            (b"Host", b"example.test"),
+            (b"Content-Length", b"0"),
+        ]
+        non_empty = Request("POST", "https://example.test/", data={"a": "1"})
+        assert non_empty.headers["content-type"] == "application/x-www-form-urlencoded"
+
+    def test_json_rejects_nan(self):
+        with pytest.raises(ValueError):
+            Request(
+                "POST",
+                "https://example.test/",
+                json={"a": float("nan")},
+            )
+
+    def test_default_headers_preserve_httpx_casing(self):
+        req = Request(
+            "POST",
+            "https://example.test/",
+            json={"a": 1},
+        )
+        assert req.headers.raw == [
+            (b"Host", b"example.test"),
+            (b"Content-Length", b"7"),
+            (b"Content-Type", b"application/json"),
+        ]
