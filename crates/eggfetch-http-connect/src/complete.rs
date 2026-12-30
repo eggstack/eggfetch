@@ -32,18 +32,13 @@ pub struct CompleteConnectResponse {
     pub consumed: usize,
 }
 
-/// Parse a complete CONNECT response head at the beginning of a byte slice.
-///
-/// The total limit includes the status line, every header and all CRLF bytes.
-/// The parser never inspects bytes beyond the bounded head. Both syntax
-/// profiles reject bare LF, embedded CR, obsolete folded fields, whitespace
-/// before a colon and forbidden control bytes. No status is accepted or
-/// rejected on behalf of the caller, and no bytes after the head are consumed.
+/// Parse a CONNECT response prefix, counting every head byte including CRLF.
+/// Both profiles reject invalid CRLF, folded fields, whitespace before a colon
+/// and forbidden controls. Bytes after the returned boundary remain untouched.
+/// Status acceptance belongs to the caller.
 ///
 /// # Errors
-///
-/// Returns a bounded protocol error for incomplete or malformed input or a
-/// head exceeding the inclusive wire-byte limit.
+/// Rejects incomplete, malformed or oversized heads; the limit is inclusive.
 pub fn parse_connect_response_head(
     input: &[u8],
     max_wire_bytes: usize,
