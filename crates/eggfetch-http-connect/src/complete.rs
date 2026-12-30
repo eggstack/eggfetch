@@ -78,9 +78,9 @@ pub fn parse_connect_response_head(
     if !digits.iter().all(u8::is_ascii_digit) {
         return Err(ConnectError::MalformedStatus);
     }
-    let status = digits.iter().fold(0_u16, |value, digit| {
-        value * 10 + u16::from(*digit - b'0')
-    });
+    let status = digits
+        .iter()
+        .fold(0_u16, |value, digit| value * 10 + u16::from(*digit - b'0'));
     let reason_phrase = match status_line.get(3..) {
         Some(b"") => None,
         Some([b' ', reason @ ..]) if valid_field_bytes(reason) => {
@@ -95,7 +95,8 @@ pub fn parse_connect_response_head(
             .iter()
             .position(|byte| *byte == b':')
             .ok_or(ConnectError::MalformedHeader)?;
-        let name = std::str::from_utf8(&line[..colon]).map_err(|_| ConnectError::MalformedHeader)?;
+        let name =
+            std::str::from_utf8(&line[..colon]).map_err(|_| ConnectError::MalformedHeader)?;
         validate_response_header_name(name)?;
         let value = &line[colon + 1..];
         if !valid_field_bytes(value) {
