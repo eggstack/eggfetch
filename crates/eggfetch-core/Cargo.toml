@@ -68,7 +68,7 @@ tls-rustls = [
     "hyper-rustls/tls12",
 ]
 tls-native-roots = ["tls-rustls", "dep:rustls-native-certs"]
-tls-aws-lc-pqc = ["tls-rustls", "rustls/aws_lc_rs", "rustls/prefer-post-quantum", "quinn?/rustls-aws-lc-rs"]
+tls-aws-lc-pqc = ["tls-rustls", "dep:eggnet-tls", "rustls/aws_lc_rs", "rustls/prefer-post-quantum", "quinn?/rustls-aws-lc-rs"]
 http3 = ["http1", "tls-rustls", "dep:quinn", "dep:h3", "dep:h3-quinn", "high-level-url"]
 json = ["dep:serde", "dep:serde_json"]
 compression-gzip = ["dep:async-compression", "async-compression/gzip", "dep:tokio-util", "tokio/io-util", "dep:flate2"]
@@ -84,6 +84,7 @@ test-util = ["tokio/test-util"]
 [dependencies]
 bytes = "1"
 eggfetch-http-connect = { version = "0.4.1", path = "../eggfetch-http-connect", optional = true }
+eggnet-tls = { version = "0.2.7", default-features = false, features = ["pqc"], optional = true }
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 http = "1"
