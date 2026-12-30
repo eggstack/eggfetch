@@ -169,8 +169,10 @@ Note: `eggfetch-python` enables the full core profile (`cookies`,
 everything listed above except `clap`/`tracing`/`serde`/`serde_json` enters
 the Python wheel's dependency tree (`serde`/`serde_json` enter only with the
 core `json` feature, which the Python crate does not enable). The CLI enables
-only `cookies`, `multipart`, `proxy`. FFI defaults add `compression-gzip` to
-that set plus TLS roots (`eggfetch-ffi/Cargo.toml`); bench enables `http2`/
+`cookies`, `multipart`, `proxy`, preferred hybrid TLS and explicit `http3`.
+The Python profile also selects preferred hybrid TLS. FFI defaults include
+`cookies`, `proxy`, `compression-gzip`, and TLS roots, but not hybrid TLS or
+HTTP/3 (`eggfetch-ffi/Cargo.toml`); bench enables `http2`/
 `json` on top; Node enables only `http1` + Rustls + native roots via FFI.
 
 ## Python Compatibility Optional Dependencies (httpx2 SSE/WS)

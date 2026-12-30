@@ -503,9 +503,11 @@ response = client.get("https://example.com")
 
 HTTP/3 remains experimental; the graduation gate and named blockers
 live in `docs/architecture/core-tls-proxy-protocols.md`
-(§ "Production Graduation Decision"). The native `http3=True` switch
-selects discovery mode (`Auto { allow_http3: true }`): H1/H2 unless a
-fresh authenticated Alt-Svc `h3` entry is cached for the origin.
+(§ "Production Graduation Decision"). The native `http3=True` switch selects strict HTTP/3. When all protocol
+options are omitted, the native client starts with HTTP/1.1 and can discover
+HTTP/3 from an authenticated Alt-Svc advertisement for a subsequent request.
+Set `http3=False` for TCP-only behavior, optionally with `http2=True`.
+The versioned HTTPX and HTTPX2 facades retain their existing defaults.
 Strict H3-only, proxy precedence (H3 never bypasses proxy rules),
 pre-commit replayable-only fallback, per-origin suppression/backoff,
 GOAWAY draining, and QUIC idle/stream-limit mapping all follow the
@@ -517,6 +519,21 @@ The `stream_id` metadata field exposed by HTTPX is intentionally
 absent for H2 responses. See `docs/residual-differences.md` for the
 classification of HTTPX gaps and the differential tests that pin
 each behavior.
+
+### Hybrid TLS
+
+Stock native Python wheels prefer the shared AWS-LC X25519MLKEM768
+hybrid key-exchange group and retain verified classical compatibility.
+To require the hybrid group for a native client, use:
+
+```python
+client = eggfetch.Client(pqc="require-hybrid")
+```
+
+The keyword is also available on `AsyncClient`. `pqc="prefer-hybrid"`
+explicitly selects the compatible preferred policy. Required hybrid TLS
+rejects classical-only peers and cannot be combined with disabled
+certificate verification. This is not a FIPS or CNSA 2.0 compliance claim.
 
 Versioned compatibility facades are separate contracts:
 `eggfetch.compat.httpx` targets HTTPX 0.28.1 (Stage C) and

@@ -11,10 +11,10 @@ eggfetch is a Rust-native async HTTP client engine (tokio + hyper) with Python b
 
 ## Features
 
-- **HTTP/1.1, HTTP/2, and experimental HTTP/3** with ALPN negotiation
+- **HTTP/1.1, HTTP/2, and experimental HTTP/3** with ALPN negotiation; stock CLI includes explicit HTTP/3 and native Python can learn authenticated Alt-Svc without changing facade defaults
 - **Streaming** request and response bodies with backpressure, plus trailers
 - **Pooling and phase-aware timeouts** (pool/connect/write/read/total) with transport metrics
-- **TLS** via rustls: additive or replacement CA roots, mTLS, version policy ([TLS](docs/concepts/tls.md))
+- **TLS** via rustls: default hybrid X25519 + ML-KEM-768 key exchange on stock Rust, CLI and native Python builds, with verified classical compatibility, explicit required-hybrid policy, additive or replacement CA roots, mTLS, version policy ([TLS](docs/concepts/tls.md))
 - **Proxy**: HTTP forwarding, HTTPS CONNECT, proxy auth, `NO_PROXY`, SOCKS5 ([proxy](docs/concepts/proxy.md))
 - **Cookies, auth, multipart, compression**: RFC 6265 jar, Basic/Bearer, streaming uploads, gzip/brotli/zstd/deflate
 - **Retries and redirects**: backoff with `Retry-After`, replayable-body redirect handling
@@ -32,7 +32,7 @@ cargo install eggfetch-cli                  # CLI
 
 ```toml
 [dependencies]
-eggfetch-core = "0.4"                       # Rust (MSRV 1.89)
+eggfetch-core = "0.5"                       # Rust (MSRV 1.89)
 ```
 
 See [installation](docs/getting-started/installation.md) for wheels, feature recipes, and platform support.
