@@ -1,10 +1,11 @@
 //! Bounded CONNECT response-head parser.
 //!
-//! The parser operates on a caller-owned [`tokio::io::BufReader`] so bytes
+//! The parser operates on a caller-owned `tokio::io::BufReader` so bytes
 //! already read past `\r\n\r\n` stay buffered for the tunnel. It returns
 //! the status without imposing any success policy and never consumes the
 //! response body.
 
+#[cfg(feature = "async-io")]
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 
 use crate::error::ConnectError;
@@ -84,6 +85,7 @@ pub struct ConnectResponseHead {
 ///
 /// Returns [`ConnectError`] on I/O failure, truncation, malformed status or
 /// header lines, or an exceeded bound; errors never echo unbounded bytes.
+#[cfg(feature = "async-io")]
 pub async fn read_connect_response_head<S>(
     stream: &mut BufReader<S>,
     limits: &ConnectResponseLimits,
@@ -177,6 +179,7 @@ where
 /// [`ConnectError::HeaderLineTooLarge`] when `max_len` is exceeded. The
 /// caller maps the status-line case to `StatusLineTooLarge` or
 /// `MalformedStatus`.
+#[cfg(feature = "async-io")]
 async fn read_bounded_line<S>(
     stream: &mut BufReader<S>,
     max_len: usize,
@@ -214,7 +217,7 @@ where
 }
 
 /// Strip optional whitespace (`SP`/`HTAB`) around a header field.
-fn trim_ows(value: &[u8]) -> &[u8] {
+pub(super) fn trim_ows(value: &[u8]) -> &[u8] {
     let start = value
         .iter()
         .position(|byte| !matches!(byte, b' ' | b'\t'))
@@ -227,7 +230,7 @@ fn trim_ows(value: &[u8]) -> &[u8] {
 }
 
 /// Validate a response header name as an HTTP token.
-fn validate_response_header_name(name: &str) -> Result<(), ConnectError> {
+pub(super) fn validate_response_header_name(name: &str) -> Result<(), ConnectError> {
     if name.is_empty() || name.len() > 256 {
         return Err(ConnectError::MalformedHeader);
     }

@@ -1,0 +1,52 @@
+name: CONNECT complete-head codec
+
+on:
+  push:
+    branches: [main, work/connect-complete-head]
+    paths:
+      - 'crates/eggfetch-http-connect/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/connect-complete-head.yml'
+  pull_request:
+    paths:
+      - 'crates/eggfetch-http-connect/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/connect-complete-head.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  codec:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ['1.89.0', '1.98.1']
+    env:
+      RUSTFLAGS: '-D warnings'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt, clippy
+      - name: Check formatting
+        if: matrix.toolchain == '1.98.1'
+        run: cargo fmt --all --check
+      - name: Verify pure dependency graph
+        run: |
+          cargo tree --locked -p eggfetch-http-connect --no-default-features --edges normal > /tmp/connect-tree.txt
+          cat /tmp/connect-tree.txt
+          if grep -E 'tokio|rustls|hyper|quinn' /tmp/connect-tree.txt; then exit 1; fi
+      - name: Test pure API and legacy default
+        run: |
+          cargo test --locked -p eggfetch-http-connect --no-default-features
+          cargo test --locked -p eggfetch-http-connect
+      - name: Check portability and lints
+        run: |
+          cargo clippy --locked -p eggfetch-http-connect --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p eggfetch-http-connect --all-targets -- -D warnings
+          cargo doc --locked -p eggfetch-http-connect --no-default-features --no-deps
