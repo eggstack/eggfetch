@@ -4,17 +4,47 @@ This record is the exact-SHA-bound status for the HTTPX 0.28.1 compatibility
 facade. Historical phase and corrective-pass records remain in the git history
 and referenced plans; counts below are only from the runs named here.
 
-## Stage C binding pending renewal for the post-PR#43 0.5.0 freeze (2026-12-31)
+## Stage C renewed for EggFetch 0.5.0 after PR #43 (2026-12-31)
 
-The 2026-12-30 binding below (`f429b30e…`) is superseded for the current
-release candidate: PR #43 merged the bounded complete CONNECT head codec and
-made `eggfetch-http-connect`'s Tokio dependency optional behind the default
-`async-io` feature, changing executable inputs. A fresh exact-SHA
-requalification on the post-PR#43 freeze is required before the binding can be
-cited. The profiles and canonical compatibility pages remain at the prior
-binding until that renewal is recorded.
+Both documented facades are **Stage C qualified (renewal)** on frozen executable
+SHA `011d5ea7a40e57460f754c6cf984681a813bcc78` (tree
+`ee616642ff05b5eb484382f03442a0098f6f0854`, Cargo.lock blob
+`0a8d7fcdc671566d3249d238fc1dd715279a5b9c`). This is the post-PR#43 candidate
+based on main `349a71b63a5ca107e4df39398e09b8f952c62f9c`, which merged PR #42
+and PR #43 (`6f1d94944ddeb0888b382f1913b7e3861f81ec48`). The previous binding
+`f429b30e22e44c2d2755c851e9c3cd8c5ac973a9` is historical: PR #43 added the
+bounded complete CONNECT head codec and made `eggfetch-http-connect`'s Tokio
+dependency optional behind the default `async-io` feature, changing executable
+inputs and requiring exact-SHA requalification.
+
+| Gate | Exact evidence |
+|---|---|
+| Tier 1 | Frozen release validation [52937543464](https://github.com/eggstack/eggfetch/actions/runs/52937543464), job 163895336322 — `./scripts/check.sh` passed; release version validation confirmed the six publishable crates and Python distribution at `0.5.0` with internal edges at `^0.5.0` |
+| Tier 2 | [52937543358](https://github.com/eggstack/eggfetch/actions/runs/52937543358), job 163895336664 — `./scripts/check.sh extended` passed with one policy-defined optional skip (Node JS surface, artifact not built), both API manifests clean (74 and 76 symbols), all eight Rust public API profiles passed (223 checks: 223 pass, 30 skip; no semver update required), downstream artifact manifest valid with `overall_pass: true`, lifecycle 49 passed and soak 11 passed; both facades 2,394 passed / 1 approved `google-genai` skip each |
+| Required compatibility profiles | Same Stage C workflow, job 163895336222 — installed frozen CPython 3.14 wheel, HTTPX 0.28.1 and HTTPX2 2.12.0 each 2,394 passed / 1 approved `google-genai` skip |
+| Tier 3 | [52937543464](https://github.com/eggstack/eggfetch/actions/runs/52937543464), job 163895336322 — `./scripts/check.sh package` passed, including the leaf `cargo publish --dry-run`, installed-wheel typing, wheel smoke and package content validation at `0.5.0` |
+| Live security preflight | [52937543358](https://github.com/eggstack/eggfetch/actions/runs/52937543358), job 163895336729 — `./scripts/check_security.sh` passed (2026-12-31T09:18:28Z): cargo-deny 0.19.0 reported advisories, bans, licenses and sources ok; cargo-audit 0.22.2 scanned 278 crate dependencies with no vulnerabilities and one allowed yanked warning (`pin-project-lite` 0.2.17) |
+| Non-publishing distribution assembly | [52937543464](https://github.com/eggstack/eggfetch/actions/runs/52937543464) — all 32 wheel jobs, sdist, validation and assembly (job 163912281300) passed: 33 files (32 wheels plus 1 sdist). Artifact `pypi-distributions` 18319989524, SHA-256 `c6baaf8044963e89335600659acb04827ac9c6cf2cf601a2d48c65ba097872bc`, 159,551,207 bytes, expires 2027-01-07T09:49:20Z |
+| Native installed HTTP/3 and hybrid TLS | [52937544835](https://github.com/eggstack/eggfetch/actions/runs/52937544835) — Linux ARM64 job 163895339718, Apple Silicon macOS job 163895339887, Windows job 163895340074, all passed |
+
+The frozen qualification workflows were triggered by the workflow-only
+descendant commit `297c3244890f2b26800443bd4f1fd5861bc20dfa`; every job
+checked out the frozen `011d5ea7…` source and verified both `HEAD` and the
+`Cargo.lock` blob. The required compatibility profiles remain scoped to
+Python 3.10–3.14 and documented public asyncio APIs. Shipping Python 3.15
+and free-threaded wheels is not an expansion of that facade contract.
+Native HTTP/3 remains experimental and outside facade Stage C; preferred
+hybrid TLS is not a CNSA or FIPS compliance claim.
+
+The bound candidate was not published, tagged, or released. Any executable
+input change invalidates this binding; a docs/profile-only descendant does
+not (ADR-0003).
+
+---
 
 ## Stage C renewed for EggFetch 0.5.0 (2026-12-30)
+
+> **Superseded 2026-12-31 by the post-PR#43 renewal above.**
 
 Both documented facades are **Stage C qualified (renewal)** on frozen executable
 SHA `f429b30e22e44c2d2755c851e9c3cd8c5ac973a9` (tree

@@ -519,10 +519,12 @@ Milestone scope (A–Z) is complete; the workspace is in corrective/maintenance
 mode with current maintainer actions tracked in `plans/README.md`. The
 coordinated 0.4.1 release is published (six crates, PyPI, signed `v0.4.1`,
 GitHub Release) and includes the Python 3.15 and free-threaded 3.14t/3.15t
-wheel rows. The coordinated 0.5.0 release candidate is prepared; its
-qualification status and the remaining manual publication steps are tracked
-in `plans/registry.md`. Test counts change with every commit; the evidence
-bound to the qualified executable SHA is recorded in
+wheel rows. The coordinated 0.5.0 release candidate is prepared and
+exact-SHA qualified; the remaining manual publication steps are tracked in
+`plans/registry.md` and the closure record is
+`plans/closure/release-verification/011-0-5-0-release-candidate-preparation.md`.
+Test counts change with every commit; the evidence bound to the qualified
+executable SHA is recorded in
 `plans/httpx-parity-correction-status.md`. MSRV is Rust 1.89
 (`workspace.package.rust-version`; `rust-toolchain.toml` pins stable for
 development, while Tier 2 validates exact Rust 1.89.0). CI enforces

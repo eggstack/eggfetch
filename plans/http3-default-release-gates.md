@@ -201,12 +201,38 @@ defaults are unchanged. This is experimental native H3 support, not a
 facade-H3 support decision or a formal post-quantum compliance claim. No
 release, publication or tagging was performed.
 
-### Post-PR#43 0.5.0 requalification (pending, 2026-12-31)
+### Post-PR#43 0.5.0 requalification (2026-12-31)
 
 PR #43 (`6f1d9494`) added the bounded complete CONNECT head codec and made
 `eggfetch-http-connect`'s Tokio dependency optional behind the default
-`async-io` feature. Those executable changes invalidate the Dec 30 binding
-above for the 0.5.0 candidate; a fresh exact-SHA requalification on the
-post-PR#43 freeze is required. The evidence will be recorded here once the
-frozen Stage C/security, installed-platform, and nonpublishing wheel/sdist
-runs pass.
+`async-io` feature. The post-PR#43 executable freeze is
+`011d5ea7a40e57460f754c6cf984681a813bcc78` (tree
+`ee616642ff05b5eb484382f03442a0098f6f0854`, Cargo.lock blob
+`0a8d7fcdc671566d3249d238fc1dd715279a5b9c`); the qualification workflows
+were triggered by the workflow-only descendant
+`297c3244890f2b26800443bd4f1fd5861bc20dfa`. The candidate passed:
+
+- [Stage C and security](https://github.com/eggstack/eggfetch/actions/runs/52937543358):
+  required installed-wheel facades each 2394 passed, one approved skip; Rust
+  API oracle eight profiles/223 checks (30 skipped), downstream portfolio
+  `overall_pass: true`, lifecycle 49 passed, soak 11 passed, and security
+  preflight passed (278 crate dependencies, no vulnerabilities; one allowed
+  yanked `pin-project-lite` 0.2.17 warning).
+- [Installed native Linux ARM64, Windows, Apple Silicon macOS](https://github.com/eggstack/eggfetch/actions/runs/52937544835):
+  stock CLI and native wheel explicit strict H3, authenticated Alt-Svc
+  discovery on native omission, opt-out, UDP loss fallback and no committed
+  replay; stock preferred hybrid TLS and explicit required-hybrid policy.
+- [Full nonpublishing wheel and sdist rehearsal](https://github.com/eggstack/eggfetch/actions/runs/52937543464):
+  routine and package validation passed; 32 wheels plus one sdist validated
+  and assembled (job 163912281300), artifact `pypi-distributions`
+  18319989524, archive SHA-256
+  `c6baaf8044963e89335600659acb04827ac9c6cf2cf601a2d48c65ba097872bc`,
+  size 159,551,207 bytes, expires 2027-01-07T09:49:20Z.
+
+A true IPv6-only network and early H3 response during an indefinitely stopped
+request producer remain unqualified. Native Python omission can learn H3
+from verified Alt-Svc; `http3=False` opts out and `http3=True` is strict.
+Stock CLI requires explicit `--http3`; the HTTPX/HTTPX2 facades and FFI/Node
+defaults are unchanged. This is experimental native H3 support, not a
+facade-H3 support decision or a formal post-quantum compliance claim. No
+release, publication or tagging was performed.

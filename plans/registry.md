@@ -32,28 +32,29 @@ crates resolve at 0.4.1 on crates.io; PyPI carries 33 distributions for the
 version — 32 wheels including the free-threaded 3.14t and 3.15t rows, plus
 one sdist; the GitHub Release is live.
 
-**0.5.0 release candidate is prepared.** The coordinated version bump and
-initial release documentation landed in PR #42 (`f429b30e`, merged to `main`
-as `349a71b6`); the bounded complete CONNECT head codec and runtime-free
-`eggfetch-http-connect` profile landed in PR #43 (`6f1d9494`). Release
-preparation — accurate documentation, CHANGELOG, Tier 1/2/3, security
-preflight, and exact-SHA Stage C requalification on the new freeze — is on
-`work/eggfetch-0.5.0-qualification`. Publication, signed tagging, PyPI
-dispatch, and the GitHub Release remain manual maintainer steps per
-`docs/releases/process.md`.
+**0.5.0 release candidate is prepared and exact-SHA qualified.** The
+coordinated version bump and initial release documentation landed in PR #42;
+the bounded complete CONNECT head codec and runtime-free
+`eggfetch-http-connect` profile landed in PR #43 (`6f1d9494`, merged to
+`main` as `349a71b6`). Documentation, CHANGELOG, Tier 1/2/3, the live security
+preflight, installed-platform gates, the non-publishing 32-wheel plus 1-sdist
+rehearsal, and Stage C requalification all passed on the frozen post-PR#43
+candidate on `work/eggfetch-0.5.0-qualification`; the closure record is
+`plans/closure/release-verification/011-0-5-0-release-candidate-preparation.md`.
+Publication, signed tagging, PyPI dispatch, and the GitHub Release remain
+manual maintainer steps per `docs/releases/process.md`.
 
 **Stage C has been renewed repeatedly since 0.4.1.** The 0.4.1 release did
 not advance it — the free-threaded wheel work, the benchmark harness changes
 and the version bump invalidate a binding, so a fresh exact-SHA
 requalification was outstanding. Requalifications ran green on 2026-11-24,
-2026-12-26, 2026-12-29, and 2026-12-30 (the last bound to `f429b30e` for the
-0.5.0 candidate); the record is in `plans/httpx-parity-correction-status.md`.
-The build-only PyPI rehearsal also caught a Windows wheel-smoke defect in the
-unreleased free-threaded work; it was fixed before any wheel was published,
-and the record is in the 0.4.1 closure document. The 2026-12-30 binding is
-invalidated by PR #43's executable changes; a fresh exact-SHA requalification
-on the post-PR#43 freeze is required before the binding can be cited for
-0.5.0.
+2026-12-26, 2026-12-29, 2026-12-30, and 2026-12-31; the last renewal binds the
+post-PR#43 0.5.0 candidate. The record is in
+`plans/httpx-parity-correction-status.md`; the bound SHA is recorded there and
+in the compatibility profiles, not here. The build-only PyPI rehearsal also
+caught a Windows wheel-smoke defect in the unreleased free-threaded work; it
+was fixed before any wheel was published, and the record is in the 0.4.1
+closure document.
 
 Validation tiers are defined in `.skills/verification-qualification.md`; the
 normative policy is `docs/verification-policy.md`.
@@ -75,9 +76,9 @@ normative policy is `docs/verification-policy.md`.
 | Subsystem | Roadmap status | Roadmap | Current state |
 |---|---|---|---|
 | Core transport and request policy | active | `plans/subsystems/core-transport-policy-roadmap.md` | M011 (profile-independent request policy and native `http::Uri` builder) is conditionally closed; the oracle baseline advanced to `05f14f44`, and the exact-SHA Stage C requalification it required has since run green (2026-11-24), leaving the closure acceptance with the maintainer. |
-| Python bindings and HTTPX compatibility | active | `plans/subsystems/python-httpx-compat-roadmap.md` | No implementation milestone is registered. HTTPX 1.0 remains gated on its upstream trigger. Free-threaded (PEP 703) wheel support was adopted (Option A) and shipped in 0.4.1: `cp314-cp314t` and `cp315-cp315t` wheels ship for 3.14t and 3.15t on the four release platforms, and the release set grew from 24 to 32 wheels (25 to 33 distributions). The evidence is in `plans/python-free-threaded-support-investigation.md` and `docs/architecture/free-threading-performance.md`; the separate `abi3t`/PEP 803 question is still open. HTTPX/HTTPX2 facade qualification is tracked in `plans/httpx-parity-correction-status.md`; renewal is pending for the 0.5.0 candidate after PR #43. |
-| TLS, proxy, and protocols | active | `plans/subsystems/tls-proxy-protocols-roadmap.md` | M006–M012 closed (H3 experimental retained). The Stage C binding was renewed on 2026-11-24 after the free-threaded wheel work invalidated the previous binding, and again on 2026-12-26 after the code-quality pass; the 2026-12-30 binding for 0.5.0 is invalidated by PR #43's complete CONNECT head codec and optional `async-io` feature pending renewal. |
-| Release and verification | active | `plans/subsystems/release-verification-roadmap.md` | 0.4.1 publication is closed (`plans/closure/release-verification/010-0-4-1-publication.md`); 0.4.0 is `009-0-4-0-publication.md`. 0.5.0 candidate preparation is in progress on `work/eggfetch-0.5.0-qualification`. |
+| Python bindings and HTTPX compatibility | active | `plans/subsystems/python-httpx-compat-roadmap.md` | No implementation milestone is registered. HTTPX 1.0 remains gated on its upstream trigger. Free-threaded (PEP 703) wheel support was adopted (Option A) and shipped in 0.4.1: `cp314-cp314t` and `cp315-cp315t` wheels ship for 3.14t and 3.15t on the four release platforms, and the release set grew from 24 to 32 wheels (25 to 33 distributions). The evidence is in `plans/python-free-threaded-support-investigation.md` and `docs/architecture/free-threading-performance.md`; the separate `abi3t`/PEP 803 question is still open. HTTPX/HTTPX2 facade qualification is tracked in `plans/httpx-parity-correction-status.md`; the post-PR#43 0.5.0 candidate was renewed on 2026-12-31. |
+| TLS, proxy, and protocols | active | `plans/subsystems/tls-proxy-protocols-roadmap.md` | M006–M012 closed (H3 experimental retained). The Stage C binding was renewed on 2026-11-24 after the free-threaded wheel work invalidated the previous binding, and again on 2026-12-26 after the code-quality pass; renewed again on 2026-12-31 for the post-PR#43 0.5.0 candidate after the complete CONNECT head codec and optional `async-io` feature changed executable inputs. |
+| Release and verification | active | `plans/subsystems/release-verification-roadmap.md` | 0.4.1 publication is closed (`plans/closure/release-verification/010-0-4-1-publication.md`); 0.4.0 is `009-0-4-0-publication.md`. 0.5.0 release-candidate preparation and exact-SHA qualification are closed (`plans/closure/release-verification/011-0-5-0-release-candidate-preparation.md`); publication remains manual. |
 | Performance and footprint | closed | `plans/subsystems/performance-footprint-roadmap.md` | Completed campaigns and repaired fixtures. |
 | Code quality and style | closed | `plans/subsystems/code-quality-roadmap.md` | M001 closed: house-style skill and Tier 1 guard landed, comment corpus reduced, bounded Rust/CLI refactors implemented, and exact-SHA Stage C requalification passed on the implementation commit (2026-12-26). Closure record: `plans/closure/code-quality/001-comment-minimalism-and-readability.md`. |
 
@@ -140,8 +141,8 @@ None of these is unblocked by the closed milestones.
 
 | Area | Blocker |
 |---|---|
-| HTTPX qualification | HTTPX 1.0 has not met its upstream trigger. The Stage C binding is invalidated by PR #43's executable changes; a fresh exact-SHA qualification on the post-PR#43 0.5.0 freeze is required before it can be cited. |
-| H3 | Experimental retained (M010). Open rows: independent non-Quinn servers, privileged impairment, public origins, upstream h3 #338. TLS/proxy M011–M012 closed. The Stage C binding is pending renewal on the post-PR#43 0.5.0 freeze. |
+| HTTPX qualification | HTTPX 1.0 has not met its upstream trigger. The Stage C binding was renewed on 2026-12-31 for the post-PR#43 0.5.0 candidate; the bound SHA is recorded in the ledger and profiles. |
+| H3 | Experimental retained (M010). Open rows: independent non-Quinn servers, privileged impairment, public origins, upstream h3 #338. TLS/proxy M011–M012 closed. Stage C binding renewed for the post-PR#43 0.5.0 candidate. |
 | Tier 2 downstream fixtures | The gate requires `target/downstream-qualification/artifact-manifest.json` and fails closed if it is absent. |
 
 Closure records hold milestone-specific evidence and decisions. The live
