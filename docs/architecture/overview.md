@@ -116,7 +116,7 @@ This `overview.md` is the entry point. For a focused review of any component, fo
 
 ### eggfetch-http-connect (the shared CONNECT wire primitive)
 
-Small publishable crate with no sockets, TLS, retry, or client policy. It owns CONNECT authority formatting (`ConnectTarget`), byte-oriented request serialization (`encode_connect_request`, `basic_auth_value`), caller-provided response limits (`ConnectResponseLimits`), and bounded response-head parsing (`read_connect_response_head`) over a caller-owned `BufReader`. It is owned by the `proxy` feature (absent from non-proxy profiles); `eggfetch-core` wraps it with proxy dialing/TLS, phase timeouts, exact status policy, rejection bodies, origin TLS, and pooling. See `crates/eggfetch-http-connect/src/lib.rs`.
+Small publishable crate with no sockets, TLS, retry, or client policy. It owns CONNECT authority formatting (`ConnectTarget`), byte-oriented request serialization (`encode_connect_request`, `basic_auth_value`), caller-provided response limits (`ConnectResponseLimits`), bounded response-head parsing over a caller-owned `BufReader` (`read_connect_response_head`, behind the default `async-io` feature), and a runtime-free complete-head parser (`parse_connect_response_head` returning a `CompleteConnectResponse` with `ConnectHeadSyntax`, `ConnectHttpVersion`, and the exact consumed boundary). With `--no-default-features` the crate has no Tokio dependency; default consumers keep `async-io`. It is owned by the `proxy` feature (absent from non-proxy profiles); `eggfetch-core` wraps it with proxy dialing/TLS, phase timeouts, exact status policy, rejection bodies, origin TLS, and pooling. See `crates/eggfetch-http-connect/src/lib.rs`.
 
 ### eggfetch-core (the engine)
 
@@ -159,8 +159,11 @@ All HTTP behavior lives here (top-level modules plus `transport/`, `stream/`, an
 
 ### eggfetch-cli (the CLI)
 
-Thin binary over `eggfetch-core` (enables `cookies`, `multipart`, `proxy`; no
-compression decoders, no `http2`/`http3` — it never sends `Accept-Encoding`).
+Thin binary over `eggfetch-core` (enables `cookies`, `multipart`, `proxy`,
+`http3`, and `tls-aws-lc-pqc`; no compression decoders, no `http2` — it never
+sends `Accept-Encoding`). Without a protocol flag the CLI selects
+`Auto { allow_http3: false }` (TCP only); `--http3` is strict HTTP/3 and
+`--http2` requires a build with that feature.
 `main.rs` owns high-level orchestration; private CLI concerns are split across
 `args.rs`, `input.rs`, `output.rs`, `files.rs`, and `errors.rs`:
 
@@ -177,7 +180,7 @@ compression decoders, no `http2`/`http3` — it never sends `Accept-Encoding`).
 
 ### eggfetch-python + compat facades (the Python bindings)
 
-Rust source modules via PyO3/maturin. Enables all core features including HTTP/2, HTTP/3, cookies, multipart, proxy, all compressions.
+Rust source modules via PyO3/maturin. Enables all core features including HTTP/2, HTTP/3, cookies, multipart, proxy, all compressions, and preferred hybrid TLS.
 
 | Module | Purpose |
 |--------|---------|
@@ -223,7 +226,7 @@ Sole `unsafe_code = "allow"` crate alongside Node (required for FFI):
 | `streaming` | Streaming body support |
 | `lib.rs` (crate root, not a submodule) | C API entry points, string/memory management (`ffi_guard!`), module declarations |
 
-Thread safety: `ClientHandle` is `Send + Sync` (shared). `RequestHandle`, `ResponseHandle`, `ErrorHandle` are single-thread, single-use; `StreamingResponseHandle` shares its body state via `Arc<StreamState>` with cross-thread `cancel`/`next` support. Core defaults are `http1`, `tls-rustls`, and `tls-native-roots`; adapter crates add `cookies`, `proxy`, `compression-gzip`, and their other required capabilities. `http2`/`http3`/`multipart`/more codecs remain opt-in at the core layer.
+Thread safety: `ClientHandle` is `Send + Sync` (shared). `RequestHandle`, `ResponseHandle`, `ErrorHandle` are single-thread, single-use; `StreamingResponseHandle` shares its body state via `Arc<StreamState>` with cross-thread `cancel`/`next` support. Core defaults are `http1`, `tls-rustls`, `tls-native-roots`, and `tls-aws-lc-pqc`; adapter crates add `cookies`, `proxy`, `compression-gzip`, and their other required capabilities. `http2`/`http3`/`multipart`/more codecs remain opt-in at the core layer.
 
 **Deep dive:** [ffi-and-node.md](ffi-and-node.md)
 
@@ -497,6 +500,7 @@ only), decompression, and lease handling as the standard path.
 | `hyper` 1.x + `hyper-util` | HTTP/1.1 and HTTP/2 engine |
 | `hyper-rustls` | TLS connector integration |
 | `rustls` 0.23 + `tokio-rustls` | Memory-safe TLS |
+| `eggnet-tls` | Shared AWS-LC hybrid TLS provider construction (optional, `tls-aws-lc-pqc`) |
 | `tokio` | Async runtime |
 | `http` / `http-body` / `http-body-util` | HTTP types |
 | `quinn` + `h3` + `h3-quinn` | QUIC/HTTP/3 (optional, pinned h3 0.0.8) |
@@ -515,8 +519,10 @@ Milestone scope (A–Z) is complete; the workspace is in corrective/maintenance
 mode with current maintainer actions tracked in `plans/README.md`. The
 coordinated 0.4.1 release is published (six crates, PyPI, signed `v0.4.1`,
 GitHub Release) and includes the Python 3.15 and free-threaded 3.14t/3.15t
-wheel rows. Test counts change with every commit; the evidence bound to the
-qualified executable SHA is recorded in
+wheel rows. The coordinated 0.5.0 release candidate is prepared; its
+qualification status and the remaining manual publication steps are tracked
+in `plans/registry.md`. Test counts change with every commit; the evidence
+bound to the qualified executable SHA is recorded in
 `plans/httpx-parity-correction-status.md`. MSRV is Rust 1.89
 (`workspace.package.rust-version`; `rust-toolchain.toml` pins stable for
 development, while Tier 2 validates exact Rust 1.89.0). CI enforces

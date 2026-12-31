@@ -72,6 +72,9 @@ Options:
           `NO_PROXY` bypass domains
       --no-verify
           Disable TLS certificate verification
+      --pqc <PQC>
+          Choose hybrid TLS key exchange for encrypted connections [possible values: prefer-hybrid,
+          require-hybrid]
       --cacert <CACERT>
           Custom CA certificate file
       --cert <CERT>

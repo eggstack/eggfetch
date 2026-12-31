@@ -9,7 +9,7 @@ eggfetch is a seven-crate Rust workspace. Understanding the boundaries between c
 
 ### eggfetch-http-connect
 
-The shared HTTP/1 CONNECT wire primitive: target/authority formatting, CONNECT request serialization, proxy auth/header encoding, and bounded response-head parsing over a caller-owned async stream. It has no sockets, TLS, retry, or client policy and is published before `eggfetch-core`.
+The shared HTTP/1 CONNECT wire primitive: target/authority formatting, CONNECT request serialization, proxy auth/header encoding, bounded response-head parsing over a caller-owned async stream (`read_connect_response_head`, default `async-io` feature), and a runtime-free complete-head parser (`parse_connect_response_head`). It has no sockets, TLS, retry, or client policy and is published before `eggfetch-core`. With `--no-default-features` it builds without Tokio.
 
 ### eggfetch-core
 
@@ -83,6 +83,7 @@ eggfetch-core uses feature flags to keep the default build small. The Python cra
 | `http3` | HTTP/3 over QUIC (experimental) |
 | `tls-rustls` | TLS via rustls (default) |
 | `tls-native-roots` | System trust-store loading (default; without it, packaged WebPKI roots only) |
+| `tls-aws-lc-pqc` | Shared AWS-LC hybrid TLS provider: preferred X25519MLKEM768 with an explicit required-hybrid policy (default on stock Rust artifacts) |
 | `cookies` | RFC 6265 cookie jar |
 | `multipart` | Streaming multipart/form-data |
 | `proxy` | HTTP proxy and HTTPS CONNECT tunneling |

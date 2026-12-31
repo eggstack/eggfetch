@@ -317,8 +317,10 @@ EggfetchError
 | `max_redirects` | int | Maximum redirects |
 | `verify` | bool/str/`SSLContext`/list[bytes] | TLS verification (bool, CA path, `ssl.SSLContext`, or DER list) |
 | `cert` | str/tuple | Client certificate |
+| `http1` | bool | HTTP/1.1 negotiation (default enabled) |
 | `http2` | bool | HTTP/2 negotiation |
-| `http3` | bool | HTTP/3 (experimental) |
+| `http3` | bool | HTTP/3 (experimental): `True` strict H3, `False` opt-out; omitting `http1`/`http2`/`http3` enables learned Alt-Svc H3 |
+| `pqc` | str | Hybrid TLS policy (`prefer-hybrid` or `require-hybrid`; requires `tls-aws-lc-pqc`; conflicts with `verify=False`) |
 | `decompress` | bool | Automatic decompression |
 
 Body kwargs (`content`, `data`, `json`) are mutually exclusive. `files` may combine with `data` but conflicts with `content` and `json`.

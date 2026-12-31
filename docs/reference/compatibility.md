@@ -109,8 +109,9 @@ the GIL.
 The HTTPX 0.28.1 and HTTPX2 2.12.0 facades are Stage C qualified on frozen
 executable SHA `f429b30e22e44c2d2755c851e9c3cd8c5ac973a9` (2026-12-30),
 where full compatibility, extended, package, and live security gates passed;
-both facades passed 2394 tests with one approved skip each. Earlier bindings
-are historical. Facade qualification remains Python 3.10–3.14.
+both facades passed 2394 tests with one approved skip each. That binding is
+invalidated by PR #43's executable changes and awaits exact-SHA renewal on the
+post-PR#43 0.5.0 freeze. Earlier bindings are historical. Facade qualification remains Python 3.10–3.14.
 Current evidence is in
 `plans/httpx-parity-correction-status.md`; exact facade scopes are recorded in
 `compat/httpx/0.28.1/profile.toml` and `compat/httpx2/2.12.0/profile.toml`.

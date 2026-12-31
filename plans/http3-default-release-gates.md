@@ -200,3 +200,13 @@ Stock CLI requires explicit `--http3`; the HTTPX/HTTPX2 facades and FFI/Node
 defaults are unchanged. This is experimental native H3 support, not a
 facade-H3 support decision or a formal post-quantum compliance claim. No
 release, publication or tagging was performed.
+
+### Post-PR#43 0.5.0 requalification (pending, 2026-12-31)
+
+PR #43 (`6f1d9494`) added the bounded complete CONNECT head codec and made
+`eggfetch-http-connect`'s Tokio dependency optional behind the default
+`async-io` feature. Those executable changes invalidate the Dec 30 binding
+above for the 0.5.0 candidate; a fresh exact-SHA requalification on the
+post-PR#43 freeze is required. The evidence will be recorded here once the
+frozen Stage C/security, installed-platform, and nonpublishing wheel/sdist
+runs pass.

@@ -20,10 +20,19 @@ let tls = TlsConfig::builder()
 
 The provider is retained when `TlsConfig` is cloned and governs both server
 certificate verification and mTLS private-key loading. Building or using the
-configuration never installs it as the process-wide Rustls default. If no
-provider is supplied, eggfetch preserves its existing process-default/ring
-fallback behavior. A provider's algorithm, FIPS, or post-quantum properties
-come from the exact provider build and are not claims made by eggfetch.
+configuration never installs it as the process-wide Rustls default.
+
+With the `tls-aws-lc-pqc` feature (default on stock Rust, CLI, and native
+Python artifacts), an unconfigured `TlsConfig` resolves the shared AWS-LC
+provider from `eggnet-tls` with hybrid X25519MLKEM768 preferred and verified
+classical compatibility. `TlsConfigBuilder::pqc_policy` selects the policy
+explicitly: `PqcPolicy::PreferHybrid` prefers the hybrid group and permits
+classical peers; `PqcPolicy::RequireHybrid` requires TLS 1.3 with
+X25519MLKEM768 and disables session resumption and early data. Combining a
+`pqc_policy` with a custom `crypto_provider` is a configuration error.
+Without the `tls-aws-lc-pqc` feature (including lean profiles), an
+unconfigured client keeps the process-default/ring fallback. Preferred hybrid
+TLS is not a FIPS or CNSA 2.0 compliance claim.
 
 ## Verification Defaults
 
@@ -138,6 +147,7 @@ This disables both certificate chain verification and hostname verification. It 
 | `verify="/path/to/ca.pem"` | str | Custom CA bundle path |
 | `cert="/path/to/cert.pem"` | str | Client certificate (single PEM file) |
 | `cert=("/path/cert.pem", "/path/key.pem")` | tuple | Client certificate and private key |
+| `pqc="prefer-hybrid"` / `pqc="require-hybrid"` | str | Hybrid TLS key-exchange policy (requires a build with `tls-aws-lc-pqc`; cannot combine with `verify=False`) |
 
 ## CLI
 
@@ -150,4 +160,7 @@ eggfetch --cacert /path/to/ca-bundle.pem https://example.com
 
 # Client certificate
 eggfetch --cert /path/to/cert.pem --key /path/to/key.pem https://example.com
+
+# Require hybrid TLS key exchange (conflicts with --no-verify)
+eggfetch --pqc require-hybrid https://example.com
 ```

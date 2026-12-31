@@ -22,9 +22,15 @@ let tls = TlsConfig::builder()
 `TlsConfigBuilder::crypto_provider(Arc<CryptoProvider>)` selects a Rustls
 provider for this configuration only. It is passed to certificate
 verification and client-key loading and never installed as the process-wide
-provider. With no explicit provider, eggfetch retains its existing
-process-default/ring fallback behavior. Provider-specific properties such as
-FIPS or post-quantum support depend on the caller's exact provider build.
+provider. Without an explicit provider, the `tls-aws-lc-pqc` feature resolves
+the shared AWS-LC provider with hybrid X25519MLKEM768 preferred and verified
+classical compatibility; `PqcPolicy::PreferHybrid` and
+`PqcPolicy::RequireHybrid` configure that policy explicitly (requiring TLS 1.3
+with X25519MLKEM768 and disabling session resumption for the required policy)
+and cannot be combined with a custom provider. Without the feature, eggfetch
+retains its process-default/ring fallback behavior. Provider-specific
+properties such as FIPS compliance depend on the caller's exact provider
+build.
 The same completed configuration is used by direct, resolved-target,
 custom-dialer, UDS, tunneled-origin, and standard Hyper TLS routes (the
 direct/resolved/dialer/UDS connectors require `advanced-routing` and are
@@ -37,8 +43,9 @@ The external-style
 [`native-http-body-tls`](../../qualification/native-http-body-tls/) fixture
 qualifies this boundary with an injected AWS-LC provider, mTLS client-key
 loading, custom dialing, private-root augmentation, and a process-default
-isolation check. AWS-LC remains a fixture/downstream choice, not an
-eggfetch feature or default.
+isolation check. Stock artifacts use the shared `eggnet-tls` AWS-LC provider by
+default through the `tls-aws-lc-pqc` feature; preferred hybrid TLS is not a
+FIPS or CNSA 2.0 compliance claim.
 
 ### Trust Store Hierarchy and feature ownership
 
@@ -331,7 +338,11 @@ eggfetch-http-connect (wire only: target/authority, request bytes,
    phase timeout.
 3. Shared `read_connect_response_head` parses the bounded response head
    over the same `BufReader`, preserving read-ahead for `ProxyTunnel`.
-   Eggfetch wraps the read with its `Read` phase timeout.
+   Callers that already hold response bytes can use the runtime-free
+   `parse_connect_response_head`, which reports the exact consumed head
+   boundary under an inclusive wire limit and an explicit `Raw` or `Utf8`
+   syntax policy without touching tunnel bytes. Eggfetch wraps the read
+   with its `Read` phase timeout.
 4. Eggfetch applies its exact status policy (200 success, typed
    `ProxyConnectRejected` otherwise with sanitized rejection body),
    then performs origin TLS/ALPN and hands the tunnel to Hyper.
@@ -1184,10 +1195,13 @@ rows. Open blockers on this decision:
 6. **Platform claim:** the M009 table has a filled Darwin arm64 developer
    row only. No Linux or Windows runtime support claim is made.
 
-Default version policy is unchanged: `Auto { allow_http3: false }`.
+Default Rust version policy is unchanged: `Auto { allow_http3: false }`.
 Caller-owned datagram routing, 0-RTT, WebTransport, application
 datagrams, MASQUE, and connection migration remain experimental or
-unimplemented. CLI and FFI default features do not gain `http3`.
+unimplemented. The stock CLI enables `http3` and requires explicit `--http3`
+(strict H3; a no-flag CLI invocation stays TCP). Native Python with all
+protocol options omitted can learn H3 from verified Alt-Svc; `http3=False`
+opts out and `http3=True` is strict. FFI default features do not gain `http3`.
 This decision is documentation-only relative to the Stage C binding;
 executable-input changes from M006/M007/M009 still require their own
 exact-SHA Stage C renewal on the freeze that contains that work.

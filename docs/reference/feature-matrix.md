@@ -73,6 +73,7 @@ M009.
 | `Response` (buffered + streaming) | Yes |
 | `Timeout` / `TimeoutBuilder` | Yes |
 | `TlsConfig` / `TlsConfigBuilder` | Yes |
+| `PqcPolicy` / `TlsConfigBuilder::pqc_policy` | Yes (requires `tls-aws-lc-pqc`) |
 | `RetryPolicy` / `RetryPolicyBuilder` | Yes (requires `logical-retry`; absent from lean `standard-http1`/`standard-http2` profiles) |
 | `Proxy` / `NoProxy` | Yes (feature-gated) |
 | `Multipart` / `Part` / `Boundary` | Yes (feature-gated) |
@@ -110,7 +111,8 @@ M009.
 | `Cookies` | Yes |
 | `proxy=` kwarg | Yes |
 | `verify=` / `cert=` kwarg | Yes |
-| `http2=` / `http3=` kwarg | Yes |
+| `http1=` / `http2=` / `http3=` kwarg | Yes (`http3=True` strict H3; omitting all three enables learned Alt-Svc H3; `http3=False` opts out) |
+| `pqc=` kwarg (`prefer-hybrid` / `require-hybrid`) | Yes (requires `tls-aws-lc-pqc`; conflicts with `verify=False`) |
 | `decompress=` kwarg | Yes |
 | `follow_redirects=` / `max_redirects=` | Yes |
 | `retries=` kwarg | Yes |
@@ -136,13 +138,14 @@ M009.
 | Proxy auth (`--proxy-auth`) | Yes |
 | NO_PROXY (`--no-proxy`) | Yes |
 | TLS no-verify (`--no-verify`; verification is on by default, no `--verify` flag) | Yes |
+| Preferred hybrid TLS (`--pqc prefer-hybrid\|require-hybrid`) | Yes (requires `tls-aws-lc-pqc`; conflicts with `--no-verify`) |
 | Custom CA (`--cacert`) | Yes |
 | Client cert (`--cert`, `--key`) | Yes |
 | Timeouts (`--timeout`, `--total-timeout`, `--read-timeout`) | Yes |
 | Retries (`--retry`, `--retry-delay`) | Yes |
 | Follow/no-follow redirects | Yes |
 | Max redirects (`--max-redirects`) | Yes |
-| HTTP version (`--http1`, `--http2`, `--http3`) | Yes (compile-time) |
+| HTTP version (`--http1`, `--http2`, `--http3`) | Yes (compile-time; stock binary includes `--http3`, `--http2` requires a build feature) |
 | Output file (`-o`) | Yes |
 | Download mode (`--download`) | Yes |
 | Include headers (`-i`) | Yes |
@@ -177,7 +180,7 @@ string bodies, buffered responses (`status`, `url`, `headers`,
 - No WSGI/ASGI in-process transports in the native API (the HTTPX compatibility facades provide `WSGITransport`/`ASGITransport`).
 - Native proxy bypass comes from `NO_PROXY` in the environment (`trust_env=True`, the default); proxy credentials travel in the proxy URL. There is no `no_proxy=`/`proxy_auth=` kwarg on the native `Client`.
 - Encrypted private keys for mTLS produce a clear error at construction.
-- HTTP/3 is experimental (retained this milestone; see "Production Graduation Decision" in `docs/architecture/core-tls-proxy-protocols.md`); API surfaces may change.
+- HTTP/3 is experimental (retained this milestone; see "Production Graduation Decision" in `docs/architecture/core-tls-proxy-protocols.md`); API surfaces may change. Native `http3=True` is strict H3, `http3=False` opts out, and omitting all protocol options enables learned Alt-Svc H3 for eligible direct HTTPS.
 - Compatibility facades: `eggfetch.compat.httpx` (HTTPX 0.28.1, Stage C) and `eggfetch.compat.httpx2` (httpx2 2.12.0, Stage C) coexist; HTTPX 1.0 is preview-only with no parity claim.
 
 ### CLI

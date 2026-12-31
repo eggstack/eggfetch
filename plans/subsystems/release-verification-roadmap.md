@@ -36,8 +36,8 @@ explicit approval + regression history), publish automation.
 
 ### Capabilities
 
-- Reproducible crates.io publication order; 18-wheel + 1-sdist PyPI matrix
-  with build-only rehearsal mode.
+- Reproducible crates.io publication order; 32-wheel + 1-sdist PyPI matrix
+  (including free-threaded 3.14t/3.15t rows) with build-only rehearsal mode.
 
 ### Infrastructure
 
@@ -324,10 +324,11 @@ the existing maintainer-run publication and wheel-rehearsal procedures.
 
 ## 11. Completion definition
 
-M001/M004 and M005 are all closed release evidence; 0.2.2 is the current
-public version. M003 remains standing process, never "complete," and now holds
-one low-severity fixture finding. HTTPX 1.0 and H3 retain their independent
-external gates.
+M001/M004 and M005 are all closed release evidence; the current public
+version and release state are tracked in `plans/registry.md` (0.4.1 at the
+time of the 0.5.0 candidate preparation). M003 remains standing process,
+never "complete," and now holds one low-severity fixture finding. HTTPX 1.0
+and H3 retain their independent external gates.
 
 The subsystem reopens for M006 and M007, registered from a repository audit
 that found the lint-suppression guard unable to match the repository's own

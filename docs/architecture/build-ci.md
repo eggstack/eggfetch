@@ -40,12 +40,14 @@ coverage rationale and the tool-bump update rule.
 
 ## CI Pipeline
 
-Two GitHub Actions workflows:
+GitHub Actions holds three automatic workflows plus the manual release pipeline:
 
-- **`ci.yml`** — routine push/PR validation. One Ubuntu job, no matrix, no artifact exchange. Calls `./scripts/check.sh`. This is the only automatic workflow.
+- **`ci.yml`** — routine push/PR validation on `main`. One Ubuntu job, no matrix, no artifact exchange. Calls `./scripts/check.sh`.
+- **`http3-auto-qualification.yml`** — path-scoped HTTP/3 qualification (core, installed artifact, independent interoperability) for pushes touching its workflow or `scripts/h3-qualification/**` and for pull requests touching H3-relevant paths.
+- **`connect-complete-head.yml`** — path-scoped CONNECT codec qualification for changes under `crates/eggfetch-http-connect/**`, workspace Cargo files, or its workflow: a Rust 1.89.0/1.98.1 codec matrix plus a default-consumer job that runs `./scripts/check.sh`.
 - **`pypi.yml`** — manual-dispatch PyPI release pipeline. Builds 32 wheels across 4 targets (linux-x86_64, linux-aarch64, macos-arm64, windows-x86_64) — Python 3.10–3.15 plus the free-threaded 3.14t and 3.15t — builds and validates an sdist, assembles the 33-distribution release set, and optionally publishes via Trusted Publishing (OIDC).
 
-See [verification-policy.md](../verification-policy.md) for the normative policy.
+Nonpublishing candidate-qualification workflows may live on dedicated qualification branches; they pin a frozen SHA, do not publish, tag, or authorize a release, and do not replace routine CI. See [verification-policy.md](../verification-policy.md) for the normative policy.
 
 ### Routine Validation (Tier 1)
 

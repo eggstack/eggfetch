@@ -3,7 +3,8 @@
 The HTTPX 0.28.1 and httpx2 2.12.0 facades are Stage C qualified on frozen
 executable SHA `f429b30e22e44c2d2755c851e9c3cd8c5ac973a9` (2026-12-30).
 Full compatibility, extended, package and live security gates passed; prior
-bindings are historical. Facade qualification remains Python 3.10–3.14.
+bindings are historical. That binding is invalidated by PR #43's executable
+changes and awaits exact-SHA renewal on the post-PR#43 0.5.0 freeze. Facade qualification remains Python 3.10–3.14.
 The canonical record is in `plans/httpx-parity-correction-status.md`.
 The
 M011–M012 security correctives (H3 dial-path trust + qualification hygiene)

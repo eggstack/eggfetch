@@ -117,11 +117,16 @@ HTTP/3 remains experimental; behavior follows
 `docs/architecture/core-tls-proxy-protocols.md`
 (§ "Production Graduation Decision"), which is authoritative.
 
-- **No H3 attempt despite `http3=True`**: discovery mode (`Auto`)
-  only selects H3 when a fresh authenticated Alt-Svc `h3` entry is
-  cached for the origin and not suppressed. No fresh entry means
-  H1/H2 by design; check `TransportMetrics` (`h3_attempted` vs
-  `h3_suppressed`) via `Client::transport_metrics()`.
+- **No H3 attempt despite expecting discovery**: for Rust
+  `Auto { allow_http3: true }` (or `ClientBuilder::http3_discovery(true)`) and
+  native Python with all protocol options omitted, discovery selects H3 only
+  when a fresh authenticated Alt-Svc `h3` entry is cached for the origin and
+  not suppressed. No fresh entry means H1/H2 by design; check
+  `TransportMetrics` (`h3_attempted` vs `h3_suppressed`) via
+  `Client::transport_metrics()`. Native Python `http3=True` is strict H3 and
+  attempts QUIC directly; `http3=False` opts out while preserving the
+  requested TCP policy, and the CLI requires an explicit `--http3` (no
+  protocol flag never discovers H3).
 - **`H3Connect` / QUIC handshake failure**: only `H3Connect` is
   retryable (replayable requests, via retry policy). `H3ConnectionClosed`,
   `H3Stream`, and `H3Protocol` are not retried at the transport layer.

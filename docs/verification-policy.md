@@ -26,15 +26,23 @@ merge gate or a claim that vulnerabilities cannot exist.
 
 | Item | Limit |
 |------|-------|
-| Automatic workflows | 1 |
-| Manual-dispatch workflows | 1 (PyPI wheels, release-only) |
-| Required runner jobs per push/PR | 1 |
+| Routine automatic workflows | 1 (`ci.yml`) |
+| Path-scoped automatic qualification workflows | 2 (`http3-auto-qualification.yml`, `connect-complete-head.yml`; explicitly approved, triggered only by relevant paths) |
+| Manual-dispatch release workflows | 1 (PyPI wheels) |
+| Required routine runner jobs per push/PR | 1 |
 | Routine CI matrices | 0 |
 | Routine CI artifact exchange | 0 |
 | Automatic evidence schemas | 0 |
 | Workflow meta-validation | 0 |
 | Warm-cache target | < 10 minutes |
 | Cold-cache target | < 20 minutes |
+
+The two path-scoped qualification workflows are bounded exceptions to the
+one-workflow budget: they run only when their owned paths change, carry no
+artifact exchange or publication, and leave routine validation in the single
+`ci.yml` job. Nonpublishing candidate-qualification workflows may live on
+dedicated qualification branches pinned to a frozen SHA; they are not part
+of the routine automatic surface.
 
 Any addition exceeding this budget requires a concrete regression history and explicit maintainer approval.
 

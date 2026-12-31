@@ -11,7 +11,8 @@ means the dependency is absent from the core dependency graph unless its
 owning feature is selected.
 
 - **eggfetch-http-connect** -- shared CONNECT wire primitive (authority
-  formatting, request serialization, bounded response-head parsing). The
+  formatting, request serialization, bounded response-head parsing over an
+  async reader and a runtime-free complete-head parser). The
   only internal HTTP-logic exception to core ownership; it carries no
   sockets, TLS, retry, or policy, is published before `eggfetch-core`, and
   is owned by the `proxy` feature (absent from non-proxy profiles).
@@ -125,10 +126,12 @@ Per-origin pool semaphores, Alt-Svc state, and the H3 sender cache use
 standard-library `RwLock<HashMap<...>>` with short-lived locks (never held
 across `.await` or I/O); no concurrent-map crate is in the dependency graph.
 
-`eggfetch-http-connect` itself depends only on `tokio` (`io-util` for
-`AsyncRead`/`AsyncWrite`/`BufReader`), `base64` (Basic auth encoding), and
-`thiserror` (neutral protocol errors). It has no Hyper, TLS, DNS, socket,
-retry, or routing dependencies by design.
+`eggfetch-http-connect` itself always depends only on `base64` (Basic auth
+encoding) and `thiserror` (neutral protocol errors); its `tokio` dependency
+(`io-util` for `AsyncRead`/`AsyncWrite`/`BufReader`) is optional behind the
+default `async-io` feature, so `--no-default-features` builds the runtime-free
+API and `cargo tree --no-default-features` contains no runtime. It has no
+Hyper, TLS, DNS, socket, retry, or routing dependencies by design.
 
 Downstream size/dependency evidence for the minimal profiles lives in
 [embedded-footprint.md](embedded-footprint.md) (manual qualification in

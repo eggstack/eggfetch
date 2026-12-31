@@ -4,6 +4,16 @@ This record is the exact-SHA-bound status for the HTTPX 0.28.1 compatibility
 facade. Historical phase and corrective-pass records remain in the git history
 and referenced plans; counts below are only from the runs named here.
 
+## Stage C binding pending renewal for the post-PR#43 0.5.0 freeze (2026-12-31)
+
+The 2026-12-30 binding below (`f429b30e…`) is superseded for the current
+release candidate: PR #43 merged the bounded complete CONNECT head codec and
+made `eggfetch-http-connect`'s Tokio dependency optional behind the default
+`async-io` feature, changing executable inputs. A fresh exact-SHA
+requalification on the post-PR#43 freeze is required before the binding can be
+cited. The profiles and canonical compatibility pages remain at the prior
+binding until that renewal is recorded.
+
 ## Stage C renewed for EggFetch 0.5.0 (2026-12-30)
 
 Both documented facades are **Stage C qualified (renewal)** on frozen executable

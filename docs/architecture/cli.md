@@ -40,6 +40,7 @@ The URL is the only positional argument. The method is set with `-X`/`--method` 
 | `--no-proxy` | Proxy bypass |
 | `--cookie`/`--cookie-jar` | Cookie handling |
 | `--no-verify` | `ClientBuilder::tls_config()` (verification off) |
+| `--pqc prefer-hybrid`/`require-hybrid` | `TlsConfigBuilder::pqc_policy()` (requires `tls-aws-lc-pqc`; conflicts with `--no-verify`) |
 | `--cacert PATH` | `ClientBuilder::tls_config()` |
 | `--cert`/`--key` | `ClientBuilder::tls_config()` |
 | `--follow`/`--no-follow` | `RedirectPolicy::new(follow, max_redirects)` (`--no-follow` wins) |
@@ -99,9 +100,12 @@ Body sources are mutually exclusive (except `--form` + `--file`):
 compiled in. The CLI forwards its own `http2` and `http3` crate features to
 `eggfetch-core/http2` and `eggfetch-core/http3` and reads the compiled
 capability with `cfg!`, so the binary reports what it can actually do. The
-default build enables `cookies`, `multipart`, and `proxy` but **not** `http2`
-or `http3`; a build compiled with `--features http2` or `--features http3`
-supports the matching flag.
+default build enables `cookies`, `multipart`, `proxy`, `http3`, and
+`tls-aws-lc-pqc`, so the stock binary supports `--http3` but **not** `--http2`;
+a build compiled with `--features http2` supports the matching flag. Without
+a protocol flag the CLI selects `Auto { allow_http3: false }` and does not
+attempt HTTP/3 discovery. `--pqc` selects the hybrid TLS policy and is
+rejected together with `--no-verify`.
 
 Requesting a capability the built binary does not have fails closed before any
 connection is attempted. The request is rejected with an error that names the

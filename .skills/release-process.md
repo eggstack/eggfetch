@@ -26,13 +26,11 @@ separate cargo-fuzz workspace, not a publishable crate.
 
 ### PyPI (GitHub Actions, manual dispatch)
 
-After crates.io publication and tag creation, dispatch `.github/workflows/pypi.yml`:
+Before tagging, dispatch `.github/workflows/pypi.yml` with `publish=false` from the frozen final candidate SHA and inspect all 32 wheels and the sdist. After crates.io publication, create and push the signed `v<VERSION>` tag on that exact candidate, then dispatch `.github/workflows/pypi.yml` from the tag:
 
 1. Select the `v<VERSION>` tag
-2. Run with `publish=false` first (optional rehearsal)
-3. Inspect assembled artifacts
-4. Run with `publish=true` to publish
-5. Approve the `pypi` environment deployment
+2. Run with `publish=true` to publish
+3. Approve the `pypi` environment deployment only after assembled-artifact validation
 
 PyPI uses Trusted Publishing (OIDC). No API token is needed.
 
@@ -67,7 +65,8 @@ crates.io versions are immutable. If publication is partial, bump and republish.
 ## CI
 
 - Routine CI (`.github/workflows/ci.yml`): runs `./scripts/check.sh` on pushes and pull requests. One Ubuntu job, no matrix; this includes the reviewed native/facade typing fixtures and stub drift check. Python tooling is pinned in `scripts/ci-requirements.txt` (maturin aligned with `scripts/release-requirements.txt`); tool bumps are reviewed diffs, never automated.
-- PyPI CI (`.github/workflows/pypi.yml`): manually dispatched, builds 24 wheels + 1 sdist (linux-x86_64, linux-aarch64, macos-arm64, windows-x86_64 × Python 3.10–3.15).
+- Supplementary automatic workflows are path-scoped: `http3-auto-qualification.yml` (HTTP/3 qualification) and `connect-complete-head.yml` (CONNECT codec matrix and default-consumer validation).
+- PyPI CI (`.github/workflows/pypi.yml`): manually dispatched, builds 32 wheels + 1 sdist (linux-x86_64, linux-aarch64, macos-arm64, windows-x86_64 × Python 3.10–3.15 plus free-threaded 3.14t and 3.15t).
 
 ## Architecture References
 
