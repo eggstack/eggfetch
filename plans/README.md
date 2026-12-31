@@ -3,7 +3,7 @@
 > **Current status:** TLS/protocols M006–M012 closed (H3 **experimental
 > retained**). Core transport M011 (#31–#33) is conditionally closed. Code
 > quality M001 is closed. The exact-SHA Stage C binding was renewed on
-> 2026-12-31 for the post-PR#43 0.5.0 candidate freeze. The bound SHA is
+> 2026-12-31 for the post-PR#43 0.5.0 release executable tree. The bound SHA is
 > recorded in the ledger and the two compatibility profiles, not here.
 > The current release, roadmap statuses, and maintainer actions are tracked in
 > `plans/registry.md`. The live Stage C state is recorded in

@@ -87,8 +87,8 @@ PyPI publication is performed via the manually dispatched `.github/workflows/pyp
 |---|---|---|
 | Linux manylinux2014 | x86_64 | 3.10, 3.11, 3.12, 3.13, 3.14, 3.15 |
 | Linux manylinux2014 | aarch64 | 3.10, 3.11, 3.12, 3.13, 3.14, 3.15 |
-| Linux manylinux_2_34 | x86_64 | 3.14t, 3.15t |
-| Linux manylinux_2_34 | aarch64 | 3.14t, 3.15t |
+| Linux manylinux_2_38 | x86_64 | 3.14t, 3.15t |
+| Linux manylinux_2_38 | aarch64 | 3.14t, 3.15t |
 | macOS | arm64 | 3.10, 3.11, 3.12, 3.13, 3.14, 3.15 |
 | macOS | arm64 | 3.14t, 3.15t |
 | Windows | x86_64 | 3.10, 3.11, 3.12, 3.13, 3.14, 3.15 |
@@ -96,7 +96,7 @@ PyPI publication is performed via the manually dispatched `.github/workflows/pyp
 
 32 wheels + 1 source distribution = 33 distributions per release. Linux aarch64 wheels are built and smoke-tested on native `ubuntu-24.04-arm` runners. The publish job checks for all 33 assembled distributions before upload.
 
-The free-threaded Linux wheels target glibc 2.34 (`manylinux_2_34`) and build on the host with the container disabled, because the free-threaded CPython interpreters require that glibc and no manylinux container provides it.
+The free-threaded Linux wheels are tagged `manylinux_2_38` (glibc 2.38) and build on the host with the container disabled; maturin derives the platform tag from the free-threaded interpreter.
 
 ### Dispatch Procedure
 

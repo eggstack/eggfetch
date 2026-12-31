@@ -325,8 +325,7 @@ the existing maintainer-run publication and wheel-rehearsal procedures.
 ## 11. Completion definition
 
 M001/M004 and M005 are all closed release evidence; the current public
-version and release state are tracked in `plans/registry.md` (0.4.1 at the
-time of the 0.5.0 candidate preparation). M003 remains standing process,
+version and release state are tracked in `plans/registry.md`. M003 remains standing process,
 never "complete," and now holds one low-severity fixture finding. HTTPX 1.0
 and H3 retain their independent external gates.
 

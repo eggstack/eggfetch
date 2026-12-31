@@ -234,5 +234,7 @@ request producer remain unqualified. Native Python omission can learn H3
 from verified Alt-Svc; `http3=False` opts out and `http3=True` is strict.
 Stock CLI requires explicit `--http3`; the HTTPX/HTTPX2 facades and FFI/Node
 defaults are unchanged. This is experimental native H3 support, not a
-facade-H3 support decision or a formal post-quantum compliance claim. No
-release, publication or tagging was performed.
+facade-H3 support decision or a formal post-quantum compliance claim. The
+0.5.0 release has since been published from a docs-only descendant under
+signed tag `v0.5.0`; see
+`plans/closure/release-verification/012-0-5-0-publication.md`.

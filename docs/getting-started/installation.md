@@ -16,9 +16,9 @@ wheels for the same platforms as the GIL-enabled wheels, and importing
 `eggfetch` leaves the interpreter's GIL disabled. Python 3.13 has no
 free-threaded wheel: the supported PyO3 release dropped 3.13t.
 
-The free-threaded Linux wheels target glibc 2.34 (`manylinux_2_34`) rather
-than the `manylinux2014` baseline of the GIL-enabled wheels, because the
-free-threaded CPython interpreters themselves require that glibc. The
+The free-threaded Linux wheels are tagged `manylinux_2_38` (glibc 2.38)
+rather than the `manylinux2014` baseline of the GIL-enabled wheels; maturin
+derives the tag from the free-threaded interpreter used for the build. The
 free-threaded wheels are therefore usable on a narrower set of Linux
 distributions than the GIL-enabled ones.
 

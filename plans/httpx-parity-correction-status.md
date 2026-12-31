@@ -36,9 +36,12 @@ and free-threaded wheels is not an expansion of that facade contract.
 Native HTTP/3 remains experimental and outside facade Stage C; preferred
 hybrid TLS is not a CNSA or FIPS compliance claim.
 
-The bound candidate was not published, tagged, or released. Any executable
-input change invalidates this binding; a docs/profile-only descendant does
-not (ADR-0003).
+The 0.5.0 release shipped from this bound executable tree through
+docs/profile-only descendants — release commit
+`0dcb024ff59f9c36f4ce83cf3c0cd697b4fb530c`, signed tag `v0.5.0`; publication
+closure is `plans/closure/release-verification/012-0-5-0-publication.md`. Any
+executable input change invalidates this binding; a docs/profile-only
+descendant does not (ADR-0003).
 
 ---
 
