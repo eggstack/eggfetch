@@ -3,7 +3,8 @@
 eggfetch-core uses feature flags to make protocol, TLS, and optional
 request/response capabilities explicit. The default remains the ordinary
 secure HTTP/1.1 client with Rustls, native roots preferred, and packaged
-WebPKI roots available as a construction fallback. `--no-default-features`
+WebPKI roots available as a construction fallback, and preferred hybrid
+X25519MLKEM768 key exchange via the shared AWS-LC provider. `--no-default-features`
 is a supported API/build profile with no HTTP protocol implementation
 selected; requests return a clear unsupported-feature error until `http1` or
 `http2` is enabled.
@@ -16,7 +17,7 @@ The following features are declared in `crates/eggfetch-core/Cargo.toml`:
 
 ```toml
 [features]
-default = ["http1", "tls-rustls", "tls-native-roots"]
+default = ["http1", "tls-rustls", "tls-native-roots", "tls-aws-lc-pqc"]
 transport-http1 = ["hyper/http1", "hyper-util/http1", "hyper-rustls?/http1"]
 transport-http2 = ["dep:h2", "hyper/http2", "hyper-util/http2", "hyper-rustls?/http2"]
 standard-route = []
@@ -33,6 +34,7 @@ redirects = []
 basic-auth = ["dep:base64"]
 tls-rustls = ["dep:hyper-rustls", "dep:pem-rfc7468", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "hyper-rustls/ring", "hyper-rustls/logging", "hyper-rustls/tls12"]
 tls-native-roots = ["tls-rustls", "dep:rustls-native-certs"]
+tls-aws-lc-pqc = ["tls-rustls", "dep:eggnet-tls", "rustls/aws_lc_rs", "rustls/prefer-post-quantum", "quinn?/rustls-aws-lc-rs"]
 http3 = ["http1", "tls-rustls", "dep:quinn", "dep:h3", "dep:h3-quinn", "high-level-url"]
 json = ["dep:serde", "dep:serde_json"]
 compression-gzip = ["dep:async-compression", "async-compression/gzip", "dep:tokio-util", "tokio/io-util", "dep:flate2"]
@@ -68,10 +70,11 @@ client. Native callers own any IDNA/punycode conversion before constructing
 ## Default Features
 
 ```toml
-default = ["http1", "tls-rustls", "tls-native-roots"]
+default = ["http1", "tls-rustls", "tls-native-roots", "tls-aws-lc-pqc"]
 ```
 
-The defaults advertise HTTP/1.1, Rustls TLS, and native-root loading. Cookies
+The defaults advertise HTTP/1.1, Rustls TLS, native-root loading and preferred
+hybrid TLS (with verified classical compatibility). Cookies
 are deliberately not enabled by the core default feature set; the Python
 binding enables them for its public cookie API. `http1` can be selected alone
 for a cleartext-only build. `tls-rustls` without `tls-native-roots` uses the
@@ -86,10 +89,10 @@ the profiles exclude `http2`, `http3`, `json`, all compression features,
 
 | Profile | Cargo recipe | Includes |
 | --- | --- | --- |
-| Ordinary default | `eggfetch-core = { version = "0.4" }` | H1, Rustls, native roots preferred with WebPKI construction fallback |
+| Ordinary default | `eggfetch-core = { version = "0.5" }` | H1, Rustls, native roots preferred with WebPKI construction fallback, preferred hybrid TLS |
 | H1 cleartext | `default-features = false, features = ["http1"]` | HTTP/1.1 only; HTTPS is unavailable |
 | H1 deterministic HTTPS | `default-features = false, features = ["http1", "tls-rustls"]` | H1, Rustls, packaged WebPKI roots; no system-store loading |
-| H1 native-root HTTPS | `default-features = false, features = ["http1", "tls-rustls", "tls-native-roots"]` | H1, Rustls, native roots with WebPKI construction fallback; explicit form of the default trust profile |
+| H1 native-root HTTPS | `default-features = false, features = ["http1", "tls-rustls", "tls-native-roots"]` | H1, Rustls, native roots with WebPKI construction fallback; classical provider profile with default trust selection |
 | H1 + native Rust JSON | `default-features = false, features = ["http1", "tls-rustls", "json"]` | Deterministic H1 HTTPS plus Serde request/response helpers; JSON is not in the default graph |
 | H1 updater transport | `default-features = false, features = ["http1", "tls-rustls", "tls-native-roots", "proxy"]` | H1, Rustls, native roots with WebPKI fallback, explicit proxy routing (incl. opt-in `ProxyEnvironment`); excludes http2/http3/compression/cookies/multipart/json/tracing |
 | H1 lean Bearer client | `default-features = false, features = ["standard-http1", "tls-rustls"]` | H1 standard-route, Rustls, packaged WebPKI roots, high-level URL API with Bearer auth, timeouts, body limits, pooling, TLS, and typed failures; omits advanced routing (`advanced-routing`: custom Dialer, resolved-target pinning, SNI override, local-address/socket options, UDS) and policy (`logical-retry`, `redirects`, `basic-auth`). 3xx returns without a second hop; each request dispatches once under the outer total deadline. |
@@ -130,7 +133,7 @@ supported profile is covered only as a side effect of `--all-features`.
 
 | Profile | Tier 1 contract matrix | Tier 2 public-surface oracle | Other gates |
 | --- | --- | --- | --- |
-| `default` (`http1`, `tls-rustls`, `tls-native-roots`) | yes | yes | Tier 1 workspace tests and clippy run `--all-features`; Tier 2 feature matrix runs `cargo check --all-features` |
+| `default` (`http1`, `tls-rustls`, `tls-native-roots`, `tls-aws-lc-pqc`) | yes | yes | Tier 1 workspace tests and clippy run `--all-features`; Tier 2 feature matrix runs `cargo check --all-features` |
 | `http1,tls-rustls` | yes | yes | Tier 2 feature matrix and the feature-gated tests (compression, proxy) build on this feature set |
 | `http2,tls-rustls` | yes | yes | — |
 | `standard-http1,tls-rustls` (lean) | yes | yes | Tier 1 lean behavioral suites `lean_policy_tests` and `lean_route_tests` run under this profile; the whole core test suite also compiles under this profile (each target that needs an excluded feature carries a file-level `#![cfg(...)]` gate) |
@@ -332,14 +335,14 @@ This feature also carries the experimental caller-owned datagram routing seam (A
 ### CLI crate features (`eggfetch-cli`)
 
 **Status:** implemented.
-`eggfetch-cli` forwards its protocol capability to the core with two opt-in
+`eggfetch-cli` forwards its protocol capability to the core with two
 crate features: `http2 = ["eggfetch-core/http2"]` and
 `http3 = ["eggfetch-core/http3"]`, and adds a third opt-in feature,
 `tracing = ["eggfetch-core/tracing", "dep:tracing"]`, for the diagnostics
-channel described below. The CLI's `default` feature set is empty,
-so the published default binary compiles neither `http2` nor `http3` and
-keeps its established capability set (`cookies`, `multipart`, `proxy` from the
-core dependency). The CLI reads its compiled capability with
+channel described below. The CLI's `default` feature set enables `http3` and `tls-aws-lc-pqc`,
+so the stock binary includes explicit HTTP/3 and preferred hybrid TLS, but
+not HTTP/2. It retains `cookies`, `multipart`, and `proxy` from the core
+dependency. Its no-flag routing behavior remains ordinary TCP. The CLI reads its compiled capability with
 `cfg!(feature = "http2")` / `cfg!(feature = "http3")` rather than repeating a
 hand-maintained list of core features, so the binary reports what it can
 actually do.

@@ -10,9 +10,10 @@ Node.js (eggfetch-node, experimental).
 | --- | --- | --- | --- |
 | `http1` | Yes | Yes | Yes |
 | `http2` | No | Yes | No |
-| `http3` | No | Yes | No |
+| `http3` | No | Yes | Yes |
 | `tls-rustls` | Yes | Yes | Yes |
 | `tls-native-roots` | Yes | Yes | Yes |
+| `tls-aws-lc-pqc` | Yes | Yes | Yes |
 | `native-http1` / `native-http2` | Via `http1`/`http2` | Via `http1`/`http2` | Via `http1` |
 | `transport-http1` / `transport-http2` | Via `http1`/`http2` | Via `http1`/`http2` | Via `http1` |
 | `standard-route` | Via `http1` | Yes | Yes |
@@ -43,7 +44,7 @@ no supported profile is covered only as a side effect of `--all-features`.
 
 | Profile | Cargo recipe | Tier 1 contract matrix | Tier 2 public-surface oracle | Other gates |
 | --- | --- | --- | --- | --- |
-| Ordinary default | `eggfetch-core = { version = "0.4" }` | yes | yes | Tier 1 workspace tests and clippy run `--all-features`; Tier 2 feature matrix runs `cargo check --all-features` |
+| Ordinary default | `eggfetch-core = { version = "0.5" }` | yes | yes | Tier 1 workspace tests and clippy run `--all-features`; Tier 2 feature matrix runs `cargo check --all-features` |
 | H1 deterministic HTTPS | `default-features = false, features = ["http1", "tls-rustls"]` | yes | yes | Tier 2 feature matrix and the feature-gated tests (compression, proxy) build on this feature set |
 | H2 deterministic HTTPS | `default-features = false, features = ["http2", "tls-rustls"]` | yes | yes | none |
 | H1 lean Bearer client | `default-features = false, features = ["standard-http1", "tls-rustls"]` | yes | yes | Tier 1 lean behavioral suites `lean_policy_tests` and `lean_route_tests` run under this profile |
@@ -186,7 +187,9 @@ string bodies, buffered responses (`status`, `url`, `headers`,
 - No session state between invocations.
 - `http2` and `http3` flags are compile-time; check the binary's feature
   set. The default CLI build enables `cookies`, `multipart`, and `proxy`
-  but **not** `http2` or `http3`.
+  plus preferred hybrid TLS and explicit `http3`, but **not** `http2`.
+  The CLI does not persist learned Alt-Svc between invocations. FFI and Node
+  default builds do not enable hybrid TLS or HTTP/3.
 
 ### Node.js (experimental prototype)
 

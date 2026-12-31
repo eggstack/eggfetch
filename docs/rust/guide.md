@@ -8,7 +8,7 @@ Add `eggfetch-core` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-eggfetch-core = { version = "0.4" } # H1 + Rustls + native roots/WebPKI fallback
+eggfetch-core = { version = "0.5" } # H1 + Rustls + native roots/WebPKI fallback + preferred hybrid TLS
 ```
 
 Enable optional features as needed:
@@ -26,6 +26,7 @@ Enable optional features as needed:
 | `http3` | HTTP/3 over QUIC (experimental) |
 | `tls-rustls` | TLS via rustls (default) |
 | `tls-native-roots` | Prefer the operating system trust store; implies `tls-rustls` (default) |
+| `tls-aws-lc-pqc` | Local AWS-LC hybrid TLS provider, preferred X25519MLKEM768 (default) |
 | `cookies` | Cookie jar support |
 | `proxy` | HTTP/HTTPS proxy support |
 | `multipart` | Multipart form-data encoding |
@@ -39,7 +40,7 @@ For a typical H1/H2 client with cookies, proxying, multipart, all response
 compression codecs, and native JSON helpers:
 
 ```toml
-eggfetch-core = { version = "0.4", features = ["http1", "http2", "tls-rustls", "tls-native-roots", "cookies", "proxy", "multipart", "compression-gzip", "compression-brotli", "compression-zstd", "compression-deflate", "json"] }
+eggfetch-core = { version = "0.5", features = ["http1", "http2", "tls-rustls", "tls-native-roots", "cookies", "proxy", "multipart", "compression-gzip", "compression-brotli", "compression-zstd", "compression-deflate", "json"] }
 # Add this when deriving request/response types for the `json` helpers.
 serde = { version = "1", features = ["derive"] }
 ```
@@ -48,14 +49,14 @@ For a minimal embedded HTTPS client (deterministic WebPKI roots, retaining
 advanced routing and the retry/redirect/Basic policy bundle):
 
 ```toml
-eggfetch-core = { version = "0.4", default-features = false, features = ["http1", "tls-rustls"] }
+eggfetch-core = { version = "0.5", default-features = false, features = ["http1", "tls-rustls"] }
 ```
 
 For a lean Bearer-only standard-route client without advanced routing or
 retry/redirect/Basic machinery:
 
 ```toml
-eggfetch-core = { version = "0.4", default-features = false, features = ["standard-http1", "tls-rustls"] }
+eggfetch-core = { version = "0.5", default-features = false, features = ["standard-http1", "tls-rustls"] }
 ```
 
 `http1` alone is cleartext-only. The opt-in `json` feature adds native
@@ -368,7 +369,13 @@ let client = Client::builder().tls_config(tls).build();
 `ca_certificate_*` methods retain replacement semantics. The
 `additional_ca_certificate_*` methods augment the selected native/WebPKI or
 custom base. `add_ca_certificate_path` is intentionally unchanged. The
-provider is not installed globally and is used for both verification and
+provider is not installed globally and is used for certificate verification and
+key exchange. Stock builds use the shared AWS-LC provider, but explicitly
+selecting a compatible custom provider keeps its own policy. With `tls-aws-lc-pqc`,
+`TlsConfig::builder().pqc_policy(eggfetch_core::PqcPolicy::RequireHybrid)`
+requires X25519MLKEM768 and rejects classical-only peers. The preferred policy
+permits verified classical compatibility; neither policy implies FIPS or
+CNSA 2.0 compliance.
 
 To use another Rustls provider, add that provider as a direct dependency in
 the application and pass its `Arc<CryptoProvider>` in the same way. For

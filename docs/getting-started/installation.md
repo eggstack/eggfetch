@@ -39,7 +39,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-eggfetch-core = { version = "0.4", features = ["http1", "tls-rustls", "tls-native-roots"] }
+eggfetch-core = { version = "0.5", features = ["http1", "tls-rustls", "tls-native-roots"] }
 ```
 
 ### Feature flags
@@ -57,6 +57,7 @@ eggfetch-core = { version = "0.4", features = ["http1", "tls-rustls", "tls-nativ
 | `http3` | HTTP/3 QUIC transport (experimental) |
 | `tls-rustls` | TLS via rustls (default) |
 | `tls-native-roots` | Prefer the operating system trust store; implies `tls-rustls` (default) |
+| `tls-aws-lc-pqc` | Local AWS-LC hybrid TLS provider, preferred X25519MLKEM768 (default) |
 | `cookies` | Cookie jar and RFC 6265 handling |
 | `proxy` | HTTP proxy and HTTPS CONNECT tunneling |
 | `multipart` | Streaming multipart/form-data uploads |
@@ -67,20 +68,20 @@ eggfetch-core = { version = "0.4", features = ["http1", "tls-rustls", "tls-nativ
 | `json` | Native JSON request/response helpers via optional Serde dependencies |
 
 Default features: `http1`, `tls-rustls`, and `tls-native-roots`. The Python crate enables
-cookies, multipart, proxy, all compression codecs, http2, and http3 by
-default.
+cookies, multipart, proxy, all compression codecs, http2, http3 and preferred
+hybrid TLS by default. Explicit HTTP/3 remains experimental.
 
 For a deterministic embedded HTTPS client without system trust loading:
 
 ```toml
-eggfetch-core = { version = "0.4", default-features = false, features = ["http1", "tls-rustls"] }
+eggfetch-core = { version = "0.5", default-features = false, features = ["http1", "tls-rustls"] }
 ```
 
 For a lean Bearer-only standard-route client (no advanced routing or
 retry/redirect/Basic machinery):
 
 ```toml
-eggfetch-core = { version = "0.4", default-features = false, features = ["standard-http1", "tls-rustls"] }
+eggfetch-core = { version = "0.5", default-features = false, features = ["standard-http1", "tls-rustls"] }
 ```
 
 For cleartext-only: `features = ["http1"]` alone. Measured downstream

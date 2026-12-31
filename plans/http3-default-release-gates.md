@@ -170,3 +170,33 @@ operator opt-out is `http3=False` (optionally `http2=True`); `http3=True`
 remains strict H3. A cold one-shot CLI invocation and HTTPX/HTTPX2
 facades retain their prior behavior. The recorded qualification and merge
 are not authorization for tagging or publishing a release.
+
+### Dec 30 coordinated 0.5.0 executable freeze (PR #42)
+
+The executable candidate `f429b30e22e44c2d2755c851e9c3cd8c5ac973a9` (tree
+`338f5bf45abcf394a6ab635a447c4e5bc1871bf0`, Cargo.lock blob
+`0a8d7fcdc671566d3249d238fc1dd715279a5b9c`) includes the bounded deflate
+replay and registry hybrid TLS provider corrections. The prior qualification
+does not transfer. The candidate passed:
+
+- [Ordinary CI](https://github.com/eggstack/eggfetch/actions/runs/52696969638)
+  and [all three focused H3 gates](https://github.com/eggstack/eggfetch/actions/runs/52696969639).
+- [Extended Stage C and security](https://github.com/eggstack/eggfetch/actions/runs/52697099788):
+  required installed-wheel facades each 2394 passed, one approved skip;
+  Rust API oracle eight profiles/223 semver checks, downstream portfolio
+  and security passed.
+- [Installed native Linux ARM64, Windows, Apple Silicon macOS](https://github.com/eggstack/eggfetch/actions/runs/52697099887):
+  stock CLI and native wheel explicit strict H3, authenticated Alt-Svc
+  discovery on native omission, opt-out, UDP loss fallback and no committed
+  replay; stock preferred hybrid TLS and explicit required-hybrid policy.
+- [Full nonpublishing wheel and sdist rehearsal, attempt 2](https://github.com/eggstack/eggfetch/actions/runs/52697099942/attempts/2):
+  32 wheels plus one sdist, aggregate job 163131212935, artifact 18224031633,
+  archive SHA-256 `a6bda571a725635cd7fcc0f863376dbfb0d2ccc8845b4dae43ac5910b3ed02e8`.
+
+A true IPv6-only network and early H3 response during an indefinitely stopped
+request producer remain unqualified. Native Python omission can learn H3
+from verified Alt-Svc; `http3=False` opts out and `http3=True` is strict.
+Stock CLI requires explicit `--http3`; the HTTPX/HTTPX2 facades and FFI/Node
+defaults are unchanged. This is experimental native H3 support, not a
+facade-H3 support decision or a formal post-quantum compliance claim. No
+release, publication or tagging was performed.

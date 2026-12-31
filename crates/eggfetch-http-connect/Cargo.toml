@@ -1,6 +1,6 @@
 [package]
 name = "eggfetch-http-connect"
-version = "0.4.1"
+version = "0.5.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,10 +15,18 @@ categories = ["network-programming", "web-programming"]
 [lints]
 workspace = true
 
+[features]
+default = ["async-io"]
+async-io = ["dep:tokio"]
+
 [dependencies]
-tokio = { version = "1", default-features = false, features = ["io-util"] }
+tokio = { version = "1", default-features = false, features = ["io-util"], optional = true }
 base64 = "0.23"
 thiserror = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net"] }
+
+[[test]]
+name = "wire"
+required-features = ["async-io"]

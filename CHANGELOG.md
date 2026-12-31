@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0]
+
+### Added
+
+- Stock Rust core, CLI and native Python artifacts prefer hybrid X25519MLKEM768 TLS key exchange using AWS-LC; explicit required-hybrid policy rejects classical-only peers. The shared registry dependency `eggnet-tls` 0.2.7 provides the local provider construction. Verified classical fallback remains available under the preferred policy. Lean Rust profiles omit AWS-LC when the feature is disabled. FFI and Node default builds are unchanged; no FIPS or CNSA 2.0 compliance is claimed.
+- Stock CLI builds include explicit experimental HTTP/3. Native Python clients with protocol options omitted can learn authenticated Alt-Svc for subsequent requests; `http3=False` opts out and `http3=True` is strict. Rust exposes additive `ClientBuilder::http3_discovery(bool)`; core and compatibility-facade defaults otherwise remain unchanged. HTTP/3 remains experimental and outside the facade compatibility claim.
+- Automatic HTTP/3 uses lazy per-family endpoints and bounded cache admission with controlled recovery; fallback is limited to safe pre-commit replayable requests, with proxy and trust policy preserved.
+
+### Fixed
+
+- Preserve raw header bytes and duplicates, request query semantics, ASGI scopes, and streamed seekable-file lengths in Python compatibility paths. Correct SSLContext classification, H2 CONNECT and native FFI stream terminal behavior.
+- Repair CLI multipart Content-Type and request/body handling, IPv6 connection identity, and forwarding of duplicate proxy-only headers.
+- Bound streaming deflate replay memory and retain streaming raw/zlib compatibility.
+
+### Security
+
+- Do not re-inject host-independent default cookies after a cross-origin redirect. Preserve independently scoped destination cookies.
+- Update the locked JSON dependency and use the shared TLS provider while preserving verified roots, certificate identity and explicit TLS policy.
+
 ## [0.4.1] - 2026-11-24
 
 ### Added
@@ -427,7 +446,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Multipart boundary validation
 - Proxy authentication boundary enforcement
 
-[Unreleased]: https://github.com/eggstack/eggfetch/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/eggstack/eggfetch/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/eggstack/eggfetch/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/eggstack/eggfetch/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/eggstack/eggfetch/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/eggstack/eggfetch/compare/v0.2.2...v0.3.0

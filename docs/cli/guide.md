@@ -287,6 +287,12 @@ an uncompiled protocol fails rather than silently downgrading. To build
 without HTTP/3 while retaining the default TLS provider and hybrid policy,
 use `--no-default-features --features tls-aws-lc-pqc`.
 
+Stock CLI builds prefer hybrid X25519MLKEM768 TLS key exchange. To refuse
+classical-only peers, use `eggfetch --pqc require-hybrid https://example.com`.
+`--pqc prefer-hybrid` explicitly selects the compatible preferred policy.
+The PQC flag conflicts with `--no-verify`; it does not establish FIPS or
+CNSA 2.0 compliance.
+
 ## Decompression
 
 The default CLI build compiles **no** compression decoders and never sends
